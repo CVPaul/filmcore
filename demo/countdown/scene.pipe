@@ -1,0 +1,12 @@
+# Live Countdown Split-screen, frame 0. Everything informational - clock, cells,
+# chips, transcript, schedule, checklist - is 2D and lives in web/stage.html.
+# The one real object is the lock-chamber handwheel in CAM 4. Sculta is Z-up:
+# the wheel lies in XZ, its hub axis is Y, and -Y faces the camera.
+rim    = torus(0.95, 0.058) | rot(90, 0, 0) | mat("wheel_paint", color=(0.66,0.21,0.065), metallic=0.30, roughness=0.52)
+inner  = torus(0.62, 0.030) | rot(90, 0, 0) | move(0, -0.015, 0) | mat("wheel_paint", color=(0.66,0.21,0.065), metallic=0.30, roughness=0.52)
+spokeX = box(1.70, 0.055, 0.085) | move(0, -0.01, 0) | mat("wheel_paint", color=(0.66,0.21,0.065), metallic=0.30, roughness=0.52)
+spokeZ = box(1.70, 0.055, 0.085) | rot(0, 90, 0) | move(0, -0.01, 0) | mat("wheel_paint", color=(0.66,0.21,0.065), metallic=0.30, roughness=0.52)
+hub    = cyl(0.175, 0.20, axis=y) | move(0, -0.03, 0) | mat("wheel_hub", color=(0.34,0.10,0.035), metallic=0.45, roughness=0.55)
+collar = torus(0.255, 0.038) | rot(90, 0, 0) | move(0, -0.125, 0) | mat("wheel_steel", color=(0.46,0.47,0.46), metallic=0.85, roughness=0.34)
+bolt   = cyl(0.062, 0.24, axis=y) | move(0, -0.12, 0) | mat("wheel_steel", color=(0.50,0.51,0.50), metallic=0.85, roughness=0.30)
+inst(cyl(0.034, 0.06, axis=y) | mat("wheel_steel", color=(0.50,0.51,0.50), metallic=0.85, roughness=0.30), at=[(0.315, -0.14, 0), (0.157, -0.14, 0.273), (-0.157, -0.14, 0.273), (-0.315, -0.14, 0), (-0.157, -0.14, -0.273), (0.157, -0.14, -0.273)], name="hub_bolts")

@@ -1,0 +1,595 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>html,body{margin:0;background:#000;overflow:hidden}canvas{display:block}</style>
+<script type="importmap">
+{ "imports": {
+  "three": "/three/build/three.module.js",
+  "three/addons/": "/three/examples/jsm/"
+} }
+</script>
+</head>
+<body><canvas id="c"></canvas>
+<script type="module">
+// Urban Sketch / Pen & Wash, frame 0. A sketchbook page made on location: one
+// sepia fineliner that wobbles, overshoots and breaks, then transparent washes
+// dropped over it, misregistered and fraying into the cream cold-press paper.
+// Canvas 2D does the two-dimensional layers; the Sculta sheet is the substrate.
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+
+const W = 1280, H = 720, S = 2;
+const p = new URLSearchParams(location.search);
+const t = Number(p.get("t") || 0);
+const set = p.get("set") || "/film/sets/demo-urban-sketch.glb";
+
+// ---------------------------------------------------------------- determinism
+let s0 = 0x5e9c0ffe;
+function rand() { s0 = (s0 + 0x6d2b79f5) >>> 0; let r = s0; r = Math.imul(r ^ (r >>> 15), r | 1); r ^= r + Math.imul(r ^ (r >>> 7), r | 61); return ((r ^ (r >>> 14)) >>> 0) / 4294967296; }
+function h2(x, y, s) { const n = Math.sin(x * 127.1 + y * 311.7 + s * 74.7) * 43758.5453123; return n - Math.floor(n); }
+function vnoise(x, y, s) {
+  const xi = Math.floor(x), yi = Math.floor(y), xf = x - xi, yf = y - yi;
+  const u = xf * xf * (3 - 2 * xf), v = yf * yf * (3 - 2 * yf);
+  const a = h2(xi, yi, s), b = h2(xi + 1, yi, s), c = h2(xi, yi + 1, s), d = h2(xi + 1, yi + 1, s);
+  return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
+}
+const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
+
+// ---------------------------------------------------------------- the palette
+// One ink (dark sepia), a handful of pigments mixed on the page, one shared cool
+// violet for shadow, one haze for distance, and paper white kept as the highlight.
+const INK = "#45311f";
+const PAPER_H = "#f4ead6";
+const C = {
+  paper: [244, 234, 214],
+  sky: "#a6bfd6", haze: "#bccbd5", violet: "#8b84a6",
+  stone: "#d8c6a0", stoneShade: "#a9a2a4", roof: "#9b8d7f",
+  ground: "#c8c0ae", groundCool: "#a9a6b2",
+  leaf: "#7fa04a", leafLight: "#b6c96b", leafDeep: "#5c7549",
+  red: "#b8483e", door: "#6a5b4e", coat: "#7e8a99", coatShade: "#8b80a0",
+};
+const mix = (a, b, t2) => {
+  const pa = [1, 3, 5].map((i) => parseInt(a.slice(i, i + 2), 16));
+  const pb = [1, 3, 5].map((i) => parseInt(b.slice(i, i + 2), 16));
+  return "#" + pa.map((v, i) => Math.round(v + (pb[i] - v) * t2).toString(16).padStart(2, "0")).join("");
+};
+
+// ---------------------------------------------------------------- paper
+// Cold press: two octaves of large mottling, a fine tooth, horizontal fibres.
+const low = document.createElement("canvas"); low.width = W; low.height = H;
+const lctx = low.getContext("2d");
+const img = lctx.createImageData(W, H);
+const TOOTH = new Float32Array(W * H);
+for (let y = 0; y < H; y++) {
+  for (let x = 0; x < W; x++) {
+    const i = y * W + x, k = i * 4;
+    const m1 = (vnoise(x * 0.0042, y * 0.0042, 11.3) - 0.5) * 15;
+    const m2 = (vnoise(x * 0.0013, y * 0.0013, 12.7) - 0.5) * 19;
+    const tooth = vnoise(x * 0.63, y * 0.63, 13.1);
+    const fib = (vnoise(x * 0.0032, y * 1.35, 14.9) - 0.5) * 7;
+    TOOTH[i] = tooth;
+    const dx = (x - W / 2) / (W / 2), dy = (y - H / 2) / (H / 2);
+    const vig = 1 - 0.05 * Math.pow(Math.min(1, Math.hypot(dx * 0.9, dy * 0.75)), 2.2);
+    const grain = (tooth - 0.5) * 11;
+    img.data[k] = (C.paper[0] + m1 + m2 + grain + fib) * vig;
+    img.data[k + 1] = (C.paper[1] + m1 * 0.95 + m2 * 0.9 + grain + fib) * vig;
+    img.data[k + 2] = (C.paper[2] + m1 * 0.85 + m2 * 0.8 + grain + fib - 2) * vig;
+    img.data[k + 3] = 255;
+  }
+}
+lctx.putImageData(img, 0, 0);
+
+const page = document.createElement("canvas"); page.width = W * S; page.height = H * S;
+const ctx = page.getContext("2d");
+ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = "high";
+ctx.drawImage(low, 0, 0, page.width, page.height);
+ctx.scale(S, S);
+ctx.lineCap = ctx.lineJoin = "round";
+
+const washC = document.createElement("canvas"); washC.width = W * S; washC.height = H * S;
+const sctx = washC.getContext("2d");
+sctx.scale(S, S); sctx.lineCap = sctx.lineJoin = "round";
+
+// granulation: pigment settles into the valleys of the tooth
+const grainC = document.createElement("canvas"); grainC.width = W; grainC.height = H;
+const gctx = grainC.getContext("2d");
+const gimg = gctx.createImageData(W, H);
+for (let i = 0; i < W * H; i++) {
+  const v = TOOTH[i];
+  gimg.data[i * 4 + 3] = Math.round(clamp((v - 0.46) * 105, 0, 58));
+  gimg.data[i * 4] = gimg.data[i * 4 + 1] = gimg.data[i * 4 + 2] = 255;
+}
+gctx.putImageData(gimg, 0, 0);
+
+// ---------------------------------------------------------------- ragged page edge
+// The painting stops short of the paper edge and frays there; the clip is the
+// actual page boundary, a noisy hand-drawn rectangle.
+const EDGE = [];
+(function edgeLoop() {
+  const m = 42;
+  const corners = [[m, m], [W - m, m], [W - m, H - m], [m, H - m]];
+  let side = 0;
+  for (let i = 0; i < 4; i++) {
+    const a = corners[i], b = corners[(i + 1) % 4];
+    const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    const n = Math.round(len / 22);
+    for (let j = 0; j < n; j++) {
+      const u = j / n;
+      const x = a[0] + (b[0] - a[0]) * u, y = a[1] + (b[1] - a[1]) * u;
+      const nx = -(b[1] - a[1]) / len, ny = (b[0] - a[0]) / len;
+      const w = (vnoise(i * 3.1 + j * 0.52, side * 2.3, 21.4) - 0.5) * 17;
+      EDGE.push([x + nx * w, y + ny * w]);
+    }
+    side++;
+  }
+})();
+function traceTo(c, pts, close = true) {
+  c.beginPath(); c.moveTo(pts[0][0], pts[0][1]);
+  for (let i = 1; i < pts.length; i++) c.lineTo(pts[i][0], pts[i][1]);
+  if (close) c.closePath();
+}
+ctx.save(); sctx.save();
+for (const c of [ctx, sctx]) { traceTo(c, EDGE); c.clip(); }
+
+// ---------------------------------------------------------------- wash helpers
+function jitterPath(pts, amp, seed) {
+  const out = [], n = pts.length;
+  for (let i = 0; i < n; i++) {
+    const a = pts[i], b = pts[(i + 1) % n];
+    const len = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+    const steps = Math.max(1, Math.round(len / 17));
+    const nx = -(b[1] - a[1]) / len, ny = (b[0] - a[0]) / len;
+    for (let j = 0; j < steps; j++) {
+      const u = j / steps;
+      const w = (vnoise(i * 1.73 + j * 0.47, seed, seed * 3.7) - 0.5) * 2 * amp;
+      out.push([a[0] + (b[0] - a[0]) * u + nx * w, a[1] + (b[1] - a[1]) * u + ny * w]);
+    }
+  }
+  return out;
+}
+// misregistration: the colour is laid about one line-width off the drawing
+const REG = [2.4, -1.7];
+function wash(pts, color, alpha, opt = {}) {
+  const off = opt.off || REG;
+  const q = jitterPath(pts.map((q2) => [q2[0] + off[0], q2[1] + off[1]]), opt.amp ?? 3.2, rand() * 20);
+  sctx.save();
+  sctx.globalAlpha = alpha; sctx.fillStyle = color;
+  traceTo(sctx, q); sctx.fill();
+  if (opt.edge !== false) {
+    sctx.globalAlpha = alpha * 0.42; sctx.strokeStyle = mix(color, INK, 0.28); sctx.lineWidth = opt.ew ?? 2.1;
+    traceTo(sctx, q); sctx.stroke();
+  }
+  sctx.restore();
+}
+function blob(cx, cy, rx, ry, color, alpha, opt = {}) {
+  const pts = [];
+  const n = opt.n ?? 22;
+  for (let i = 0; i < n; i++) {
+    const a = (i / n) * Math.PI * 2;
+    const r = 1 + (vnoise(i * 0.9, cx * 0.01, 31.7) - 0.5) * (opt.rough ?? 0.18);
+    pts.push([cx + Math.cos(a) * rx * r, cy + Math.sin(a) * ry * r]);
+  }
+  wash(pts, color, alpha, { amp: opt.amp ?? 3, off: opt.off, edge: opt.edge });
+}
+function reserve(cx, cy, rx, ry, alpha) { // lift colour back to paper white
+  sctx.save();
+  sctx.globalCompositeOperation = "destination-out";
+  const g = sctx.createRadialGradient(cx, cy, 0, cx, cy, Math.max(rx, ry));
+  g.addColorStop(0, `rgba(0,0,0,${alpha})`);
+  g.addColorStop(0.72, `rgba(0,0,0,${alpha * 0.75})`);
+  g.addColorStop(1, "rgba(0,0,0,0)");
+  sctx.fillStyle = g;
+  sctx.beginPath(); sctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2); sctx.fill();
+  sctx.restore();
+}
+
+// ---------------------------------------------------------------- ink helpers
+function resample(pts, step = 5) {
+  const out = [pts[0]];
+  for (let i = 1; i < pts.length; i++) {
+    const a = pts[i - 1], b = pts[i];
+    const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    const n = Math.max(1, Math.round(len / step));
+    for (let j = 1; j <= n; j++) out.push([a[0] + (b[0] - a[0]) * j / n, a[1] + (b[1] - a[1]) * j / n]);
+  }
+  return out;
+}
+// One fineliner: wobble along the normal, overshoot the ends, sometimes skip a
+// few pixels mid-stroke. Width varies slightly, and by depth (thinner far off).
+function ink(pts, width = 2.0, opt = {}) {
+  let q = resample(pts, 5);
+  if (q.length < 2) return;
+  const wob = opt.wob ?? 0.9;
+  q = q.map((p, i) => {
+    const a = q[Math.max(0, i - 1)], b = q[Math.min(q.length - 1, i + 1)];
+    const len = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+    const w = (vnoise(i * 0.71, opt.seed ?? 4.1, 51.3) - 0.5) * 2 * wob;
+    return [p[0] + (-(b[1] - a[1]) / len) * w, p[1] + ((b[0] - a[0]) / len) * w];
+  });
+  const ext = (a, b, amt) => {
+    const len = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+    return [b[0] + (b[0] - a[0]) / len * amt, b[1] + (b[1] - a[1]) / len * amt];
+  };
+  const o0 = opt.over ?? (3 + rand() * 5), o1 = opt.over ?? (3 + rand() * 5);
+  q[0] = ext(q[1], q[0], o0);
+  q[q.length - 1] = ext(q[q.length - 2], q[q.length - 1], o1);
+  ctx.strokeStyle = opt.color || INK;
+  ctx.lineCap = "round"; ctx.lineJoin = "round";
+  const gaps = (opt.gap ?? rand() < 0.34) && q.length > 26;
+  const g1 = gaps ? 6 + Math.floor(rand() * (q.length - 14)) : -1;
+  const g2 = gaps ? g1 + 1 + Math.floor(rand() * 3) : -1;
+  let i = 0;
+  while (i < q.length - 1) {
+    const end = Math.min(q.length - 1, i + 4);
+    if (gaps && i >= g1 && i <= g2) { i = end + 1; continue; }
+    ctx.globalAlpha = (opt.alpha ?? 0.95) * (0.82 + 0.3 * vnoise(i * 0.37, opt.seed ?? 3.2, 61.7));
+    ctx.lineWidth = width * (0.86 + 0.3 * vnoise(i * 0.23, opt.seed ?? 5.6, 71.1));
+    ctx.beginPath(); ctx.moveTo(q[i][0], q[i][1]);
+    for (let j = i + 1; j <= end; j++) ctx.lineTo(q[j][0], q[j][1]);
+    ctx.stroke();
+    i = end;
+  }
+  ctx.globalAlpha = 1;
+}
+function inkLine(x1, y1, x2, y2, width, opt) { ink([[x1, y1], [x2, y2]], width, opt); }
+function inkRect(x, y, w, h, width, opt = {}) {
+  ink([[x, y], [x + w, y], [x + w, y + h], [x, y + h], [x + (opt.open ?? 0), y]], width, opt);
+}
+function scallop(cx, cy, rx, ry, a0, a1, n, width, opt = {}) {
+  const pts = [];
+  const steps = Math.max(120, n * 8); // dense sampling: ripple, not sawtooth
+  for (let i = 0; i <= steps; i++) {
+    const a = a0 + (a1 - a0) * i / steps;
+    const r = 1 + 0.028 * Math.sin(a * 31 + 1.3) + 0.012 * Math.sin(a * 9.1);
+    pts.push([cx + Math.cos(a) * rx * r, cy + Math.sin(a) * ry * r]);
+  }
+  ink(pts, width, { gap: false, ...opt });
+}
+
+// ---------------------------------------------------------------- sky
+wash([[43, 42], [1237, 42], [1237, 430], [43, 430]], C.sky, 0.3, { amp: 8, edge: false });
+blob(250, 100, 330, 70, mix(C.sky, PAPER_H, 0.35), 0.22);
+blob(960, 90, 320, 58, mix(C.sky, C.haze, 0.4), 0.2);
+wash([[43, 300], [1237, 285], [1237, 445], [43, 450]], mix(C.sky, C.haze, 0.55), 0.18, { edge: false });
+// clouds are reserves, each with a tinted belly
+reserve(315, 165, 150, 46, 0.72);
+reserve(610, 118, 105, 34, 0.6);
+reserve(1000, 168, 140, 42, 0.58);
+blob(315, 204, 105, 12, mix(C.violet, C.haze, 0.55), 0.16, { edge: false });
+blob(1004, 204, 96, 11, mix(C.violet, C.haze, 0.6), 0.14, { edge: false });
+
+// ---------------------------------------------------------------- distance
+// Blocks near the vanishing point are mixed halfway into the haze.
+const far = mix(C.stone, C.haze, 0.52);
+wash([[455, 306], [548, 314], [548, 420], [455, 470]], far, 0.3, { amp: 2.5 });
+wash([[550, 322], [640, 332], [640, 416], [550, 424]], mix(far, C.haze, 0.25), 0.26, { amp: 2 });
+wash([[642, 336], [760, 346], [760, 406], [642, 412]], mix(far, C.haze, 0.4), 0.22, { amp: 2 });
+wash([[885, 298], [1008, 290], [1008, 446], [885, 452]], mix(far, C.violet, 0.12), 0.24, { amp: 3, edge: false });
+wash([[1012, 270], [1118, 280], [1118, 440], [1012, 446]], mix(far, C.haze, 0.2), 0.22, { amp: 3, edge: false });
+wash([[1122, 256], [1225, 264], [1225, 444], [1122, 440]], mix(far, C.violet, 0.16), 0.2, { amp: 3, edge: false });
+ink([[455, 306], [548, 314]], 1.15, { gap: false, alpha: 0.5 });
+ink([[550, 322], [640, 332]], 1.05, { gap: false, alpha: 0.42 });
+ink([[642, 336], [760, 346]], 1.0, { gap: false, alpha: 0.36 });
+// the blocks on the right sit behind the tree: washes only, no line through leaves
+ink([[548, 314], [548, 420]], 0.9, { gap: false, alpha: 0.38 });
+ink([[640, 332], [640, 416]], 0.85, { gap: false, alpha: 0.35 });
+for (let i = 0; i < 8; i++) { // distant windows, suggested not described
+  const x = 566 + (i % 4) * 17, y = 352 + Math.floor(i / 4) * 30;
+  inkLine(x, y, x + 7, y, 0.85, { gap: false, alpha: 0.34, over: 0.6 });
+}
+
+// ---------------------------------------------------------------- left building
+// Facade receding to the vanishing point; local limestone, shadow side pulled 45%
+// toward the shared violet, and a dark cornice that overshoots its corner.
+const stoneShadow = mix(C.stone, C.violet, 0.42);
+wash([[58, 128], [456, 304], [456, 474], [58, 700]], C.stone, 0.46, { amp: 3.4 });
+wash([[300, 232], [456, 304], [456, 474], [300, 560]], stoneShadow, 0.32, { amp: 3.2 });
+blob(185, 330, 110, 76, mix(C.stone, "#ffffff", 0.18), 0.2, { edge: false });
+blob(175, 590, 105, 90, stoneShadow, 0.2, { edge: false });
+// roof / cornice
+ink([[58, 128], [456, 304]], 3.0, { over: 7, seed: 8.2 });
+ink([[58, 150], [440, 315]], 1.5, { over: 4, alpha: 0.75 });
+// a chimney rising out of the roof, not floating above it
+inkRect(150, 150, 34, 28, 2.3, { seed: 9, open: 0.4 });
+ink([[144, 150], [190, 150]], 2.4, { over: 4, alpha: 0.85 });
+ink([[58, 128], [58, 700]], 2.6, { over: 3, alpha: 0.7 });
+// windows: a few, not a grid
+const winTop = [[128, 300, 54, 58], [210, 320, 50, 56], [292, 338, 45, 50], [370, 356, 38, 44]];
+for (const [x, y, w, h] of winTop) {
+  inkRect(x, y, w, h, 1.6, { seed: 12 + x * 0.01, open: 0.6 });
+  inkLine(x + w / 2, y + 2, x + w / 2, y + h - 2, 0.9, { gap: false, alpha: 0.6 });
+  wash([[x + 4, y + 4], [x + w - 3, y + 3], [x + w - 4, y + h - 4], [x + 3, y + h - 3]], mix(C.sky, C.violet, 0.35), 0.23, { amp: 1.6, edge: false });
+}
+// lower windows and the café
+inkRect(128, 466, 50, 66, 1.6, { seed: 17, open: 0.5 });
+inkRect(206, 488, 46, 60, 1.5, { seed: 18, open: 0.5 });
+wash([[132, 470], [174, 470], [174, 528], [132, 528]], mix(C.sky, C.violet, 0.4), 0.2, { amp: 1.5, edge: false });
+// café door, shadow under the awning
+wash([[252, 480], [306, 492], [306, 574], [252, 574]], C.door, 0.46, { amp: 2 });
+inkRect(252, 480, 54, 94, 2.2, { seed: 21, open: 0.8 });
+inkLine(279, 482, 279, 572, 1.0, { gap: false, alpha: 0.55 });
+blob(286, 548, 2.4, 2.4, INK, 0.9, { edge: false, amp: 0.4 });
+// table and one chair, just marks
+ink([[226, 540], [246, 540]], 1.8, { seed: 25 });
+inkLine(231, 541, 231, 566, 1.5, { gap: false });
+inkLine(242, 541, 242, 566, 1.5, { gap: false });
+ink([[262, 522], [224, 520]], 1.3, { gap: false, alpha: 0.6 });
+inkLine(218, 522, 218, 552, 1.4, { gap: false });
+// THE one coloured object: the red café awning, scalloped and spilling past its ink
+const awning = [[238, 436], [318, 450], [316, 486], [240, 472]];
+wash(awning, C.red, 0.66, { amp: 4.2, off: [3.2, -2.2] });
+wash([[244, 458], [312, 471], [311, 486], [243, 473]], mix(C.red, C.violet, 0.55), 0.34, { amp: 2, off: [2, -1] });
+scallop(278, 479, 38, 6, 0.08, Math.PI - 0.08, 8, 1.9, { over: 2, alpha: 0.9 });
+ink([[238, 436], [318, 450]], 2.5, { over: 7, seed: 31 });
+ink([[238, 436], [240, 472]], 1.9, { over: 3, gap: false });
+ink([[318, 450], [316, 486]], 1.9, { over: 3, gap: false });
+ink([[252, 447], [250, 474]], 1.0, { gap: false, alpha: 0.55 });
+ink([[294, 453], [293, 481]], 1.0, { gap: false, alpha: 0.55 });
+// sign, handwritten into the drawing
+ctx.save(); ctx.translate(250, 428); ctx.rotate(-0.035);
+ctx.fillStyle = INK; ctx.globalAlpha = 0.8;
+ctx.font = '15px "Segoe Print","Bradley Hand ITC","Comic Sans MS",cursive';
+ctx.fillText("café", 0, 0); ctx.restore();
+
+// ---------------------------------------------------------------- trees
+// Pale base, then light and shadow masses, then small leaf dabs coloured by the
+// light; holes left at the rim, ink only as scalloped fragments of the outline.
+const TX = 1000, TY = 244;
+blob(TX, TY, 188, 116, mix(C.leaf, PAPER_H, 0.35), 0.3, { edge: false, rough: 0.24 });
+blob(928, 196, 112, 70, C.leafLight, 0.3, { edge: false, rough: 0.28 });
+blob(1074, 286, 118, 72, mix(C.leaf, C.violet, 0.35), 0.34, { edge: false, rough: 0.3 });
+blob(1040, 214, 92, 55, mix(C.leafLight, C.leaf, 0.5), 0.24, { edge: false });
+blob(900, 280, 74, 52, mix(C.leaf, C.violet, 0.2), 0.22, { edge: false });
+for (let i = 0; i < 230; i++) {
+  const a = rand() * Math.PI * 2, rr = Math.pow(rand(), 0.6);
+  const x = TX + Math.cos(a) * 176 * rr, y = TY + Math.sin(a) * 108 * rr;
+  const lit = clamp(0.5 + (TX - x) / 380 + (TY - y) / 300, 0, 1);
+  const rim = rr > 0.82 && rand() < 0.4;
+  if (rim) continue; // holes at the rim: paper through the leaves
+  const col = lit > 0.5 ? mix(C.leaf, C.leafLight, lit) : mix(C.leafDeep, C.leaf, lit * 2);
+  const r = 2 + rand() * 5.5;
+  sctx.save(); sctx.globalAlpha = 0.2 + rand() * 0.24;
+  sctx.fillStyle = col; sctx.beginPath();
+  sctx.ellipse(x + REG[0], y + REG[1], r, r * (0.55 + rand() * 0.5), rand() * 3, 0, Math.PI * 2);
+  sctx.fill(); sctx.restore();
+}
+// trunk and branches, thicker near, thinner far, broken at the crown
+ink([[1006, 566], [1001, 470], [997, 398], [988, 340]], 3.2, { over: 6, seed: 41 });
+ink([[1008, 566], [1004, 466], [1000, 400], [994, 346]], 1.8, { over: 4, alpha: 0.8, seed: 42 });
+ink([[997, 410], [958, 348], [930, 306]], 1.9, { over: 5, alpha: 0.85, seed: 43 });
+ink([[999, 380], [1042, 330], [1072, 302]], 1.7, { over: 5, alpha: 0.8, seed: 44 });
+ink([[978, 336], [938, 286], [918, 252]], 1.3, { over: 4, alpha: 0.7, seed: 45 });
+scallop(1000, 244, 186, 114, 0.25, 2.05, 26, 1.9, { alpha: 0.85, seed: 47 });
+scallop(1000, 244, 184, 112, 2.5, 3.4, 14, 1.6, { alpha: 0.6, seed: 48 });
+scallop(1000, 244, 180, 108, 3.9, 4.7, 10, 1.5, { alpha: 0.55, seed: 49 });
+ink([[842, 214], [820, 204]], 1.4, { over: 3, alpha: 0.55 });
+ink([[1140, 262], [1180, 274]], 1.4, { over: 3, alpha: 0.5 });
+
+// ---------------------------------------------------------------- street
+wash([[43, 408], [1237, 408], [1237, 678], [43, 678]], C.ground, 0.24, { amp: 6, edge: false });
+wash([[43, 430], [760, 408], [760, 470], [43, 620]], C.groundCool, 0.2, { amp: 5, edge: false });
+wash([[1000, 566], [1237, 560], [1237, 678], [960, 678]], C.groundCool, 0.22, { amp: 4, edge: false });
+blob(400, 560, 170, 60, mix(C.ground, "#ffffff", 0.4), 0.16, { edge: false });
+blob(840, 620, 190, 50, mix(C.ground, C.haze, 0.3), 0.14, { edge: false });
+// kerbs run to the vanishing point
+ink([[58, 690], [452, 500], [758, 409]], 2.1, { over: 6, seed: 55 });
+ink([[1225, 656], [1030, 470], [762, 409]], 1.7, { over: 5, alpha: 0.8, seed: 56 });
+ink([[458, 476], [758, 409]], 1.0, { gap: false, alpha: 0.45 });
+// pavement ticks, closer together as they recede
+for (let row = 0; row < 6; row++) {
+  const y = 470 + row * 36;
+  const half = 90 + row * 150;
+  for (let i = -half; i < half; i += 34 + row * 2) {
+    const x = 640 + i + (vnoise(i * 0.3, row, 5) - 0.5) * 30;
+    inkLine(x, y + (vnoise(i * 0.1, row, 6) - 0.5) * 9, x + 14 + row * 2, y + 1, 1.15, { gap: false, alpha: 0.5, over: 1.5 });
+  }
+}
+// a cast shadow strip from the buildings, mixed violet
+wash([[60, 640], [420, 500], [480, 520], [110, 678]], mix(C.ground, C.violet, 0.38), 0.22, { amp: 5, edge: false });
+// reflection of the one red thing
+blob(276, 610, 34, 8, C.red, 0.16, { edge: false, rough: 0.4 });
+// the tree throws its shadow across the setts
+wash([[1020, 596], [1110, 578], [1216, 640], [1150, 672], [1044, 640]], mix(C.ground, C.violet, 0.5), 0.2, { amp: 5, edge: false });
+// a bicycle left against the tree: ink structure, one muted wash
+(function bicycle() {
+  const hubR = [772, 580], hubF = [850, 580], R = 24;
+  for (const [cx, cy] of [hubR, hubF]) {
+    const pts = [];
+    for (let i = 0; i <= 44; i++) {
+      const a = i / 44 * Math.PI * 2;
+      pts.push([cx + Math.cos(a) * R, cy + Math.sin(a) * R * 1.02]);
+    }
+    ink(pts, 1.7, { gap: true, seed: 91, over: 2 });
+  }
+  ink([[772, 580], [806, 539], [840, 549], [850, 580]], 1.5, { gap: false, seed: 92 });
+  ink([[806, 539], [814, 581], [840, 549]], 1.4, { gap: false, seed: 93 });
+  ink([[772, 580], [814, 581]], 1.3, { gap: false, seed: 94 });
+  ink([[800, 536], [812, 536]], 1.3, { gap: false, seed: 95 });
+  ink([[840, 549], [838, 538], [830, 533]], 1.4, { over: 2, gap: false, seed: 96 });
+  wash([[796, 544], [808, 542], [814, 578], [804, 576]], mix(C.coat, C.violet, 0.3), 0.3, { amp: 1, edge: false });
+  ink([[772, 580], [806, 539]], 0.9, { gap: false, alpha: 0.4 });
+})();
+// loose hatching on the shadow side of the facade
+for (let i = 0; i < 9; i++) {
+  const x = 318 + i * 14, y = 400 + (i % 3) * 34;
+  ink([[x, y], [x + 18, y + 14]], 1.0, { gap: false, alpha: 0.3, over: 1.2 });
+}
+
+// ---------------------------------------------------------------- figures
+// A skeleton in orthographic projection: tapered tubes, a coat, hair and head as
+// one mass, face left blank with a single nose tick in profile.
+function figure(x, y, h, facing, coatCol) {
+  const s = h / 90;
+  const headR = 7.6 * s;
+  // shadow on the pavement, thrown to the lower right
+  const sh = [[x - 16 * s, y + 2], [x + 2 * s, y - 3], [x + 44 * s, y + 8], [x + 20 * s, y + 13]];
+  wash(sh, mix(C.ground, C.violet, 0.55), 0.26, { amp: 2, edge: false });
+  // legs and arms: tapered ink tubes
+  ink([[x - 7 * s, y - 34 * s], [x - 9 * s, y - 12 * s], [x - 5 * s, y]], 2.3 * s, { over: 2, gap: false });
+  ink([[x + 4 * s, y - 34 * s], [x + 7 * s, y - 14 * s], [x + 10 * s, y]], 2.2 * s, { over: 2, gap: false });
+  ink([[x - 8 * s, y - 56 * s], [x - 12 * s, y - 38 * s], [x - 13 * s, y - 24 * s]], 2.0 * s, { over: 2, gap: false });
+  ink([[x + 12 * s, y - 56 * s], [x + 27 * s, y - 48 * s], [x + 34 * s, y - 36 * s]], 2.0 * s, { over: 3, gap: false });
+  // coat mass, shadow side mixed with violet
+  const c = [[x - 15 * s, y - 63 * s], [x + 15 * s, y - 63 * s], [x + 12 * s, y - 36 * s], [x - 11 * s, y - 36 * s]];
+  wash(c, coatCol, 0.5, { amp: 1.6 });
+  wash([[x - 15 * s, y - 64 * s], [x - 1 * s, y - 62 * s], [x - 3 * s, y - 36 * s], [x - 11 * s, y - 36 * s]], mix(coatCol, C.violet, 0.45), 0.3, { amp: 1.2 });
+  ink([[x - 16 * s, y - 64 * s], [x + 15 * s, y - 63 * s], [x + 12 * s, y - 35 * s]], 2.4 * s, { over: 3, seed: 61 + x });
+  ink([[x - 12 * s, y - 35 * s], [x - 15 * s, y - 64 * s]], 1.8 * s, { over: 2, alpha: 0.8 });
+  // neck, head and hair as one mass; the face stays paper
+  ink([[x - 2 * s, y - 64 * s], [x - 3 * s, y - 71 * s]], 2.2 * s, { over: 1, gap: false });
+  wash([[x - headR, y - 78 * s], [x + headR, y - 78 * s], [x + headR, y - 91 * s], [x - headR, y - 91 * s]], mix(INK, PAPER_H, 0.15), 0.78, { amp: 1, off: [0.8, -0.6] });
+  ink([[x - headR, y - 84 * s], [x - headR, y - 90 * s], [x - 2 * s, y - 93 * s], [x + headR, y - 91 * s], [x + headR, y - 84 * s]], 2.1 * s, { over: 2, seed: 63 + x, alpha: 0.9 });
+  ctx.save(); ctx.fillStyle = `rgb(${C.paper[0]},${C.paper[1]},${C.paper[2]})`; ctx.globalAlpha = 0.95;
+  ctx.beginPath(); ctx.ellipse(x - 0.5 * s, y - 84 * s, 4.4 * s, 5.4 * s, 0, 0, Math.PI * 2); ctx.fill(); ctx.restore();
+  // one nose tick in profile
+  ink([[x - 4.4 * s * facing, y - 85 * s], [x - 6.4 * s * facing, y - 83 * s]], 1.2 * s, { over: 0.6, gap: false, alpha: 0.9 });
+  ink([[x + facing * 3.4 * s, y - 85.5 * s], [x + facing * 3.8 * s, y - 85 * s]], 1.0 * s, { over: 0, gap: false, alpha: 0.75 });
+  // a bag in the near hand
+  wash([[x + 30 * s, y - 38 * s], [x + 38 * s, y - 37 * s], [x + 37 * s, y - 25 * s], [x + 30 * s, y - 26 * s]], mix(coatCol, C.door, 0.4), 0.45, { amp: 1 });
+  ink([[x + 34 * s, y - 38 * s], [x + 33 * s, y - 44 * s]], 1.2 * s, { gap: false, alpha: 0.7 });
+}
+figure(650, 502, 96, 1, C.coat);
+figure(709, 520, 58, 1, mix(C.coat, PAPER_H, 0.18));
+// their hands meet
+ink([[678, 469], [693, 486]], 1.4, { gap: false, over: 2, alpha: 0.75 });
+
+// ---------------------------------------------------------------- street lamp
+wash([[578, 602], [594, 602], [592, 214], [584, 214]], mix(C.violet, C.door, 0.35), 0.35, { amp: 1.2 });
+ink([[587, 606], [585, 420], [586, 250], [588, 214]], 2.7, { over: 5, seed: 71 });
+ink([[585, 214], [600, 200], [626, 198]], 2.4, { over: 4, seed: 72 });
+ink([[620, 197], [634, 197], [631, 224], [622, 224], [620, 197]], 1.8, { over: 2, seed: 73 });
+wash([[621, 200], [633, 200], [631, 222], [622, 222]], mix(C.stone, "#ffffff", 0.25), 0.4, { amp: 1, off: [1, -1] });
+ink([[580, 610], [596, 610]], 2.0, { over: 2 });
+// a shutter sign on the cafe, muted so the awning stays the only colour event
+wash([[354, 470], [424, 484], [424, 520], [354, 506]], mix(C.stone, C.violet, 0.2), 0.26, { amp: 1.5 });
+inkRect(354, 470, 70, 36, 1.5, { seed: 75, open: 0.5 });
+
+// ---------------------------------------------------------------- composite washes
+// Granulation is punched only out of the pigment layer, so paper still shows
+// through; doing it after compositing would erase the paper itself.
+sctx.save();
+sctx.globalCompositeOperation = "destination-out";
+sctx.globalAlpha = 0.3;
+sctx.drawImage(grainC, 0, 0, W, H);
+sctx.restore();
+ctx.save();
+ctx.setTransform(1, 0, 0, 1, 0, 0);
+ctx.globalCompositeOperation = "multiply";
+ctx.drawImage(washC, 0, 0);
+ctx.globalCompositeOperation = "source-over";
+ctx.restore();
+
+// ---------------------------------------------------------------- figure ink on top
+// Redraw the two figure outlines over the wash so the ink stays a separate layer.
+for (const [x, y, h, facing] of [[650, 502, 96, 1], [709, 520, 58, 1]]) {
+  const s = h / 90;
+  ink([[x - 15 * s, y - 63 * s], [x + 15 * s, y - 63 * s], [x + 12 * s, y - 35 * s], [x - 11 * s, y - 35 * s]], 1.6 * s, { over: 2, gap: false, alpha: 0.6, seed: 81 + x });
+  ink([[x - headR2(s), y - 84 * s], [x - headR2(s), y - 90 * s]], 1.2 * s, { over: 1, gap: false, alpha: 0.55, seed: 83 });
+  void facing;
+}
+function headR2(s) { return 7.6 * s; }
+
+// ---------------------------------------------------------------- handwritten note
+ctx.save();
+ctx.translate(872, 636); ctx.rotate(-0.025);
+ctx.fillStyle = INK; ctx.globalAlpha = 0.88;
+ctx.font = '27px "Segoe Print","Bradley Hand ITC","Comic Sans MS",cursive';
+ctx.fillText("Sat 14 June · 8:40", 0, 0);
+ctx.globalAlpha = 0.72;
+ctx.font = '18px "Segoe Print","Bradley Hand ITC","Comic Sans MS",cursive';
+ctx.fillText("old town — rue des tanneurs", 2, 26);
+ctx.restore();
+// a wobbling underline, drawn like the rest of the ink
+ink([[872, 648], [948, 646], [1034, 648]], 1.1, { gap: false, alpha: 0.55, over: 2 });
+// page mark in the corner
+ctx.save(); ctx.fillStyle = INK; ctx.globalAlpha = 0.45;
+ctx.font = '17px "Segoe Print","Bradley Hand ITC",cursive'; ctx.fillText("12", 1180, 662); ctx.restore();
+
+// ---------------------------------------------------------------- page edge
+// White dabs inside the boundary, a coloured spray outside it: the page breaks up.
+ctx.restore(); sctx.restore(); // drop the page clip so the dab spray can spill past it
+ctx.save();
+traceTo(ctx, EDGE); ctx.clip();
+for (let i = 0; i < 46; i++) {
+  const e = EDGE[Math.floor(rand() * EDGE.length)];
+  const x = e[0] + (rand() - 0.5) * 16, y = e[1] + (rand() - 0.5) * 16;
+  ctx.globalAlpha = 0.5 + rand() * 0.4;
+  ctx.fillStyle = `rgb(${C.paper[0]},${C.paper[1]},${C.paper[2]})`;
+  ctx.beginPath(); ctx.ellipse(x, y, 2 + rand() * 5, 2 + rand() * 4, rand() * 3, 0, Math.PI * 2); ctx.fill();
+}
+ctx.restore();
+ctx.globalCompositeOperation = "source-over";
+const sprays = [C.sky, C.leaf, C.stone, C.red, INK, C.violet];
+for (let i = 0; i < 54; i++) {
+  const e = EDGE[Math.floor(rand() * EDGE.length)];
+  const dx = e[0] - W / 2, dy = e[1] - H / 2;
+  const l = Math.hypot(dx, dy) || 1;
+  const out = 5 + rand() * 26;
+  const x = e[0] + (dx / l) * out + (rand() - 0.5) * 18;
+  const y = e[1] + (dy / l) * out + (rand() - 0.5) * 18;
+  ctx.globalAlpha = 0.12 + rand() * 0.3;
+  ctx.fillStyle = sprays[Math.floor(rand() * sprays.length)];
+  ctx.beginPath(); ctx.ellipse(x, y, 1.2 + rand() * 3.4, 1 + rand() * 2.6, rand() * 3, 0, Math.PI * 2); ctx.fill();
+}
+ctx.globalAlpha = 1;
+
+// ---------------------------------------------------------------- film stage
+const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById("c"), antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1); renderer.setSize(W, H, false);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.NoToneMapping;
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(`rgb(${C.paper[0]},${C.paper[1]},${C.paper[2]})`);
+const camera = new THREE.OrthographicCamera(-6.4, 6.4, 3.6, -3.6, 0.1, 100);
+camera.position.set(0, 0, 8);
+
+const tex = new THREE.CanvasTexture(page);
+tex.colorSpace = THREE.SRGBColorSpace;
+tex.minFilter = THREE.LinearFilter; tex.magFilter = THREE.LinearFilter; tex.generateMipmaps = false;
+const painting = new THREE.Mesh(
+  new THREE.PlaneGeometry(12.8, 7.2),
+  new THREE.MeshBasicMaterial({ map: tex, toneMapped: false, depthTest: false, depthWrite: false })
+);
+painting.position.z = 0; painting.renderOrder = 2;
+scene.add(painting);
+
+new GLTFLoader().load(set, (gltf) => {
+  const box = new THREE.Box3().setFromObject(gltf.scene);
+  const size = box.getSize(new THREE.Vector3()), center = box.getCenter(new THREE.Vector3());
+  const wUnits = Math.max(size.x, size.y, size.z), hUnits = Math.max(size.y, size.z);
+  painting.scale.set(Math.max(0.001, wUnits) / 12.8, Math.max(0.001, hUnits) / 7.2, 1);
+  painting.position.set(center.x, center.y, 0);
+  gltf.scene.traverse((o) => {
+    if (!o.isMesh) return;
+    o.material = new THREE.MeshBasicMaterial({ color: 0xf4ead6, depthWrite: false });
+    o.renderOrder = -10;
+  });
+  gltf.scene.position.z = -0.6;
+  scene.add(gltf.scene);
+  finish();
+}, undefined, (err) => {
+  document.title = "LOAD FAILED: " + err.message;
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${err.message}</pre>`);
+});
+
+function finish() {
+  renderer.render(scene, camera);
+  const url = renderer.domElement.toDataURL("image/png");
+  const div = document.createElement("div");
+  div.id = "frame"; div.textContent = url;
+  document.body.appendChild(div);
+  const gl = renderer.getContext();
+  const bw = gl.drawingBufferWidth, bh = gl.drawingBufferHeight;
+  const buf = new Uint8Array(bw * bh * 4);
+  gl.readPixels(0, 0, bw, bh, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+  let sum = 0, clip = 0, dark = 0;
+  for (let i = 0; i < buf.length; i += 4) {
+    const lum = (0.2126 * buf[i] + 0.7152 * buf[i + 1] + 0.0722 * buf[i + 2]) / 255;
+    sum += lum;
+    if (buf[i] > 250 && buf[i + 1] > 250 && buf[i + 2] > 250) clip += 1;
+    if (lum < 8 / 255) dark += 1;
+  }
+  const n = bw * bh;
+  document.title = `t=${t} mean:${(sum / n).toFixed(4)} clip:${(clip / n).toFixed(4)} dark:${(dark / n).toFixed(4)}`;
+}
+</script></body></html>

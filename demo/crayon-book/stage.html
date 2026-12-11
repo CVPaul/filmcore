@@ -1,0 +1,674 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>html,body{margin:0;background:#000;overflow:hidden}canvas{display:block}</style>
+<script type="importmap">
+{ "imports": {
+  "three": "/three/build/three.module.js",
+  "three/addons/": "/three/examples/jsm/"
+} }
+</script>
+</head>
+<body><canvas id="c"></canvas>
+<script type="module">
+// Crayon Picture Book, frame 0. One page of a picture book, already drawn: wax
+// crayon on warm toothy paper, a single ultramarine wash that reveals the white
+// wax hiding under it. The picture is two-dimensional material physics, so it is
+// built on Canvas 2D and carried into the film by an orthographic camera; the
+// Sculta sheet is the paper itself. No textures, no 2D asset library.
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+
+const W = 1280, H = 720;
+const p = new URLSearchParams(location.search);
+const t = Number(p.get("t") || 0);
+const set = p.get("set") || "/film/sets/demo-crayon-book.glb";
+
+// ---------------------------------------------------------------- the box of crayons
+// Eleven wax colours: one dark indigo for every outline (never black), warm paper,
+// and one accent that echoes the story (lemon = the moon). Ultramarine is the only
+// watercolour, chosen because it reveals what the white crayon hid.
+const C = {
+  paper: "#f4efe3", line: "#2b2f63", indigoDeep: "#3a3f78",
+  coral: "#dd7259", rose: "#e69a9e", sand: "#d9b57f", rust: "#b96a4e",
+  teal: "#2f7d78", turquoise: "#5cb7ae", lemon: "#f0cf57",
+  white: "#faf6ea", cream: "#efe2c4",
+  wash: [44, 70, 140],                         // ultramarine pigment
+};
+const hexRGB = (h) => { const n = parseInt(h.slice(1), 16); return [(n >> 16) & 255, (n >> 8) & 255, n & 255]; };
+const WASH = C.wash;
+
+// determinism: a fixed seed means frame 0 is the same drawing every run
+let s0 = 0x1c0ffee5;
+function rand() { s0 = (s0 + 0x6d2b79f5) >>> 0; let r = s0; r = Math.imul(r ^ (r >>> 15), r | 1); r ^= r + Math.imul(r ^ (r >>> 7), r | 61); return ((r ^ (r >>> 14)) >>> 0) / 4294967296; }
+function h2(x, y, s) { const n = Math.sin(x * 127.1 + y * 311.7 + s * 74.7) * 43758.5453123; return n - Math.floor(n); }
+function vnoise(x, y, s) {
+  const xi = Math.floor(x), yi = Math.floor(y), xf = x - xi, yf = y - yi;
+  const u = xf * xf * (3 - 2 * xf), v = yf * yf * (3 - 2 * yf);
+  const a = h2(xi, yi, s), b = h2(xi + 1, yi, s), c = h2(xi, yi + 1, s), d = h2(xi + 1, yi + 1, s);
+  return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
+}
+const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
+const smoothstep = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+
+// ---------------------------------------------------------------- layers
+// wax: RGB = colour, A = pressure. wash: ultramarine, A = pigment density.
+// knock: characters keep the paper white behind them. patch: ragged knockout
+// under the book's printed words.
+const mk = () => { const c = document.createElement("canvas"); c.width = W; c.height = H; return [c, c.getContext("2d")]; };
+const [wax, wctx] = mk();
+const [washC, sctx] = mk();
+const [knockC, kctx] = mk();
+const [patchC, pctx] = mk();
+wctx.lineCap = wctx.lineJoin = "round";
+sctx.lineCap = sctx.lineJoin = "round";
+kctx.fillStyle = "#fff"; pctx.fillStyle = "#fff";
+
+// ---------------------------------------------------------------- paper
+// Three octaves of value noise for the tooth, plus a horizontal fibre term. The
+// tooth is the physical rule the wax obeys, so we keep it as data, not as a picture.
+const TOOTH = new Float32Array(W * H);
+const FIBRE = new Float32Array(W * H);
+for (let y = 0; y < H; y++) {
+  for (let x = 0; x < W; x++) {
+    const i = y * W + x;
+    const g1 = vnoise(x * 0.055, y * 0.055, 1.7);
+    const g2 = vnoise(x * 0.16, y * 0.16, 2.3);
+    const g3 = vnoise(x * 0.46, y * 0.46, 3.1);
+    TOOTH[i] = clamp(0.5 + (0.46 * g3 + 0.32 * g2 + 0.22 * g1 - 0.5) * 1.85, 0, 1);
+    // long horizontal fibres: slow across x, quick across y
+    FIBRE[i] = vnoise(x * 0.006, y * 0.85, 8.2) * 0.65 + vnoise(x * 0.02, y * 2.1, 9.4) * 0.35;
+  }
+}
+const P0 = hexRGB(C.paper);
+const base = new Uint8ClampedArray(W * H * 4);
+for (let y = 0; y < H; y++) {
+  for (let x = 0; x < W; x++) {
+    const i = y * W + x, k = i * 4;
+    const tooth = TOOTH[i], fib = FIBRE[i];
+    const mott = (vnoise(x * 0.006, y * 0.006, 4.4) - 0.5) * 10;
+    // emboss lit from top-left: the tooth casts a 1px shadow on its lower-right
+    const xl = TOOTH[y * W + Math.max(0, x - 1)], yl = TOOTH[Math.max(0, y - 1) * W + x];
+    const xr = TOOTH[y * W + Math.min(W - 1, x + 1)], yr = TOOTH[Math.min(H - 1, y + 1) * W + x];
+    const emboss = (xl + yl - xr - yr) * 15;
+    const dx = (x - W / 2) / (W / 2), dy = (y - H / 2) / (H / 2);
+    const vig = 1 - 0.055 * Math.pow(Math.min(1, Math.hypot(dx * 0.92, dy * 0.8)), 2.4);
+    const fibre = (fib - 0.5) * 7;
+    base[k] = (P0[0] + mott + fibre + emboss - 3) * vig;
+    base[k + 1] = (P0[1] + mott * 0.92 + fibre + emboss - 3) * vig;
+    base[k + 2] = (P0[2] + mott * 0.8 + fibre + emboss * 0.9 - 8) * vig;
+    base[k + 3] = 255;
+  }
+}
+
+// ---------------------------------------------------------------- geometry helpers
+function smooth(pts, iterations = 2) {
+  let q = pts;
+  for (let k = 0; k < iterations; k++) {
+    if (q.length < 3) break;
+    const r = [q[0]];
+    for (let i = 0; i < q.length - 1; i++) {
+      const a = q[i], b = q[i + 1];
+      r.push([a[0] * 0.75 + b[0] * 0.25, a[1] * 0.75 + b[1] * 0.25]);
+      r.push([a[0] * 0.25 + b[0] * 0.75, a[1] * 0.25 + b[1] * 0.75]);
+    }
+    r.push(q[q.length - 1]); q = r;
+  }
+  return q;
+}
+function resample(pts, step) {
+  const L = [0];
+  for (let i = 1; i < pts.length; i++) L.push(L[i - 1] + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]));
+  const total = L[L.length - 1];
+  if (total < 0.01) return [pts[0], pts[pts.length - 1]];
+  const n = Math.max(2, Math.ceil(total / step)), out = [];
+  let j = 0;
+  for (let k = 0; k <= n; k++) {
+    const s = total * k / n;
+    while (j < L.length - 2 && L[j + 1] < s) j++;
+    const u = (s - L[j]) / Math.max(1e-9, L[j + 1] - L[j]);
+    out.push([pts[j][0] + (pts[j + 1][0] - pts[j][0]) * u, pts[j][1] + (pts[j + 1][1] - pts[j][1]) * u]);
+  }
+  return out;
+}
+function expand(pts, f = 1.035, px = 2.5) {
+  let cx = 0, cy = 0;
+  for (const q of pts) { cx += q[0]; cy += q[1]; }
+  cx /= pts.length; cy /= pts.length;
+  return pts.map((q) => {
+    const dx = q[0] - cx, dy = q[1] - cy, l = Math.hypot(dx, dy) || 1;
+    return [cx + dx * f + (dx / l) * px, cy + dy * f + (dy / l) * px];
+  });
+}
+const circlePts = (cx, cy, r, n = 44) => Array.from({ length: n }, (_, i) => [cx + Math.cos(i / n * Math.PI * 2) * r, cy + Math.sin(i / n * Math.PI * 2) * r]);
+
+// ---------------------------------------------------------------- wax crayon
+// A ribbon with hand wobble, variable width and tapered ends. Several passes at
+// different pressures: the dense core, then lighter ragged edges and a streak.
+function crayon(pts, color, pressure = 0.8, w = 4, o = {}) {
+  if (!pts || pts.length < 2) return;
+  let P = resample(smooth(pts, o.smooth ?? 2), o.step ?? 3.2);
+  const seed = o.seed ?? 1, wob = o.wobble ?? 1.1;
+  for (let i = 0; i < P.length; i++) {
+    const a = P[Math.max(0, i - 1)], b = P[Math.min(P.length - 1, i + 1)];
+    let tx = b[0] - a[0], ty = b[1] - a[1];
+    const tl = Math.hypot(tx, ty) || 1; tx /= tl; ty /= tl;
+    const off = (vnoise(i * 0.17, seed, 6.6) - 0.5) * 2 * wob;
+    P[i][0] += -ty * off; P[i][1] += tx * off;
+  }
+  const n = P.length, half = new Array(n), NX = new Array(n), NY = new Array(n);
+  for (let i = 0; i < n; i++) {
+    const a = P[Math.max(0, i - 1)], b = P[Math.min(n - 1, i + 1)];
+    let tx = b[0] - a[0], ty = b[1] - a[1];
+    const tl = Math.hypot(tx, ty) || 1; tx /= tl; ty /= tl;
+    NX[i] = -ty; NY[i] = tx;
+    const tt = i / (n - 1);
+    const taper = 0.42 + 0.58 * Math.pow(Math.sin(Math.PI * clamp(tt, 0.001, 0.999)), 0.32);
+    const breathe = 0.9 + 0.2 * vnoise(i * 0.11, seed + 3.3, 2.2);
+    half[i] = w * 0.5 * taper * breathe;
+  }
+  wctx.save();
+  wctx.fillStyle = color; wctx.strokeStyle = color;
+  for (let pass = 0; pass < 2; pass++) {
+    const jf = pass ? 0.55 : 0.18, ja = pass ? 0.32 : 0.58;
+    wctx.globalAlpha = clamp(pressure * ja, 0, 1);
+    wctx.beginPath();
+    for (let i = 0; i < n; i++) {
+      const j = (vnoise(i * 0.31, seed + pass * 7.7, 3.3) - 0.5) * 2 * jf;
+      const px = P[i][0] + NX[i] * (half[i] + j), py = P[i][1] + NY[i] * (half[i] + j);
+      i === 0 ? wctx.moveTo(px, py) : wctx.lineTo(px, py);
+    }
+    for (let i = n - 1; i >= 0; i--) {
+      const j = (vnoise(i * 0.27 + 3.1, seed + pass * 5.2, 4.1) - 0.5) * 2 * jf;
+      wctx.lineTo(P[i][0] - NX[i] * (half[i] + j), P[i][1] - NY[i] * (half[i] + j));
+    }
+    wctx.closePath(); wctx.fill();
+  }
+  // denser core
+  wctx.globalAlpha = clamp(pressure * 0.48, 0, 1);
+  wctx.lineWidth = Math.max(0.8, w * 0.38);
+  wctx.beginPath();
+  for (let i = 0; i < n; i++) i === 0 ? wctx.moveTo(P[i][0], P[i][1]) : wctx.lineTo(P[i][0], P[i][1]);
+  wctx.stroke();
+  // one or two thin streaks, broken
+  const streaks = o.streaks ?? 1;
+  for (let s = 0; s < streaks; s++) {
+    wctx.globalAlpha = clamp(pressure * 0.3, 0, 1);
+    wctx.lineWidth = Math.max(0.45, w * 0.11);
+    const u = (s + 0.6) / (streaks + 0.7) - 0.5;
+    wctx.setLineDash([4 + rand() * 8, 3 + rand() * 7, 2, 5]);
+    wctx.lineDashOffset = rand() * 18;
+    wctx.beginPath();
+    for (let i = 0; i < n; i++) {
+      const px = P[i][0] + NX[i] * half[i] * 1.1 * u, py = P[i][1] + NY[i] * half[i] * 1.1 * u;
+      i === 0 ? wctx.moveTo(px, py) : wctx.lineTo(px, py);
+    }
+    wctx.stroke(); wctx.setLineDash([]);
+  }
+  wctx.restore();
+}
+
+// Back-and-forth hatching, lines overshoot the outline. Pressure is the only value:
+// two passes at different alphas and offsets, a lighter cross pass on big areas.
+function hatch(pts, color, pressure = 0.7, o = {}) {
+  if (!pts) return;
+  const poly = o.expand === false ? pts : expand(pts, o.expandF ?? 1.025, o.expandPx ?? 2.5);
+  const ang = o.angle ?? -0.72, gap = o.gap ?? 8, lw = o.w ?? 4.6, seed = o.seed ?? 2;
+  const dx = Math.cos(ang), dy = Math.sin(ang), nx = -dy, ny = dx;
+  let mn = Infinity, mx = -Infinity;
+  for (const q of poly) { const s = q[0] * nx + q[1] * ny; mn = Math.min(mn, s); mx = Math.max(mx, s); }
+  wctx.save();
+  wctx.beginPath();
+  for (let i = 0; i < poly.length; i++) i === 0 ? wctx.moveTo(poly[i][0], poly[i][1]) : wctx.lineTo(poly[i][0], poly[i][1]);
+  wctx.closePath(); wctx.clip();
+  const passes = o.passes ?? 2;
+  for (let pass = 0; pass < passes; pass++) {
+    wctx.globalAlpha = clamp(pressure * (pass ? 0.5 : 0.82), 0.02, 1);
+    wctx.lineWidth = lw * (pass ? 0.72 : 1);
+    wctx.strokeStyle = color;
+    for (let s = mn - gap; s <= mx + gap; s += gap) {
+      const ox = nx * (s + pass * gap * 0.37), oy = ny * (s + pass * gap * 0.37);
+      wctx.beginPath();
+      for (let k = 0; k <= 7; k++) {
+        const u = k / 7 - 0.08;
+        const wob = (vnoise(k * 0.5 + pass * 3.3, s * 0.03 + seed, 5.5) - 0.5) * 1.6;
+        const px = ox + dx * (u * 2.5 * Math.max(W, H)) + nx * wob;
+        const py = oy + dy * (u * 2.5 * Math.max(W, H)) + ny * wob;
+        k === 0 ? wctx.moveTo(px, py) : wctx.lineTo(px, py);
+      }
+      wctx.stroke();
+    }
+  }
+  if (o.cross) {
+    // a lighter second direction, so large areas do not look flat
+    wctx.globalAlpha = clamp(pressure * 0.14, 0.02, 1);
+    wctx.lineWidth = lw * 0.55;
+    const a2 = ang + (o.crossAngle ?? 1.05);
+    const cx2 = Math.cos(a2), cy2 = Math.sin(a2), nx2 = -cy2, ny2 = cx2;
+    let a = Infinity, b = -Infinity;
+    for (const q of poly) { const s = q[0] * nx2 + q[1] * ny2; a = Math.min(a, s); b = Math.max(b, s); }
+    for (let s = a; s <= b; s += gap * 1.9) {
+      wctx.beginPath();
+      wctx.moveTo(nx2 * s - cx2 * 1400, ny2 * s - cy2 * 1400);
+      wctx.lineTo(nx2 * s + cx2 * 1400, ny2 * s + cy2 * 1400);
+      wctx.stroke();
+    }
+  }
+  wctx.restore();
+}
+function outline(pts, w = 4.2, seed = 1, closed = true) {
+  const q = closed ? pts.concat([pts[0]]) : pts;
+  crayon(q, C.line, 0.9, w, { seed, wobble: 0.85, smooth: 1, step: 4, streaks: 1 });
+}
+function dot(x, y, r, color, pressure = 0.85) {
+  wctx.save(); wctx.globalAlpha = pressure; wctx.fillStyle = color;
+  wctx.beginPath(); wctx.arc(x, y, r, 0, Math.PI * 2); wctx.fill(); wctx.restore();
+}
+
+// ---------------------------------------------------------------- watercolour
+// Wide soft bands with darker wet edges; pigment pools where a stroke stopped.
+function washBlob(cx, cy, rx, ry, alpha, seed = 1) {
+  sctx.save();
+  sctx.translate(cx, cy); sctx.scale(rx, ry);
+  const g = sctx.createRadialGradient(0, 0, 0.05, 0, 0, 1);
+  g.addColorStop(0, `rgba(${WASH[0]},${WASH[1]},${WASH[2]},${alpha})`);
+  g.addColorStop(0.62, `rgba(${WASH[0]},${WASH[1]},${WASH[2]},${alpha * 0.72})`);
+  g.addColorStop(0.88, `rgba(${WASH[0]},${WASH[1]},${WASH[2]},${alpha * 0.32})`);
+  g.addColorStop(1, `rgba(${WASH[0]},${WASH[1]},${WASH[2]},0)`);
+  sctx.fillStyle = g; sctx.beginPath(); sctx.arc(0, 0, 1, 0, Math.PI * 2); sctx.fill();
+  sctx.restore();
+}
+function washStroke(pts, w, alpha, seed = 1) {
+  const P = resample(smooth(pts, 1), 8);
+  sctx.save(); sctx.strokeStyle = `rgba(${WASH[0]},${WASH[1]},${WASH[2]},${alpha})`;
+  sctx.lineWidth = w; sctx.filter = "blur(7px)";
+  sctx.beginPath();
+  for (let i = 0; i < P.length; i++) i === 0 ? sctx.moveTo(P[i][0], P[i][1]) : sctx.lineTo(P[i][0], P[i][1]);
+  sctx.stroke();
+  // wet leading edge: a darker, thinner line inside the band
+  sctx.filter = "blur(2px)";
+  sctx.strokeStyle = `rgba(${WASH[0]},${WASH[1]},${WASH[2]},${alpha * 0.55})`;
+  sctx.lineWidth = Math.max(2, w * 0.16); sctx.stroke();
+  sctx.restore();
+}
+function raggedPatch(cx, cy, rx, ry) {
+  pctx.beginPath();
+  const n = 110;
+  for (let i = 0; i <= n; i++) {
+    const a = i / n * Math.PI * 2;
+    const r = 1 + 0.075 * (vnoise(Math.cos(a) * 2.3 + 4, Math.sin(a) * 2.3, 6.6) - 0.5) * 2
+                + 0.035 * (vnoise(Math.cos(a) * 7 + 1, Math.sin(a) * 7, 2.2) - 0.5) * 2;
+    const x = cx + Math.cos(a) * rx * r, y = cy + Math.sin(a) * ry * r;
+    i === 0 ? pctx.moveTo(x, y) : pctx.lineTo(x, y);
+  }
+  pctx.closePath(); pctx.filter = "blur(2px)"; pctx.fill(); pctx.filter = "none";
+}
+
+const page = document.createElement("canvas");
+page.width = W; page.height = H;
+const ctx = page.getContext("2d");
+
+const LINE = C.line, WHITE = C.white;
+const starSeed = 40;
+function whiteStar(x, y, r, seed) {
+  crayon([[x - r, y], [x, y - r * 0.25], [x + r, y]], WHITE, 0.98, 2.6, { seed, wobble: 0.3, smooth: 1, step: 2.5, streaks: 0 });
+  crayon([[x, y - r], [x + r * 0.2, y], [x, y + r]], WHITE, 0.98, 2.4, { seed: seed + 1, wobble: 0.3, smooth: 1, step: 2.5, streaks: 0 });
+}
+
+// ---------------------------------------------------------------- sky: what the wax hides
+// White crayon is invisible on paper. The wash is what develops it: stars, the
+// moon's halo, three long wind scribbles. This is the reveal the style is built on.
+for (let i = 0; i < 22; i++) {
+  const x = 110 + rand() * 1060, y = 78 + rand() * 330;
+  whiteStar(x, y, 4 + rand() * 8, starSeed + i * 3);
+}
+const halo = circlePts(1042, 158, 96, 56).concat([[1042 + 96, 158]]);
+crayon(halo, WHITE, 0.97, 3.2, { seed: 81, wobble: 0.5, smooth: 1, step: 4, streaks: 1 });
+crayon([[864, 98], [910, 84], [952, 92], [992, 74]], WHITE, 0.9, 2.4, { seed: 82, wobble: 2.2 });
+crayon([[150, 300], [260, 286], [344, 296], [430, 278]], WHITE, 0.9, 2.2, { seed: 83, wobble: 2.6 });
+crayon([[720, 120], [790, 108], [868, 122], [930, 112]], WHITE, 0.86, 2.1, { seed: 84, wobble: 2.4 });
+
+// ---------------------------------------------------------------- moon
+const moonPts = circlePts(1042, 158, 72, 52);
+hatch(moonPts, C.lemon, 0.97, { angle: -0.95, gap: 6.2, w: 5.6, cross: true, seed: 21, expandF: 0.94, expandPx: 0 });
+outline(moonPts, 4.4, 22);
+// a sleepy face: closed eyelids, a small happy mouth
+crayon([[1009, 150], [1018, 158], [1029, 150]], LINE, 0.9, 3.2, { seed: 23, wobble: 0.5 });
+crayon([[1055, 150], [1065, 158], [1076, 150]], LINE, 0.9, 3.2, { seed: 24, wobble: 0.5 });
+crayon([[1028, 181], [1041, 188], [1054, 181]], LINE, 0.8, 2.8, { seed: 25, wobble: 0.5 });
+dot(1022, 170, 3.2, C.coral, 0.45); dot(1062, 170, 3.2, C.coral, 0.45);
+
+// ---------------------------------------------------------------- house
+// Child perspective: a gable front, a slanted side wall, and a door far shorter
+// than the child (the child is 2.5 heads tall and nearly twice the door).
+const wallP = [[105, 352], [365, 352], [365, 600], [105, 600]];
+const gableP = [[105, 352], [235, 236], [365, 352]];
+const sideP = [[365, 352], [455, 392], [455, 616], [365, 600]];
+const roofSideP = [[235, 236], [325, 274], [455, 392], [365, 352]];
+// chimney and white-wax smoke, behind the roof: the smoke only appears once wet
+const chimP = [[296, 232], [330, 236], [330, 296], [296, 288]];
+hatch(chimP, C.rust, 0.86, { angle: -0.9, gap: 5.4, w: 5.2, seed: 30, expandF: 0.95, expandPx: 0 });
+outline(chimP, 3.0, 31);
+crayon([[313, 228], [309, 208], [317, 192], [306, 176], [296, 162], [301, 148]], WHITE, 0.95, 5.0, { seed: 32, wobble: 2.0, step: 4, streaks: 0 });
+crayon([[322, 228], [327, 206], [319, 188], [329, 172]], WHITE, 0.85, 3.2, { seed: 33, wobble: 1.6, step: 4, streaks: 0 });
+// wall first, then the slanted side plane, then the roof
+hatch(wallP, C.sand, 0.88, { angle: -0.62, gap: 10.5, w: 7.0, cross: false, seed: 31, expandF: 0.97, expandPx: 0 });
+hatch(gableP, C.sand, 0.82, { angle: -0.8, gap: 10, w: 6.4, cross: false, seed: 32, expandF: 0.96, expandPx: 0 });
+hatch(sideP, C.sand, 0.78, { angle: -0.44, gap: 9.4, w: 6.2, cross: true, seed: 33, expandF: 0.97, expandPx: 0 });
+hatch(roofSideP, C.rust, 0.82, { angle: -0.7, gap: 6.8, w: 5.8, cross: true, seed: 34, expandF: 0.96, expandPx: 0 });
+// a small side window on the slanted wall: depth, and a second quiet light
+const sideWinP = [[390, 430], [432, 446], [432, 492], [390, 476]];
+hatch(sideWinP, C.cream, 0.8, { angle: -0.5, gap: 6, w: 4.6, seed: 35, expandF: 0.95, expandPx: 0 });
+outline(sideWinP, 2.8, 36);
+crayon([[390, 453], [432, 469]], LINE, 0.7, 2.2, { seed: 37, wobble: 0.3 });
+crayon([[411, 438], [411, 484]], LINE, 0.7, 2.2, { seed: 39, wobble: 0.3 });
+// front roof planes as two heavy wax bands with overshooting eaves
+crayon([[94, 362], [235, 228], [253, 245], [112, 379]], C.rust, 0.9, 11, { seed: 35, wobble: 0.6, streaks: 2 });
+crayon([[376, 362], [235, 228], [217, 245], [357, 379]], C.coral, 0.88, 10.5, { seed: 36, wobble: 0.6, streaks: 2 });
+outline([[105, 600], [105, 352], [235, 236], [365, 352], [455, 392], [455, 616], [365, 600]], 4.3, 37);
+crayon([[105, 352], [365, 352]], LINE, 0.85, 3.2, { seed: 38, wobble: 0.6 });
+crayon([[365, 352], [365, 600]], LINE, 0.8, 2.8, { seed: 39, wobble: 0.5 });
+// round attic light: the gable reads as a room, not as a tent
+const atticP = circlePts(235, 310, 17, 24);
+hatch(atticP, C.lemon, 0.95, { angle: -0.9, gap: 4, w: 4.4, seed: 40, expandF: 0.92, expandPx: 0 });
+outline(atticP, 3.0, 41);
+crayon([[235, 295], [235, 325]], LINE, 0.8, 2.2, { seed: 42, wobble: 0.3 });
+crayon([[221, 310], [249, 310]], LINE, 0.8, 2.2, { seed: 43, wobble: 0.3 });
+// lit window, with wax-heavy lemon so the wash cannot put the light out
+const winP = [[145, 402], [207, 402], [207, 467], [145, 467]];
+hatch(winP, C.lemon, 0.98, { angle: -0.9, gap: 4.4, w: 5.8, cross: true, seed: 44, expandF: 0.95, expandPx: 0 });
+outline(winP, 3.4, 45);
+crayon([[176, 402], [176, 467]], LINE, 0.85, 2.6, { seed: 46, wobble: 0.4 });
+crayon([[145, 434], [207, 434]], LINE, 0.85, 2.6, { seed: 47, wobble: 0.4 });
+// little curtains, coral
+crayon([[150, 407], [160, 414], [153, 428]], C.coral, 0.7, 3, { seed: 48 });
+crayon([[202, 407], [192, 414], [199, 428]], C.coral, 0.7, 3, { seed: 49 });
+// door
+const doorP = [[296, 500], [350, 500], [350, 600], [296, 600]];
+hatch(doorP, C.teal, 0.92, { angle: -0.72, gap: 6.0, w: 5.6, cross: false, seed: 47, expandF: 0.97, expandPx: 0 });
+outline(doorP, 3.8, 48);
+dot(341, 552, 3.6, C.lemon, 0.95);
+crayon([[301, 540], [345, 540]], C.teal, 0.9, 2.2, { seed: 49 });
+// a step and a little potted plant
+crayon([[288, 602], [358, 602], [362, 610], [284, 610]], C.sand, 0.8, 5, { seed: 50, smooth: 1 });
+outline([[288, 602], [358, 602], [362, 610], [284, 610]], 2.4, 51);
+crayon([[382, 590], [382, 570], [374, 556]], C.teal, 0.8, 4, { seed: 52 });
+dot(370, 550, 7, C.teal, 0.7);
+// ground: a sandy line, not a horizon; tufts are little teal flicks
+crayon([[48, 606], [150, 602], [300, 607], [470, 603], [560, 608]], C.sand, 0.8, 5.5, { seed: 53, wobble: 1.4 });
+for (let i = 0; i < 22; i++) {
+  const x = 60 + rand() * 500, y = 604 + rand() * 6;
+  crayon([[x, y], [x + rand() * 4 - 2, y - 7 - rand() * 13]], C.teal, 0.7, 1.8, { seed: 60 + i, wobble: 0.4 });
+}
+
+// ---------------------------------------------------------------- puddle, boat, reflection
+const pud = { x: 830, y: 652, rx: 300, ry: 46 };
+washBlob(pud.x, pud.y, pud.rx * 1.03, pud.ry * 1.25, 0.48, 61);
+washBlob(760, 642, 190, 30, 0.34, 62);
+washStroke([[560, 652], [700, 646], [840, 656], [980, 648], [1100, 654]], 66, 0.24, 63);
+// a white-wax ring: the moon the puddle kept. It only exists after the wash.
+const refl = circlePts(1042, 666, 38, 40).map((q) => [q[0], q[1] * 0.32 + 666 * 0.68]);
+crayon(refl.concat([refl[0]]), WHITE, 0.98, 4.4, { seed: 64, wobble: 0.8, smooth: 1, streaks: 1 });
+// a white crescent inside the ring, and broken reflection dashes below
+const cres = [];
+for (let i = 0; i <= 14; i++) {
+  const a = 0.4 + i / 14 * Math.PI * 1.25;
+  cres.push([1042 + Math.cos(a) * 19, 666 + Math.sin(a) * 19 * 0.34]);
+}
+crayon(cres, WHITE, 0.95, 4.2, { seed: 66, wobble: 0.5, smooth: 1, step: 3, streaks: 0 });
+crayon([[1026, 679], [1058, 681]], WHITE, 0.9, 2.0, { seed: 67, wobble: 0.3, smooth: 1, step: 3, streaks: 0 });
+// white wax ripples, the watercolour leaves them as paper
+for (let i = 0; i < 12; i++) {
+  const x = 560 + rand() * 560, y = 628 + rand() * 56, len = 10 + rand() * 30;
+  crayon([[x - len / 2, y], [x - len / 6, y - 2], [x + len / 6, y + 1], [x + len / 2, y]], WHITE, 0.96, 2.4, { seed: 70 + i, wobble: 0.5, smooth: 1, step: 3, streaks: 0 });
+}
+// the paper boat
+const hullP = [[900, 626], [992, 626], [974, 660], [922, 660]];
+const sailAP = [[946, 626], [946, 566], [900, 626]];
+const sailBP = [[950, 626], [950, 580], [992, 626]];
+for (const q of [hullP, sailAP, sailBP]) hatch(q, WHITE, 0.97, { angle: -0.8, gap: 4, w: 4.6, cross: true, seed: 73, expandF: 0.93, expandPx: 0 });
+outline(hullP, 3.4, 74); outline(sailAP, 3.0, 75); outline(sailBP, 3.0, 76);
+crayon([[904, 632], [988, 632]], C.turquoise, 0.8, 4.0, { seed: 77, wobble: 0.6 });
+crayon([[946, 570], [946, 620]], C.turquoise, 0.7, 2.4, { seed: 78 });
+crayon([[950, 584], [950, 620]], C.turquoise, 0.65, 2.2, { seed: 79 });
+// a string from the mitten to the bow
+crayon([[801, 528], [846, 566], [878, 598], [903, 626]], LINE, 0.55, 1.6, { seed: 80, wobble: 1.2, smooth: 1, step: 6, streaks: 0 });
+
+// ---------------------------------------------------------------- the child
+// Skilled adult imitating a child: round head, 2.5 heads tall, dot eyes, mitten
+// hands, bold hair. The paper stays white behind the figure (see the knock mask).
+const headC = { x: 700, y: 400, r: 54 };
+const headPts = circlePts(headC.x, headC.y, headC.r, 54);
+// raincoat
+const coatP = [[664, 446], [736, 446], [746, 474], [738, 542], [662, 542], [654, 474]];
+hatch(coatP, C.coral, 0.9, { angle: -0.78, gap: 6.6, w: 5.4, cross: false, seed: 91, expandF: 0.97, expandPx: 0 });
+outline(coatP, 4.5, 92);
+// two white-wax slicker shines: a raincoat catches the moon
+crayon([[674, 468], [682, 461], [691, 466]], WHITE, 0.62, 2.6, { seed: 93, wobble: 0.4, smooth: 1, step: 3, streaks: 0 });
+crayon([[726, 472], [733, 480]], WHITE, 0.5, 2.2, { seed: 94, wobble: 0.3, smooth: 1, step: 3, streaks: 0 });
+// collar
+crayon([[674, 450], [688, 462], [700, 450], [712, 462], [726, 450]], C.lemon, 0.75, 3.6, { seed: 93, wobble: 0.4 });
+// two lemon buttons
+dot(700, 482, 4.2, C.lemon, 0.9); dot(700, 512, 4.2, C.lemon, 0.9);
+// pockets and hem scratch
+crayon([[671, 500], [688, 502], [686, 520]], LINE, 0.55, 1.8, { seed: 94 });
+crayon([[729, 500], [713, 502], [715, 518]], LINE, 0.55, 1.8, { seed: 95 });
+// arms: outlined tubes, mitten hands
+const armL = [[664, 462], [642, 490], [634, 518]];
+const armR = [[736, 462], [766, 490], [796, 524]];
+for (const [arm, seed] of [[armL, 96], [armR, 97]]) {
+  crayon(arm, LINE, 0.85, 19, { seed, wobble: 1.0, streaks: 0 });
+  crayon(arm, C.coral, 0.8, 13.5, { seed: seed + 1, wobble: 1.0, streaks: 1 });
+}
+dot(632, 524, 8.5, C.rose, 0.9);
+dot(799, 528, 8.5, C.rose, 0.9);
+outline(circlePts(632, 524, 8.5, 18), 2.2, 99);
+outline(circlePts(799, 528, 8.5, 18), 2.2, 100);
+// legs and boots
+const legL = [[681, 538], [676, 582]], legR = [[719, 538], [724, 582]];
+for (const [leg, seed] of [[legL, 101], [legR, 102]]) {
+  crayon(leg, LINE, 0.85, 15, { seed, wobble: 0.4, streaks: 0 });
+  crayon(leg, C.cream, 0.7, 9.5, { seed: seed + 1, wobble: 0.4, streaks: 0 });
+}
+const bootL = [[658, 580], [692, 580], [694, 608], [660, 608]];
+const bootR = [[710, 580], [744, 580], [742, 608], [708, 608]];
+for (const [b, seed] of [[bootL, 105], [bootR, 106]]) {
+  hatch(b, C.turquoise, 0.85, { angle: -0.5, gap: 5, w: 4.4, seed, expandF: 0.95, expandPx: 0 });
+  outline(b, 3.4, seed + 1);
+}
+// head, face
+outline(headPts, 4.6, 111);
+// hair: a bold bowl shape, hatched indigo, with a zigzag fringe
+const hairP = [[646, 386], [650, 362], [662, 344], [682, 334], [704, 332], [726, 338], [742, 350], [752, 368], [754, 386],
+  [744, 380], [734, 392], [724, 380], [714, 391], [704, 380], [694, 390], [684, 380], [674, 389], [664, 380], [656, 389]];
+hatch(hairP, C.indigoDeep, 0.88, { angle: -1.0, gap: 5.6, w: 5.0, cross: false, seed: 112, expandF: 0.97, expandPx: 0 });
+outline(hairP, 4.2, 113);
+crayon([[652, 368], [674, 352], [704, 346], [734, 354]], C.line, 0.6, 2.2, { seed: 114, wobble: 1.2 });
+// eyes: indigo dots with a white-wax catchlight
+dot(681, 398, 5.4, LINE, 0.95);
+dot(719, 398, 5.4, LINE, 0.95);
+dot(679, 396, 2.0, WHITE, 1.0);
+dot(717, 396, 2.0, WHITE, 1.0);
+// cheeks, rose crayon at light pressure: speckled peaks, not a flat pink disc
+hatch(circlePts(666, 416, 10, 20), C.rose, 0.34, { angle: 0.2, gap: 3.6, w: 2.6, seed: 115, expandF: 0.9, expandPx: 0, passes: 1 });
+hatch(circlePts(735, 416, 10, 20), C.rose, 0.34, { angle: 0.2, gap: 3.6, w: 2.6, seed: 116, expandF: 0.9, expandPx: 0, passes: 1 });
+// nose and mouth
+dot(700, 409, 1.9, LINE, 0.5);
+crayon([[692, 421], [700, 427], [708, 421]], LINE, 0.8, 2.6, { seed: 117, wobble: 0.4 });
+// three strands escaping the bowl
+crayon([[650, 380], [640, 394], [642, 404]], LINE, 0.6, 2.0, { seed: 118 });
+crayon([[752, 380], [762, 394], [760, 402]], LINE, 0.6, 2.0, { seed: 119 });
+
+// ---------------------------------------------------------------- knock-outs
+// The figure keeps the paper white behind it. The mask follows the silhouette
+// itself (a soft 2px feather), not a halo around it.
+kctx.save(); kctx.filter = "blur(2.2px)";
+kctx.beginPath(); kctx.arc(headC.x, headC.y, headC.r + 1.5, 0, Math.PI * 2); kctx.fill();
+kctx.beginPath(); coatP.forEach((q, i) => i ? kctx.lineTo(q[0], q[1]) : kctx.moveTo(q[0], q[1])); kctx.closePath(); kctx.fill();
+kctx.lineWidth = 18; kctx.lineCap = "round";
+kctx.beginPath(); kctx.moveTo(...armL[0]); for (const q of armL) kctx.lineTo(...q); kctx.stroke();
+kctx.beginPath(); kctx.moveTo(...armR[0]); for (const q of armR) kctx.lineTo(...q); kctx.stroke();
+kctx.lineWidth = 14;
+kctx.beginPath(); kctx.moveTo(...legL[0]); kctx.lineTo(...legL[1]); kctx.moveTo(...legR[0]); kctx.lineTo(...legR[1]); kctx.stroke();
+for (const b of [bootL, bootR]) {
+  kctx.beginPath(); b.forEach((q, i) => i ? kctx.lineTo(q[0], q[1]) : kctx.moveTo(q[0], q[1])); kctx.closePath(); kctx.fill();
+}
+kctx.restore();
+
+// ---------------------------------------------------------------- the wash
+// Sky, then the puddle. Only one watercolour. The wax figures are not painted.
+for (let row = 0; row < 3; row++) {
+  for (let col = 0; col < 4; col++) {
+    const x = 210 + col * 290 + (rand() - 0.5) * 100;
+    const y = 120 + row * 118 + (rand() - 0.5) * 50;
+    washBlob(x, y, 250 + rand() * 80, 120 + rand() * 40, 0.18 + rand() * 0.07, 120 + row * 4 + col);
+  }
+}
+washStroke([[70, 190], [260, 168], [520, 186], [780, 160], [1030, 178], [1220, 162]], 130, 0.09, 140);
+washStroke([[90, 330], [330, 316], [610, 330], [900, 312], [1200, 326]], 100, 0.08, 141);
+washStroke([[70, 470], [250, 462], [430, 474], [640, 460], [900, 470], [1110, 458], [1220, 466]], 30, 0.20, 142);
+// blooms: where a wet brush stopped, pigment collects in a dark irregular ring
+sctx.save(); sctx.filter = "blur(9px)"; sctx.strokeStyle = `rgba(${WASH[0]},${WASH[1]},${WASH[2]},0.22)`;
+for (const [x, y, rx, ry] of [[890, 250, 130, 56], [430, 160, 100, 44], [1160, 370, 80, 38]]) {
+  sctx.lineWidth = 9; sctx.beginPath(); sctx.ellipse(x, y, rx, ry, 0.1, 0, Math.PI * 2); sctx.stroke();
+}
+sctx.restore();
+// the puddle's wet edge
+sctx.save(); sctx.filter = "blur(5px)"; sctx.strokeStyle = `rgba(${WASH[0]},${WASH[1]},${WASH[2]},0.40)`;
+sctx.lineWidth = 8; sctx.beginPath(); sctx.ellipse(pud.x, pud.y, pud.rx * 1.02, pud.ry * 1.08, 0, 0, Math.PI * 2); sctx.stroke();
+sctx.restore();
+
+// ragged paper patch under the book's printed words
+const subtitle = "The puddle kept the moon.";
+const SUBFONT = '600 38px "Segoe Print","Comic Sans MS","Bradley Hand",cursive';
+ctx.font = SUBFONT;
+const subW = ctx.measureText(subtitle).width;
+raggedPatch(W / 2, 681, subW / 2 + 34, 30);
+
+// ---------------------------------------------------------------- compositing: wax obeys tooth
+const waxD = wctx.getImageData(0, 0, W, H).data;
+const washD = sctx.getImageData(0, 0, W, H).data;
+const knockD = kctx.getImageData(0, 0, W, H).data;
+const patchD = pctx.getImageData(0, 0, W, H).data;
+const out = ctx.createImageData(W, H), od = out.data;
+for (let i = 0; i < W * H; i++) {
+  const k = i * 4;
+  let r = base[k], g = base[k + 1], b = base[k + 2];
+  const wa = waxD[k + 3] / 255;
+  if (wa > 0.002) {
+    // deposit wax only where the tooth is high enough for this pressure
+    const thr = 1.0 - 1.1 * wa + 0.005;
+    const m = smoothstep(thr - 0.05, thr + 0.045, TOOTH[i]);
+    if (m > 0.002) {
+      r = r * (1 - m) + waxD[k] * m;
+      g = g * (1 - m) + waxD[k + 1] * m;
+      b = b * (1 - m) + waxD[k + 2] * m;
+    }
+  }
+  const pa = patchD[k + 3] / 255;
+  const ka = knockD[k + 3] / 255;
+  let d = washD[k + 3] / 255 * (1 - ka);
+  // wax repels watercolour; characters are already dry
+  d *= 1 - 0.9 * Math.min(1, wa * 1.15);
+  // pigment granulates in the deepest pits, blooms unevenly
+  d *= 0.70 + 0.55 * (1 - TOOTH[i]);
+  d *= 0.84 + 0.32 * vnoise(i % W * 0.013, ((i / W) | 0) * 0.013, 13.1);
+  if (d > 0.003) {
+    const a = clamp(d * 0.92, 0, 0.92);
+    r *= 1 - a * (1 - WASH[0] / 255);
+    g *= 1 - a * (1 - WASH[1] / 255);
+    b *= 1 - a * (1 - WASH[2] / 255);
+  }
+  // the printed words sit on a knocked-out patch of blank paper, feathered at
+  // its edge so it reads as an erased area and not a pasted white box
+  if (pa > 0.01) {
+    const f = smoothstep(0.1, 0.85, pa);
+    r = r * (1 - f) + base[k] * f;
+    g = g * (1 - f) + base[k + 1] * f;
+    b = b * (1 - f) + base[k + 2] * f;
+  }
+  od[k] = r; od[k + 1] = g; od[k + 2] = b; od[k + 3] = 255;
+}
+ctx.putImageData(out, 0, 0);
+
+// ---------------------------------------------------------------- printed words
+// The book's words, hand-written, each glyph tilted and offset, on blank paper.
+ctx.save();
+ctx.font = SUBFONT; ctx.fillStyle = C.line; ctx.textBaseline = "alphabetic";
+let x = W / 2 - subW / 2;
+for (const ch of subtitle) {
+  const cw = ctx.measureText(ch).width;
+  ctx.save();
+  ctx.translate(x + cw / 2, 681);
+  ctx.rotate((vnoise(x * 0.11, 3.2, 15.5) - 0.5) * 0.075);
+  ctx.globalAlpha = 0.9;
+  ctx.fillText(ch, -cw / 2, (vnoise(x * 0.07, 7.1, 16.2) - 0.5) * 3 + 13);
+  ctx.restore();
+  x += cw + 0.6;
+}
+ctx.restore();
+// a tiny page mark, the book's folio
+ctx.save(); ctx.font = '22px "Segoe Print","Comic Sans MS",cursive'; ctx.fillStyle = C.line; ctx.globalAlpha = 0.5;
+ctx.fillText("1", 1200, 690); ctx.restore();
+
+// ---------------------------------------------------------------- film stage
+const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById("c"), antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1); renderer.setSize(W, H, false);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.NoToneMapping;
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(C.paper);
+const camera = new THREE.OrthographicCamera(-6.4, 6.4, 3.6, -3.6, 0.1, 100);
+camera.position.set(0, 0, 8);
+
+const tex = new THREE.CanvasTexture(page);
+tex.colorSpace = THREE.SRGBColorSpace;
+tex.minFilter = THREE.LinearFilter; tex.magFilter = THREE.LinearFilter; tex.generateMipmaps = false;
+const painting = new THREE.Mesh(
+  new THREE.PlaneGeometry(12.8, 7.2),
+  new THREE.MeshBasicMaterial({ map: tex, toneMapped: false, depthTest: false, depthWrite: false })
+);
+painting.position.z = 0; painting.renderOrder = 2;
+scene.add(painting);
+
+new GLTFLoader().load(set, (gltf) => {
+  const box = new THREE.Box3().setFromObject(gltf.scene);
+  const size = box.getSize(new THREE.Vector3()), center = box.getCenter(new THREE.Vector3());
+  const wUnits = Math.max(size.x, size.y, size.z), hUnits = Math.max(size.y, size.z);
+  // the sheet is the substrate; size the page from its own measured bounds
+  painting.scale.set(Math.max(0.001, wUnits) / 12.8, Math.max(0.001, hUnits) / 7.2, 1);
+  painting.position.set(center.x, center.y, 0);
+  gltf.scene.traverse((o) => {
+    if (!o.isMesh) return;
+    o.material = new THREE.MeshBasicMaterial({ color: 0xf4efe3, depthWrite: false });
+    o.renderOrder = -10;
+  });
+  gltf.scene.position.z = -0.6;
+  scene.add(gltf.scene);
+  finish();
+}, undefined, (err) => {
+  document.title = "LOAD FAILED: " + err.message;
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${err.message}</pre>`);
+});
+
+function finish() {
+  renderer.render(scene, camera);
+  const url = renderer.domElement.toDataURL("image/png");
+  const div = document.createElement("div");
+  div.id = "frame"; div.textContent = url;
+  document.body.appendChild(div);
+  const gl = renderer.getContext();
+  const bw = gl.drawingBufferWidth, bh = gl.drawingBufferHeight;
+  const buf = new Uint8Array(bw * bh * 4);
+  gl.readPixels(0, 0, bw, bh, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+  let sum = 0, clip = 0, dark = 0;
+  for (let i = 0; i < buf.length; i += 4) {
+    const lum = (0.2126 * buf[i] + 0.7152 * buf[i + 1] + 0.0722 * buf[i + 2]) / 255;
+    sum += lum;
+    if (buf[i] > 250 && buf[i + 1] > 250 && buf[i + 2] > 250) clip += 1;
+    if (lum < 8 / 255) dark += 1;
+  }
+  const n = bw * bh;
+  document.title = `t=${t} mean:${(sum / n).toFixed(4)} clip:${(clip / n).toFixed(4)} dark:${(dark / n).toFixed(4)}`;
+}
+</script></body></html>

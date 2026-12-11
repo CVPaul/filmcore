@@ -1,0 +1,8 @@
+# Constructivist Montage, frame 0. The printed sheet - bands, windows, counters,
+# documents, type - is two-dimensional and is drawn in web/stage.html.
+# The only objects with real depth are two figures scissored from paper and left
+# standing a few millimetres off the sheet: real cards, real thickness, real shadow.
+# Sculta is Z-up: card face is XZ (width x, height z), thin in y. Export maps the
+# face to three.js XY, so the cards stand upright facing the camera.
+card_a = box(2.56, 0.06, 3.20) | mat("paper_stock", color=(0.93, 0.894, 0.816), metallic=0.0, roughness=0.92)
+card_b = box(2.56, 0.06, 3.20) | mat("paper_stock", color=(0.93, 0.894, 0.816), metallic=0.0, roughness=0.92)

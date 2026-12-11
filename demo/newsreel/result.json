@@ -1,0 +1,22 @@
+{
+  "style": "1920s Newsreel",
+  "zh": "1920s 新闻影片",
+  "category": "剪辑纪实 Edit & Documentary",
+  "taskId": "2428a253",
+  "status": "ok",
+  "costUsd": 0.8599736000000002,
+  "turns": 23,
+  "ms": 152500,
+  "violations": [],
+  "frames": [
+    {
+      "t": 0,
+      "pixels": {
+        "mean": 0.494,
+        "clip": 0,
+        "dark": 0.2299
+      }
+    }
+  ],
+  "report": "## 做了什么\n\n帧 0 做成了新闻片的**片头 ident**：黑场中一块 1.37:1 的放映门，门内是银色太阳光芒、两道交叉探照灯、黄铜线框地球，以及 Art Deco 银色标题。\n\n**文件**\n- `film/sets/demo-newsreel.pipe`（15 行）：只放真正属于三维的东西——6 条经线、5 条纬线、1 道倾斜浑天环，全部是黄铜 `tube`，`WT=ok`。由 `scripts/gen-newsreel.mjs` 生成，没有手写几百个点。\n- `web/stage.html`：这个风格本质是二维包装，所以画面全部画在 2× canvas 上，正交相机铺满 1280×720；Sculta 的线框地球作为唯一三维物体放在画面前方。\n- 画面层做了暖银调、太阳光芒、探照灯、暗角、颗粒、两道划痕和尘点；文字层保持锐利不动。左上角是 `THE WORLD · 1928 / 世界 · 一九二八` 地点卡，主标题 `FILMCORE / 影核画报`，下横幅 `PICTORIAL / 一周国际新闻`。\n\n**验证**\n```\nnpx sculta eval --scene ... demo-newsreel.pipe\nOK [102.99ms] parts=12  全部 WT=ok\nnode engine/render.mjs /film/sets/demo-newsreel.glb 0\nt=0 mean=0.494 clip=0 dark=0.2299\nnpm test: 12 pass, 0 fail\n```\n图在 `out/frames/t0.png`，我看过了。\n\n## 看图是什么感觉\n\n第一眼就是“老新闻片片头”：银灰、放射光、黄铜地球、硬金属断层的立体字，门外的纯黑把画面收成一个放映窗口。探照灯从下方两角交叉穿过地球背后，地球的高光偏暖，和整体的冷银形成一点金属的体温。地点卡和中文副题把“新闻”这层语法补上了，而不只是复古装饰。\n\n## 还不满意的地方\n\n1. **字体**：本机没有 Limelight，主标题用 Georgia 700 顶替，Art Deco 味道比参考弱一截；`PICTORIAL` 的硬金属断层做出来了，但字形不够装饰。\n2. **探照灯**：没有体积雾，只能靠 canvas 模糊渐变伪造光柱，近看边缘仍是平面楔形。\n3. **地球太完美**：几何线框规整得像 CAD，真实黄铜丝会有微弯、粗细不均和氧化；这一帧没有。\n4. **帧 0 只有 ident**：报纸、地图、电报这些“用新闻物件讲故事”的部分还没出现在这一帧里，只能算片头，不是一条完整新闻段落。\n5. 地点卡右缘离主标题只有约 20px，虽然没压字，但略紧；如果主标题再大一号就要重排。"
+}

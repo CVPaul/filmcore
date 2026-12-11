@@ -1,0 +1,6 @@
+# Urban sketch page, frame 0. Ink line and watercolour wash are two-dimensional
+# material physics, so they are drawn on a 2D canvas in web/stage.html and carried
+# by an orthographic camera. Sculta supplies the real substrate only: a cream
+# cold-press sheet and its backing board. Z-up: an upright sheet is thin in y.
+sheet = box(12.8, 0.03, 7.2) | mat("paper", color=(0.957, 0.918, 0.843), metallic=0, roughness=0.99)
+backing = box(12.92, 0.02, 7.32) | move(0, -0.03, 0) | mat("backing", color=(0.89, 0.85, 0.77), metallic=0, roughness=0.98)

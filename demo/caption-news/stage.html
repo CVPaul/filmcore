@@ -1,0 +1,415 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>html,body{margin:0;background:#000;overflow:hidden}canvas{display:block}</style>
+<script type="importmap">
+{ "imports": {
+  "three": "/three/build/three.module.js",
+  "three/addons/": "/three/examples/jsm/"
+} }
+</script>
+</head>
+<body><canvas id="c"></canvas>
+<script type="module">
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+
+// Caption News, frame 0. This style is 2D at heart - type over evidence - so the
+// whole frame is drawn on a 2x canvas: a report page on a dark desk, a highlighter
+// mark, the hook number in a yellow block, and the caption card. The only 3D
+// object is the highlighter itself, which casts a real shadow onto the paper.
+const W = 1920, H = 1080, S = 2;
+window.addEventListener("error", (e) => {
+  document.title = "JS ERROR: " + (e.message || e.error);
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${e.message}</pre>`);
+});
+const p = new URLSearchParams(location.search);
+const t = Number(p.get("t") || 0);
+const set = p.get("set") || "/film/sets/demo-caption-news.glb";
+
+const IVORY = "#F7F5EF", INK = "#0E0E0C", YELLOW = "#FFC21A", RED = "#FF4A3D";
+const GREY = "#8D8B83", PAPER = "#F7F4EA";
+const CN = '"Microsoft YaHei", "SimHei", "Noto Sans SC", sans-serif';
+const EN = '"Arial Narrow", "Segoe UI", "Inter Tight", sans-serif';
+const SANS = '"Segoe UI", "Arial", sans-serif';
+
+const cv = document.createElement("canvas");
+cv.width = W * S; cv.height = H * S;
+const g = cv.getContext("2d");
+g.scale(S, S);
+
+function mulberry32(a) {
+  return function () {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    let r = Math.imul(a ^ (a >>> 15), 1 | a);
+    r = (r + Math.imul(r ^ (r >>> 7), 61 | r)) ^ r;
+    return ((r ^ (r >>> 14)) >>> 0) / 4294967296;
+  };
+}
+const rnd = mulberry32(20261211);
+
+function text(str, x, y, font, color, align = "left", tracking = 0) {
+  g.save();
+  g.font = font; g.fillStyle = color; g.textAlign = align; g.textBaseline = "alphabetic";
+  if (tracking) g.letterSpacing = tracking + "px";
+  g.fillText(str, x, y);
+  g.restore();
+}
+function measure(str, font, tracking = 0) {
+  g.save(); g.font = font; if (tracking) g.letterSpacing = tracking + "px";
+  const w = g.measureText(str).width; g.restore(); return w;
+}
+
+// Wrap CJK by character; Latin words stay whole where possible.
+function wrap(str, x, y, maxW, lineH, font, color) {
+  g.save(); g.font = font; g.fillStyle = color;
+  let line = "", cy = y;
+  for (const ch of str) {
+    const next = line + ch;
+    if (g.measureText(next).width > maxW && line) {
+      g.fillText(line, x, cy); line = ch; cy += lineH;
+    } else line = next;
+  }
+  if (line) { g.fillText(line, x, cy); cy += lineH; }
+  g.restore();
+  return cy;
+}
+
+// --- desk: near-black, one warm pool upper left, one cool falloff ---------
+{
+  const bg = g.createRadialGradient(520, 260, 60, 960, 620, 1400);
+  bg.addColorStop(0, "#26221c");
+  bg.addColorStop(0.42, "#181510");
+  bg.addColorStop(1, "#090807");
+  g.fillStyle = bg; g.fillRect(0, 0, W, H);
+  const warm = g.createRadialGradient(260, 170, 0, 260, 170, 820);
+  warm.addColorStop(0, "rgba(255,186,112,0.075)");
+  warm.addColorStop(1, "rgba(255,186,112,0)");
+  g.fillStyle = warm; g.fillRect(0, 0, W, H);
+  // faint bokeh: the room exists past the desk
+  for (let i = 0; i < 14; i++) {
+    const x = rnd() * W, y = rnd() * H * 0.72, r = 30 + rnd() * 90;
+    const b = g.createRadialGradient(x, y, 0, x, y, r);
+    b.addColorStop(0, `rgba(255,196,128,${0.012 + rnd() * 0.020})`);
+    b.addColorStop(1, "rgba(255,196,128,0)");
+    g.fillStyle = b; g.beginPath(); g.arc(x, y, r, 0, 7); g.fill();
+  }
+}
+
+// --- the report page, tilted a degree, bleeding off right and bottom -----
+const PAGE = { x: 720, y: 20, w: 1240, h: 1240 };
+g.save();
+g.translate(1330, 640); g.rotate(-1.1 * Math.PI / 180); g.translate(-1330, -640);
+
+g.save();
+g.shadowColor = "rgba(0,0,0,0.66)"; g.shadowBlur = 54; g.shadowOffsetX = 22; g.shadowOffsetY = 30;
+g.fillStyle = PAPER; g.fillRect(PAGE.x, PAGE.y, PAGE.w, PAGE.h);
+g.restore();
+
+// paper stock: warm edge, cool shadow at the spine
+{
+  const pg = g.createLinearGradient(PAGE.x, PAGE.y, PAGE.x + PAGE.w, PAGE.y + PAGE.h);
+  pg.addColorStop(0, "rgba(255,252,242,0.55)");
+  pg.addColorStop(0.55, "rgba(255,255,255,0)");
+  pg.addColorStop(1, "rgba(180,172,150,0.20)");
+  g.fillStyle = pg; g.fillRect(PAGE.x, PAGE.y, PAGE.w, PAGE.h);
+  const edge = g.createLinearGradient(PAGE.x, 0, PAGE.x + 30, 0);
+  edge.addColorStop(0, "rgba(80,70,52,0.22)");
+  edge.addColorStop(1, "rgba(80,70,52,0)");
+  g.fillStyle = edge; g.fillRect(PAGE.x, PAGE.y, 30, PAGE.h);
+}
+
+g.save();
+g.beginPath(); g.rect(PAGE.x, PAGE.y, PAGE.w, PAGE.h); g.clip();
+
+// paper fibres
+for (let i = 0; i < 1500; i++) {
+  const x = PAGE.x + rnd() * PAGE.w, y = PAGE.y + rnd() * PAGE.h;
+  const l = 2 + rnd() * 11;
+  g.strokeStyle = rnd() < 0.55 ? `rgba(120,110,88,${0.014 + rnd() * 0.020})` : `rgba(255,255,255,${0.05 + rnd() * 0.05})`;
+  g.lineWidth = 0.6;
+  g.beginPath(); g.moveTo(x, y); g.lineTo(x + (rnd() - 0.5) * l, y + l * 0.35); g.stroke();
+}
+
+const px = PAGE.x;
+
+// masthead
+g.fillStyle = RED; g.fillRect(px + 50, 54, 9, 34);
+text("城市气候观测中心", px + 74, 84, `800 30px ${CN}`, INK);
+text("URBAN CLIMATE OBSERVATORY", px + 76, 105, `600 12px ${SANS}`, "#6E6A5E", "left", 2.4);
+g.fillStyle = "rgba(14,14,12,0.72)"; g.fillRect(px + 50, 120, 1140, 2);
+g.fillStyle = "rgba(14,14,12,0.24)"; g.fillRect(px + 50, 126, 1140, 1);
+
+// title
+text("2026 年夏季城市热岛监测简报", px + 50, 196, `900 47px ${CN}`, "#14130F");
+text("观测期 2026.06.01—07.10　·　主城区 12 站 / 郊区 4 站　·　资料编号 UCO-2026-0713",
+  px + 52, 234, `500 17px ${CN}`, "#5C594D");
+
+// the sentence that carries the number, highlit by hand
+const keyX = px + 52, keyY = 300, keyLH = 42;
+{
+  const kl1 = "中心城区夜间最低气温较郊区平均偏高 2.4°C，热岛强度";
+  const kl2 = "较十年前上升 0.6°C；夜间 02:00—05:00 的差值最为稳定。";
+  const kf = `700 25px ${CN}`;
+  const kw1 = measure(kl1, kf) + 22, kw2 = measure(kl2, kf) + 22;
+  g.save();
+  g.fillStyle = "rgba(255,194,26,0.42)";
+  g.beginPath(); g.roundRect(keyX - 10, keyY - 31, kw1, keyLH - 5, 4); g.fill();
+  g.beginPath(); g.roundRect(keyX - 10 + 8, keyY + keyLH - 32, kw2, keyLH - 5, 4); g.fill();
+  g.restore();
+  g.save(); g.font = kf; g.fillStyle = "#171610";
+  g.fillText(kl1, keyX, keyY);
+  g.fillText(kl2, keyX, keyY + keyLH);
+  g.restore();
+}
+
+// body: two columns of report text
+const colX = [px + 50, px + 648], colW = 542, bodyFont = `400 16.5px ${CN}`, bodyLH = 27;
+const paras = [
+  "本简报依据 2026 年 6 月 1 日至 7 月 10 日逐 10 分钟自动气象站记录编制。城区站点位于建成区内部，郊区对照站点位于城市边缘的农田与林地，四周无高大建筑遮挡。",
+  "观测设备在每期开始前统一校准，温度传感器离地 1.5 米，置于百叶箱内。缺测时段以同站相邻日同时次线性插值补齐，单站缺测率均低于 2%。",
+  "夜间 02:00 至 05:00 的温差最为稳定。白天受日照与云量影响，城郊温差反而缩小；连续晴热天气进入第 4 天之后，温差通常再扩大 0.3 至 0.5°C。",
+  "建成区不透水面比例与夜间温差呈正相关。老旧街区绿化覆盖率较低，夜间长波辐射释放较快，是差值扩大的主要区域。",
+  "建议在老旧街区补充行道树与浅色屋面，并对夜间通风廊道进行专项评估。相关站点原始记录见附表，可在内部资料库按编号调阅。",
+];
+let cy = 414;
+for (let i = 0; i < 3; i++) cy = wrap(paras[i], colX[0], cy, colW, bodyLH, bodyFont, "#33322B") + 10;
+let cy2 = 414;
+for (let i = 2; i < 5; i++) cy2 = wrap(paras[i], colX[1], cy2, colW, bodyLH, bodyFont, "#33322B") + 10;
+
+// small station table in the right column, below the hook block
+{
+  const tx = px + 648, ty = 705;
+  text("表 1　夜间最低气温统计（2026.06.01—07.10）", tx, ty, `700 15px ${CN}`, "#4A473D");
+  g.fillStyle = "rgba(14,14,12,0.55)"; g.fillRect(tx, ty + 12, 542, 1.5);
+  const rows = [["站点类别", "夜间最低气温", "距平"], ["城区平均", "27.9°C", "+2.4°C"], ["郊区平均", "25.5°C", "基准"], ["城郊差值", "2.4°C", "—"]];
+  g.save(); g.fillStyle = "rgba(255,194,26,0.50)";
+  g.fillRect(tx + 362, ty + 44 + 33 - 22, 80, 28); g.restore();
+  rows.forEach((r, i) => {
+    const ry = ty + 44 + i * 33;
+    text(r[0], tx, ry, `600 17px ${CN}`, i ? "#33322B" : "#6E6A5E");
+    text(r[1], tx + 250, ry, `700 17px ${CN}`, "#33322B", "right");
+    text(r[2], tx + 430, ry, `700 17px ${CN}`, i === 2 ? "#6E6A5E" : "#33322B", "right");
+    g.fillStyle = "rgba(14,14,12,0.16)"; g.fillRect(tx, ry + 11, 542, 1);
+  });
+}
+
+// page foot
+g.fillStyle = "rgba(14,14,12,0.30)"; g.fillRect(px + 50, 1180, 1140, 1);
+text("城市气候观测中心 · 内部资料 · 请勿外传", px + 50, 1208, `500 14px ${CN}`, "#6E6A5E");
+text("13 / 28", px + 1150, 1208, `700 14px ${SANS}`, "#4A473D", "right");
+
+g.restore(); // page clip
+g.restore(); // page tilt
+
+// --- legibility: gradients belong to the caption system -------------------
+{
+  const bot = g.createLinearGradient(0, 560, 0, 1080);
+  bot.addColorStop(0, "rgba(0,0,0,0)");
+  bot.addColorStop(0.55, "rgba(0,0,0,0.42)");
+  bot.addColorStop(1, "rgba(0,0,0,0.86)");
+  g.fillStyle = bot; g.fillRect(0, 560, W, 520);
+  const rad = g.createRadialGradient(250, 1000, 30, 250, 1000, 900);
+  rad.addColorStop(0, "rgba(0,0,0,0.56)");
+  rad.addColorStop(1, "rgba(0,0,0,0)");
+  g.fillStyle = rad; g.fillRect(0, 0, W, H);
+  const top = g.createLinearGradient(0, 0, 0, 200);
+  top.addColorStop(0, "rgba(0,0,0,0.36)");
+  top.addColorStop(1, "rgba(0,0,0,0)");
+  g.fillStyle = top; g.fillRect(0, 0, W, 200);
+}
+
+// --- the hook: the film's largest number, landed in a yellow block --------
+const NUM = { x: 770, y: 390, w: 560, h: 250 };
+g.save();
+g.shadowColor = "rgba(0,0,0,0.50)"; g.shadowBlur = 30; g.shadowOffsetX = 12; g.shadowOffsetY = 18;
+g.fillStyle = YELLOW; g.fillRect(NUM.x, NUM.y, NUM.w, NUM.h);
+g.restore();
+text("夜间热岛强度", NUM.x + 30, NUM.y + 42, `700 21px ${CN}`, "rgba(14,14,12,0.62)");
+text("NIGHT HEAT ISLAND", NUM.x + 190, NUM.y + 41, `700 15px ${SANS}`, "rgba(14,14,12,0.52)", "left", 1.6);
+g.save();
+g.font = `800 200px ${EN}`; g.fillStyle = INK; g.textBaseline = "alphabetic";
+const nw = g.measureText("2.4").width;
+g.fillText("2.4", NUM.x + 28, NUM.y + 214);
+g.font = `800 88px ${EN}`; g.fillText("°C", NUM.x + 36 + nw, NUM.y + 212);
+g.restore();
+text("较十年前 +0.6°C", NUM.x + 30, NUM.y + 244, `700 17px ${CN}`, "rgba(14,14,12,0.66)");
+
+// --- channel bug, source tag, credit --------------------------------------
+function chip(x, y, w, h, fill) { g.fillStyle = fill; g.beginPath(); g.roundRect(x, y, w, h, 3); g.fill(); }
+{
+  const bw = 348, bh = 46, bx = 96, by = 52;
+  g.save(); g.shadowColor = "rgba(0,0,0,0.45)"; g.shadowBlur = 18; g.shadowOffsetY = 8;
+  g.fillStyle = YELLOW; g.fillRect(bx, by, bw, bh); g.restore();
+  text("热岛档案", bx + 16, by + 32, `900 25px ${CN}`, INK);
+  text("HEAT ISLAND FILES", bx + 146, by + 31, `700 13px ${SANS}`, "rgba(14,14,12,0.80)", "left", 1.8);
+  chip(bx + 300, by + 13, 32, 20, INK);
+  text("01", bx + 316, by + 29, `700 12px ${SANS}`, YELLOW, "center");
+
+  // source tag slides in under the bug, only when a figure is on screen
+  text("来源", bx, 136, `700 20px ${CN}`, IVORY);
+  const tw = measure("城市气候观测中心 · 2026.07.14 · 第 13 页", `600 18px ${CN}`) + 34;
+  chip(bx + 58, 112, tw, 36, "rgba(10,10,9,0.82)");
+  g.fillStyle = YELLOW; g.fillRect(bx + 58, 112, 4, 36);
+  text("城市气候观测中心 · 2026.07.14 · 第 13 页", bx + 78, 137, `600 18px ${CN}`, IVORY);
+
+  // footage / material credit, top right
+  const cw = measure("资料 城市气候观测中心 · CC BY 4.0", `500 18px ${CN}`) + 26;
+  chip(W - 96 - cw, 52, cw, 34, "rgba(0,0,0,0.52)");
+  text("资料 城市气候观测中心 · CC BY 4.0", W - 96 - cw + 13, 76, `500 18px ${CN}`, "#E8E5DA");
+}
+
+// --- lower third: place and date, not the sentence ------------------------
+{
+  g.fillStyle = YELLOW; g.fillRect(120, 744, 8, 62);
+  text("南京 · 2026 年 7 月", 150, 788, `800 38px ${CN}`, IVORY);
+  text("NANJING · JULY 2026", 152, 824, `700 18px ${SANS}`, GREY, "left", 3.2);
+}
+
+// --- caption card: one Chinese line, one English line --------------------
+{
+  const base = 948, font = `900 88px ${CN}`;
+  const c1 = "同样的夜，", kw = "城区", c2 = "高 2.4°C";
+  const w1 = measure(c1, font), w2 = measure(kw, font);
+
+  g.save();
+  g.shadowColor = "rgba(0,0,0,0.62)"; g.shadowBlur = 20; g.shadowOffsetY = 7;
+  g.font = font; g.fillStyle = IVORY; g.textBaseline = "alphabetic";
+  g.fillText(c1, 120, base);
+  g.restore();
+
+  const kx = 120 + w1 + 10, ky = base - 88, kh = 104;
+  g.save();
+  g.shadowColor = "rgba(0,0,0,0.52)"; g.shadowBlur = 18; g.shadowOffsetY = 8;
+  g.fillStyle = YELLOW; g.fillRect(kx, ky, w2 + 34, kh);
+  g.restore();
+  text(kw, kx + 17, base, font, INK);
+
+  g.save();
+  g.shadowColor = "rgba(0,0,0,0.62)"; g.shadowBlur = 20; g.shadowOffsetY = 7;
+  g.font = font; g.fillStyle = IVORY; g.textBaseline = "alphabetic";
+  g.fillText(c2, kx + w2 + 58, base);
+  g.restore();
+
+  g.save();
+  g.font = `500 33px ${EN}`; g.fillStyle = "rgba(247,245,239,0.96)";
+  g.letterSpacing = "0.4px";
+  g.shadowColor = "rgba(0,0,0,0.55)"; g.shadowBlur = 12; g.shadowOffsetY = 4;
+  g.fillText("Same night, same hour — downtown runs hotter.", 122, 1016);
+  g.restore();
+}
+
+// --- grain + vignette, one grade over everything -------------------------
+{
+  const n = document.createElement("canvas"); n.width = n.height = 256;
+  const nc = n.getContext("2d"); const img = nc.createImageData(256, 256);
+  for (let i = 0; i < img.data.length; i += 4) {
+    const v = 110 + rnd() * 60;
+    img.data[i] = img.data[i + 1] = img.data[i + 2] = v; img.data[i + 3] = 255;
+  }
+  nc.putImageData(img, 0, 0);
+  g.save(); g.globalCompositeOperation = "overlay"; g.globalAlpha = 0.055;
+  for (let y = 0; y < H; y += 256) for (let x = 0; x < W; x += 256) g.drawImage(n, x, y);
+  g.restore();
+  const vg = g.createRadialGradient(960, 520, 420, 960, 540, 1180);
+  vg.addColorStop(0, "rgba(0,0,0,0)"); vg.addColorStop(1, "rgba(0,0,0,0.22)");
+  g.fillStyle = vg; g.fillRect(0, 0, W, H);
+}
+
+// ---------------------------------------------------------------------------
+// 3D: an orthographic camera over the finished frame. Only the highlighter has
+// depth; its shadow is the point - the print was marked by a hand in the room.
+// ---------------------------------------------------------------------------
+const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById("c"), antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1);
+renderer.setSize(W, H, false);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.NoToneMapping;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.setClearColor(0x0a0908, 1);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0a0908);
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environmentIntensity = 0.35;
+
+const camera = new THREE.OrthographicCamera(-8, 8, 4.5, -4.5, 0.1, 100);
+camera.position.set(0, 0, 14);
+camera.lookAt(0, 0, 0);
+
+scene.add(new THREE.HemisphereLight(0xfff4e6, 0x15141a, 0.52));
+const key = new THREE.DirectionalLight(0xffe2bd, 1.25);
+key.position.set(-5.5, 6.2, 6.0);
+key.castShadow = true;
+key.shadow.mapSize.set(2048, 2048);
+key.shadow.camera.near = 0.5;
+key.shadow.camera.far = 30;
+key.shadow.camera.left = -11; key.shadow.camera.right = 11;
+key.shadow.camera.top = 9; key.shadow.camera.bottom = -9;
+key.shadow.bias = -0.0006;
+key.shadow.normalBias = 0.02;
+scene.add(key);
+const fill = new THREE.DirectionalLight(0x9eb6d8, 0.38);
+fill.position.set(6, -3, 5);
+scene.add(fill);
+
+const tex = new THREE.CanvasTexture(cv);
+tex.colorSpace = THREE.SRGBColorSpace;
+tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+tex.minFilter = THREE.LinearMipmapLinearFilter;
+tex.magFilter = THREE.LinearFilter;
+const sheet = new THREE.Mesh(
+  new THREE.PlaneGeometry(16, 9),
+  new THREE.MeshBasicMaterial({ map: tex, toneMapped: false })
+);
+scene.add(sheet);
+
+const catcher = new THREE.Mesh(
+  new THREE.PlaneGeometry(16, 9),
+  new THREE.ShadowMaterial({ color: 0x000000, opacity: 0.38, toneMapped: false })
+);
+catcher.position.z = 0.004;
+catcher.receiveShadow = true;
+scene.add(catcher);
+
+new GLTFLoader().load(set, (gltf) => {
+  const pen = gltf.scene;
+  // The pipe builds the highlighter at the page's origin; rest it on the lower
+  // right of the page, angled up toward the sentence it just marked.
+  pen.rotation.z = -14 * Math.PI / 180;
+  pen.position.set(2.733, -2.737, 0);
+  pen.traverse((o) => {
+    if (!o.isMesh) return;
+    o.castShadow = true;
+    o.receiveShadow = true;
+    if (o.material) { o.material.envMapIntensity = 1.0; o.material.needsUpdate = true; }
+  });
+  scene.add(pen);
+  renderer.render(scene, camera);
+
+  const url = renderer.domElement.toDataURL("image/png");
+  const div = document.createElement("div");
+  div.id = "frame";
+  div.textContent = url;
+  document.body.appendChild(div);
+
+  const gl = renderer.getContext();
+  const bw = gl.drawingBufferWidth, bh = gl.drawingBufferHeight;
+  const buf = new Uint8Array(bw * bh * 4);
+  gl.readPixels(0, 0, bw, bh, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+  let sum = 0, clip = 0, dark = 0;
+  for (let i = 0; i < buf.length; i += 4) {
+    const lum = (0.2126 * buf[i] + 0.7152 * buf[i + 1] + 0.0722 * buf[i + 2]) / 255;
+    sum += lum;
+    if (buf[i] > 250 && buf[i + 1] > 250 && buf[i + 2] > 250) clip += 1;
+    if (lum < 8 / 255) dark += 1;
+  }
+  const n = bw * bh;
+  document.title = `t=${t} mean:${(sum / n).toFixed(4)} clip:${(clip / n).toFixed(4)} dark:${(dark / n).toFixed(4)}`;
+}, undefined, (err) => {
+  document.title = "LOAD FAILED: " + err.message;
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${err.message}</pre>`);
+});
+</script></body></html>

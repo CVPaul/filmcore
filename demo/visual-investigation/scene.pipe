@@ -1,0 +1,7 @@
+# Visual Investigation, frame 0. The layout - footage, log, chart, plan - is two
+# dimensional and drawn in web/stage.html. This file is the one real object: the
+# red evidence pin standing at the point where both camera cones overlap.
+# Sculta is Z-up; the pin is built upward in +Z and the stage tips it out of the page.
+base = cyl(0.075, 0.014, axis=z) | align("z", "min", 0) | mat("pin_red", color=(1.0, 0.29, 0.18), metallic=0.18, roughness=0.42)
+stem = cyl(0.013, 0.215, axis=z) | align("z", "min", 0.008) | mat("pin_red", color=(1.0, 0.29, 0.18), metallic=0.18, roughness=0.42)
+head = sphere(0.062) | move(0, 0, 0.236) | mat("pin_red", color=(1.0, 0.29, 0.18), metallic=0.18, roughness=0.42)

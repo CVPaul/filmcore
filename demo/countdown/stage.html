@@ -1,0 +1,765 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>html,body{margin:0;background:#000;overflow:hidden}canvas{display:block}</style>
+<script type="importmap">
+{ "imports": {
+  "three": "/three/build/three.module.js",
+  "three/addons/": "/three/examples/jsm/"
+} }
+</script>
+</head>
+<body><canvas id="c"></canvas>
+<script type="module">
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+
+const W = 1280, H = 720;
+const p = new URLSearchParams(location.search);
+const t = Number(p.get("t") || 0);
+const set = p.get("set") || "/film/sets/hall.glb";
+const isCountdown = /countdown/.test(set);
+
+window.addEventListener("error", (e) => {
+  document.title = "JS ERROR: " + (e.message || e.error);
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${e.message}</pre>`);
+});
+
+if (isCountdown) {
+  countdown();
+} else {
+  stage3D();
+}
+
+// ---------------------------------------------------------------------------
+// The ordinary three.js shot, unchanged, for every set that is not this demo.
+// ---------------------------------------------------------------------------
+function stage3D() {
+  const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById("c"), antialias: true, preserveDrawingBuffer: true });
+  renderer.setPixelRatio(1);
+  renderer.setSize(W, H, false);
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.05;
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x05060a);
+  scene.fog = new THREE.FogExp2(0x05060a, 0.035);
+
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+  scene.environmentIntensity = 0.35;
+
+  const camera = new THREE.PerspectiveCamera(32, W / H, 0.1, 200);
+  const z = 13.0 - t * 0.55;
+  const y = 2.2 + t * 0.06;
+  camera.position.set(Math.sin(t * 0.05) * 0.6, y, z);
+  camera.lookAt(0, 2.9, 0);
+
+  scene.add(new THREE.HemisphereLight(0x3b4a63, 0x141018, 0.9));
+  const key = new THREE.DirectionalLight(0xffb070, 1.9);
+  key.position.set(2.5, 7.5, -5.5);
+  key.castShadow = true;
+  key.shadow.mapSize.set(1024, 1024);
+  key.shadow.camera.near = 1;
+  key.shadow.camera.far = 40;
+  key.shadow.camera.left = -12; key.shadow.camera.right = 12;
+  key.shadow.camera.top = 12; key.shadow.camera.bottom = -12;
+  key.shadow.bias = -0.0012;
+  scene.add(key);
+  const rim = new THREE.DirectionalLight(0x6fa8ff, 1.1);
+  rim.position.set(-6, 4, 6);
+  scene.add(rim);
+  const bounce = new THREE.PointLight(0xff7a3c, 5, 18, 2);
+  bounce.position.set(0, 1.4, 3.2);
+  scene.add(bounce);
+
+  new GLTFLoader().load(set, (gltf) => {
+    const stage = gltf.scene;
+    stage.traverse((o) => {
+      if (!o.isMesh) return;
+      o.castShadow = true;
+      o.receiveShadow = true;
+      o.material.envMapIntensity = 1.0;
+    });
+    scene.add(stage);
+    renderer.render(scene, camera);
+    publishFrame(renderer, t);
+  }, undefined, (err) => {
+    document.title = "LOAD FAILED: " + err.message;
+    document.body.insertAdjacentHTML("beforeend", `<pre id="err">${err.message}</pre>`);
+  });
+}
+
+function publishFrame(renderer, t) {
+  const url = renderer.domElement.toDataURL("image/png");
+  const div = document.createElement("div");
+  div.id = "frame";
+  div.textContent = url;
+  document.body.appendChild(div);
+  const gl = renderer.getContext();
+  const bw = gl.drawingBufferWidth, bh = gl.drawingBufferHeight;
+  const buf = new Uint8Array(bw * bh * 4);
+  gl.readPixels(0, 0, bw, bh, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+  let sum = 0, clip = 0, dark = 0;
+  for (let i = 0; i < buf.length; i += 4) {
+    const lum = (0.2126 * buf[i] + 0.7152 * buf[i + 1] + 0.0722 * buf[i + 2]) / 255;
+    sum += lum;
+    if (buf[i] > 250 && buf[i + 1] > 250 && buf[i + 2] > 250) clip += 1;
+    if (lum < 8 / 255) dark += 1;
+  }
+  const n = bw * bh;
+  document.title = `t=${t} mean:${(sum / n).toFixed(4)} clip:${(clip / n).toFixed(4)} dark:${(dark / n).toFixed(4)}`;
+}
+
+// ---------------------------------------------------------------------------
+// Live Countdown Split-screen, frame 0. This style is 2D at heart - a clock,
+// a layout of cells, a transcript. So the frame is drawn on a 2x canvas and
+// mapped onto one orthographic plane. The one real object, the lock-chamber
+// handwheel in CAM 4, is rendered in 3D first and composited into its cell;
+// everything that must sit on top of it (chip, vignette, border) is drawn after.
+// ---------------------------------------------------------------------------
+async function countdown() {
+  const S = 2;
+  const GROUND = "#06080A", PANEL = "#0B0E11", TEXT = "#F2F5F7", SEC = "#7C878D";
+  const ACC = "#FF5B1F", RED = "#FF3B30";
+  const COND = '"Bahnschrift SemiCondensed","Arial Narrow","Segoe UI",sans-serif';
+  const CN = '"Microsoft YaHei","Noto Sans SC","SimHei",sans-serif';
+  const MONO = '"Consolas","IBM Plex Mono","Courier New",monospace';
+  const EN = '"Segoe UI","Barlow",Arial,sans-serif';
+
+  const cv = document.createElement("canvas");
+  cv.width = W * S; cv.height = H * S;
+  const g = cv.getContext("2d");
+  g.scale(S, S);
+
+  function mulberry32(a) {
+    return function () {
+      a |= 0; a = (a + 0x6D2B79F5) | 0;
+      let r = Math.imul(a ^ (a >>> 15), 1 | a);
+      r = (r + Math.imul(r ^ (r >>> 7), 61 | r)) ^ r;
+      return ((r ^ (r >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+  const rnd = mulberry32(20261211);
+
+  function T(str, x, y, font, color, align = "left", tracking = 0) {
+    g.save();
+    g.font = font; g.fillStyle = color; g.textAlign = align; g.textBaseline = "alphabetic";
+    if (tracking) g.letterSpacing = tracking + "px";
+    g.fillText(str, x, y);
+    g.restore();
+  }
+  function measure(str, font, tracking = 0) {
+    g.save(); g.font = font; if (tracking) g.letterSpacing = tracking + "px";
+    const w = g.measureText(str).width; g.restore(); return w;
+  }
+  function rect(x, y, w, h, fill) { g.fillStyle = fill; g.fillRect(x, y, w, h); }
+  function line(x1, y1, x2, y2, color, lw = 1) {
+    g.save(); g.strokeStyle = color; g.lineWidth = lw;
+    g.beginPath(); g.moveTo(x1, y1); g.lineTo(x2, y2); g.stroke(); g.restore();
+  }
+  function clipCell(c, fn) {
+    g.save(); g.beginPath(); g.rect(c.x, c.y, c.w, c.h); g.clip(); fn(); g.restore();
+  }
+  function cellBorder(c) {
+    g.save(); g.strokeStyle = "rgba(222,232,238,.16)"; g.lineWidth = 1;
+    g.strokeRect(c.x + 0.5, c.y + 0.5, c.w - 1, c.h - 1); g.restore();
+  }
+  function vignette(c, amount = 0.36) {
+    clipCell(c, () => {
+      const cx = c.x + c.w / 2, cy = c.y + c.h / 2, r = Math.max(c.w, c.h) * 0.72;
+      const v = g.createRadialGradient(cx, cy, Math.min(c.w, c.h) * 0.15, cx, cy, r);
+      v.addColorStop(0, "rgba(0,0,0,0)"); v.addColorStop(1, `rgba(0,0,0,${amount})`);
+      g.fillStyle = v; g.fillRect(c.x, c.y, c.w, c.h);
+    });
+  }
+  function chip(c, code, cn, en, synced) {
+    const fCode = `600 10px ${MONO}`, fCn = `600 12px ${CN}`, fEn = `8px ${MONO}`;
+    const w1 = measure(code, fCode) + 10 + measure(cn, fCn);
+    const w2 = measure(en, fEn);
+    const pw = Math.max(w1, w2 + 14) + 20, ph = 32;
+    const x = c.x + 7, y = c.y + 7;
+    g.save();
+    g.fillStyle = "rgba(6,8,10,.84)"; g.fillRect(x, y, pw, ph);
+    line(x, y + ph + 0.5, x + pw, y + ph + 0.5, "rgba(222,232,238,.10)");
+    g.fillStyle = synced ? ACC : SEC;
+    g.fillRect(x + 8, y + 9, 5, 5);
+    T(code, x + 19, y + 14, fCode, synced ? TEXT : "#B9C2C7");
+    T(cn, x + 19 + measure(code, fCode) + 9, y + 14, fCn, TEXT);
+    T(en, x + 19, y + 26, fEn, SEC, "left", 0.8);
+    g.restore();
+  }
+
+  // --- layout ------------------------------------------------------------
+  const A = { x: 24, y: 170, w: 560, h: 232 };   // CAM 1 upper gate
+  const B = { x: 592, y: 170, w: 296, h: 232 };  // DOC schedule
+  const C = { x: 896, y: 170, w: 360, h: 232 };  // LIST checklist
+  const D = { x: 24, y: 410, w: 408, h: 186 };   // CAM 2 control room
+  const E = { x: 440, y: 410, w: 408, h: 186 };  // CAM 3 pump house
+  const F = { x: 856, y: 410, w: 400, h: 186 };  // CAM 4 handwheel (3D)
+  const TR = { x: 856, y: 604, w: 400, h: 92 };  // live transcript
+  const TL = { x: 24, y: 604, w: 824, h: 92 };   // countdown profile
+
+  // --- ground ------------------------------------------------------------
+  rect(0, 0, W, H, GROUND);
+  {
+    const bg = g.createRadialGradient(640, 330, 120, 640, 360, 860);
+    bg.addColorStop(0, "rgba(26,32,37,.34)");
+    bg.addColorStop(0.55, "rgba(14,18,21,.16)");
+    bg.addColorStop(1, "rgba(0,0,0,0)");
+    g.fillStyle = bg; g.fillRect(0, 0, W, H);
+  }
+
+  // --- the clock is the lead --------------------------------------------
+  T("实时倒计时 · 无剪辑 / REAL TIME · UNCUT", 24, 44, `9px ${MONO}`, SEC, "left", 1.8);
+  const D0 = 104;
+  const signFont = `600 ${Math.round(D0 * 0.85)}px ${COND}`;
+  T("T−", 24, 136, signFont, ACC);
+  let cx = 24 + measure("T−", signFont) + 14;
+  const digitFont = `600 ${D0}px ${COND}`;
+  g.save();
+  g.font = digitFont; g.textAlign = "center"; g.textBaseline = "alphabetic";
+  for (const ch of "00:00:07") {
+    const slot = ch === ":" ? D0 * 0.25 : D0 * 0.56;
+    g.fillStyle = ch === ":" ? "rgba(242,245,247,.55)" : TEXT;
+    g.fillText(ch, cx + slot / 2, 136);
+    cx += slot;
+  }
+  g.restore();
+  const barX = cx - (D0 * 0.56 * 6 + D0 * 0.25 * 2), barW = D0 * 0.56 * 6 + D0 * 0.25 * 2;
+  T("·0", cx + 8, 136, `600 ${Math.round(D0 * 0.41)}px ${COND}`, SEC);
+  const segGap = 4, segW = (barW - segGap * 9) / 10;
+  for (let i = 0; i < 10; i++) {
+    rect(barX + i * (segW + segGap), 146, segW, 6, "#2B343B");
+  }
+
+  // event identity
+  T("青屿船闸 · 开闸", 620, 82, `700 25px ${CN}`, TEXT);
+  T("QINGYU LOCK · GATE OPENING · SEQ 04", 620, 104, `9px ${MONO}`, SEC, "left", 1.6);
+  g.fillStyle = RED; g.beginPath(); g.arc(624, 124, 3.5, 0, 7); g.fill();
+  T("LIVE 实时", 634, 128, `700 11px ${EN}`, TEXT);
+  T("6 路同步 / 6 FEEDS SYNCED", 710, 128, `9px ${MONO}`, SEC, "left", 1);
+  T("T−0 = 闸门全开", 902, 128, `10px ${CN}`, ACC);
+  T("FRAME 000 · 第 0 秒", 1256, 44, `9px ${MONO}`, SEC, "right", 1.4);
+  T("1280×720 · 25 FPS", 1256, 60, `9px ${MONO}`, "rgba(124,135,141,.55)", "right", 1.2);
+
+  // ======================================================================
+  // CELL A - upper gate, wide. Night, sodium light, one warm gap at the seal.
+  // ======================================================================
+  rect(A.x, A.y, A.w, A.h, "#080B0D");
+  clipCell(A, () => {
+    const x = A.x, y = A.y, w = A.w, h = A.h;
+    const hor = y + h * 0.52;
+    let sky = g.createLinearGradient(0, y, 0, hor);
+    sky.addColorStop(0, "#131A20"); sky.addColorStop(0.6, "#0C1115"); sky.addColorStop(1, "#080B0D");
+    g.fillStyle = sky; g.fillRect(x, y, w, h);
+    let glow = g.createRadialGradient(x + w * 0.5, hor, 8, x + w * 0.5, hor, w * 0.46);
+    glow.addColorStop(0, "rgba(255,158,80,.17)"); glow.addColorStop(1, "rgba(255,158,80,0)");
+    g.fillStyle = glow; g.fillRect(x, y, w, hor - y);
+
+    // far bank and its lights
+    g.beginPath(); g.moveTo(x, hor);
+    for (let i = 0; i <= 14; i++) g.lineTo(x + i * w / 14, hor - 2 - ((i * 7) % 5));
+    g.lineTo(x + w, hor + 6); g.lineTo(x, hor + 6); g.closePath();
+    g.fillStyle = "#06090A"; g.fill();
+    for (let i = 0; i < 16; i++) {
+      const lx = x + 40 + rnd() * (w - 80), ly = hor - 2 - rnd() * 5;
+      g.fillStyle = i % 3 ? "rgba(255,186,112,.5)" : "rgba(190,214,230,.35)";
+      g.fillRect(lx, ly, 1.4, 1.4);
+    }
+
+    // water
+    let wa = g.createLinearGradient(0, hor, 0, y + h);
+    wa.addColorStop(0, "#0C1619"); wa.addColorStop(0.4, "#081012"); wa.addColorStop(1, "#04080A");
+    g.fillStyle = wa; g.fillRect(x, hor, w, y + h - hor);
+    for (let i = 0; i < 34; i++) {
+      const ly = hor + rnd() * (h * 0.46), lx = x + rnd() * w, lw = 14 + rnd() * 90;
+      g.fillStyle = rnd() > 0.7 ? "rgba(255,150,80,.055)" : "rgba(180,205,215,.045)";
+      g.fillRect(lx, ly, lw, 1);
+    }
+
+    // concrete lock walls, converging
+    let wl = g.createLinearGradient(x, 0, x + 170, 0);
+    wl.addColorStop(0, "#2A2E2E"); wl.addColorStop(0.55, "#191D1E"); wl.addColorStop(1, "#101415");
+    g.fillStyle = wl;
+    g.beginPath(); g.moveTo(x, y + 20); g.lineTo(x + 158, hor - 4); g.lineTo(x + 158, y + h); g.lineTo(x, y + h); g.closePath(); g.fill();
+    let wr = g.createLinearGradient(x + w - 170, 0, x + w, 0);
+    wr.addColorStop(0, "#101415"); wr.addColorStop(0.45, "#191D1E"); wr.addColorStop(1, "#2A2E2E");
+    g.fillStyle = wr;
+    g.beginPath(); g.moveTo(x + w, y + 20); g.lineTo(x + w - 158, hor - 4); g.lineTo(x + w - 158, y + h); g.lineTo(x + w, y + h); g.closePath(); g.fill();
+    line(x + 158, hor - 4, x + 158, y + h, "rgba(180,195,200,.10)");
+    line(x + w - 158, hor - 4, x + w - 158, y + h, "rgba(180,195,200,.10)");
+
+    // gate leaves with ribs and diagonal braces
+    const gx = x + 206, gw = 148, gt = y + 62, gb = y + h * 0.88;
+    let st = g.createLinearGradient(gx, 0, gx + gw, 0);
+    st.addColorStop(0, "#171C1F"); st.addColorStop(0.45, "#0E1214"); st.addColorStop(0.55, "#0E1214"); st.addColorStop(1, "#171C1F");
+    g.fillStyle = st; g.fillRect(gx, gt, gw, gb - gt);
+    g.strokeStyle = "rgba(160,178,184,.15)"; g.lineWidth = 1;
+    g.strokeRect(gx + 0.5, gt + 0.5, gw - 1, gb - gt - 1);
+    for (let i = 1; i < 7; i++) line(gx + i * gw / 7, gt + 4, gx + i * gw / 7, gb - 4, "rgba(150,168,174,.10)");
+    line(gx + 8, gt + 8, gx + gw - 8, gb - 8, "rgba(150,168,174,.10)");
+    line(gx + 8, gb - 8, gx + gw - 8, gt + 8, "rgba(150,168,174,.10)");
+    // the seal: a hot vertical gap
+    let sg = g.createLinearGradient(0, gt, 0, gb);
+    sg.addColorStop(0, "rgba(255,140,60,.10)"); sg.addColorStop(0.55, "rgba(255,170,90,.55)"); sg.addColorStop(1, "rgba(255,120,50,.12)");
+    g.fillStyle = sg; g.fillRect(gx + gw / 2 - 1.5, gt + 3, 3, gb - gt - 6);
+    g.fillStyle = "rgba(255,196,130,.16)"; g.fillRect(gx + gw / 2 - 7, gt, 14, gb - gt);
+    // its reflection breaking up on the water
+    let ref = g.createLinearGradient(0, gb, 0, y + h);
+    ref.addColorStop(0, "rgba(255,150,70,.22)"); ref.addColorStop(0.5, "rgba(255,130,60,.08)"); ref.addColorStop(1, "rgba(255,130,60,0)");
+    g.fillStyle = ref; g.fillRect(gx + gw / 2 - 17, gb, 34, y + h - gb);
+    for (let i = 0; i < 9; i++) {
+      g.fillStyle = `rgba(255,170,95,${0.05 - i * 0.004})`;
+      g.fillRect(gx + gw / 2 - 14 + (i % 3) * 4, gb + 5 + i * 7, 20 - i, 1.5);
+    }
+    // top beam
+    rect(gx - 18, gt - 9, gw + 36, 9, "#1A1F21");
+    // beacons
+    for (const bx of [gx - 12, gx + gw / 2, gx + gw + 12]) {
+      const by = gt - 13;
+      const bg2 = g.createRadialGradient(bx, by, 0, bx, by, 16);
+      bg2.addColorStop(0, "rgba(255,59,48,.55)"); bg2.addColorStop(1, "rgba(255,59,48,0)");
+      g.fillStyle = bg2; g.beginPath(); g.arc(bx, by, 16, 0, 7); g.fill();
+      g.fillStyle = "#FF3B30"; g.beginPath(); g.arc(bx, by, 2.6, 0, 7); g.fill();
+    }
+    // sodium lamps
+    for (const [lx, ly] of [[x + 74, y + 30], [x + w - 84, y + 34]]) {
+      const lg = g.createRadialGradient(lx, ly, 0, lx, ly, 84);
+      lg.addColorStop(0, "rgba(255,180,100,.20)"); lg.addColorStop(0.25, "rgba(255,160,80,.08)"); lg.addColorStop(1, "rgba(255,160,80,0)");
+      g.fillStyle = lg; g.fillRect(lx - 84, ly - 84, 168, 168);
+      g.fillStyle = "rgba(255,226,190,.9)"; g.fillRect(lx - 1.5, ly - 1.5, 3, 3);
+      line(lx, ly, lx - 8, y, "rgba(10,12,13,.9)", 2);
+    }
+    // mist
+    for (let i = 0; i < 22; i++) {
+      g.fillStyle = `rgba(190,210,220,${0.012 + rnd() * 0.016})`;
+      g.fillRect(x + rnd() * w, y + rnd() * h * 0.7, 1, 10 + rnd() * 40);
+    }
+  });
+  vignette(A);
+  cellBorder(A);
+  chip(A, "CAM 1", "闸门上游", "UPPER GATE", true);
+
+  // ======================================================================
+  // CELL B - the schedule, as paper. Its printed type is picture, not ours.
+  // ======================================================================
+  rect(B.x, B.y, B.w, B.h, "#0B0E11");
+  clipCell(B, () => {
+    const x = B.x, y = B.y, w = B.w, h = B.h;
+    let warm = g.createRadialGradient(x + 40, y + 20, 0, x + 40, y + 20, 260);
+    warm.addColorStop(0, "rgba(255,180,110,.08)"); warm.addColorStop(1, "rgba(255,180,110,0)");
+    g.fillStyle = warm; g.fillRect(x, y, w, h);
+    g.save();
+    g.translate(x + w / 2, y + h / 2); g.rotate(-1.6 * Math.PI / 180); g.translate(-(x + w / 2), -(y + h / 2));
+    g.save();
+    g.shadowColor = "rgba(0,0,0,.7)"; g.shadowBlur = 18; g.shadowOffsetX = 5; g.shadowOffsetY = 7;
+    g.fillStyle = "#E9E3D3"; g.fillRect(x + 16, y + 14, w - 32, h - 26);
+    g.restore();
+    rect(x + 16, y + 14, w - 32, h - 26, "#E9E3D3");
+    const pg = g.createLinearGradient(x + 16, y + 14, x + w - 16, y + h - 12);
+    pg.addColorStop(0, "rgba(255,252,242,.5)"); pg.addColorStop(0.6, "rgba(255,255,255,0)"); pg.addColorStop(1, "rgba(150,140,118,.18)");
+    g.fillStyle = pg; g.fillRect(x + 16, y + 14, w - 32, h - 26);
+    const px = x + 28, pw = w - 56;
+    // Start below the camera chip: the chip is ours, the paper is the material.
+    T("青屿船闸调度令", px, y + 58, `700 11px ${CN}`, "#171512");
+    T("QINGYU LOCK · SCHEDULE 04-17", px, y + 70, `6.5px ${MONO}`, "#6C675A", "left", 0.6);
+    line(px, y + 76, px + pw, y + 76, "rgba(40,37,30,.45)");
+    const rows = [
+      ["11:57:30", "上游闸门 就位", "UPSTREAM GATE SET"],
+      ["11:58:10", "密封压力 4.2 bar", "SEAL PRESSURE 4.2"],
+      ["11:59:00", "声光警示 开启", "HORN + BEACON ON"],
+      ["11:59:30", "下游确认 收到", "DOWNSTREAM ACK"],
+      ["12:00:00", "开闸 / GATE OPEN", "T−0"],
+      ["12:00:40", "闸门全开 确认", "FULL OPEN"],
+    ];
+    rows.forEach((r, i) => {
+      const ry = y + 92 + i * 21;
+      if (i === 4) {
+        g.fillStyle = "rgba(255,91,31,.16)"; g.fillRect(px - 5, ry - 11, pw + 10, 18);
+        g.fillStyle = ACC; g.fillRect(px - 5, ry - 11, 2, 18);
+      }
+      T(r[0], px, ry, `600 7.5px ${MONO}`, i === 4 ? "#C23C10" : "#3A372E");
+      T(r[1], px + 56, ry, `600 8.5px ${CN}`, i === 4 ? "#171512" : "#2A2822");
+      T(r[2], px + pw, ry, `6px ${MONO}`, "#7A7466", "right", 0.4);
+    });
+    line(px, y + 210, px + pw, y + 210, "rgba(40,37,30,.35)");
+    T("值班 04 · 复核 已签", px, y + 222, `6.5px ${CN}`, "#6C675A");
+    g.save();
+    g.translate(x + w - 62, y + 64); g.rotate(-9 * Math.PI / 180);
+    g.strokeStyle = "rgba(170,48,32,.65)"; g.lineWidth = 1.4;
+    g.strokeRect(-26, -12, 52, 24);
+    T("已核对", 0, 5, `700 12px ${CN}`, "rgba(170,48,32,.78)", "center");
+    g.restore();
+    g.restore();
+  });
+  cellBorder(B);
+  chip(B, "DOC", "调度表", "SCHEDULE", false);
+
+  // ======================================================================
+  // CELL C - our own data: the pre-open checklist, 6 of 7.
+  // ======================================================================
+  rect(C.x, C.y, C.w, C.h, PANEL);
+  clipCell(C, () => {
+    const x = C.x, y = C.y, w = C.w;
+    T("开闸前检查 / PRE-OPEN CHECK", x + 16, y + 54, `600 9px ${MONO}`, SEC, "left", 1.2);
+    T("6/7", x + w - 16, y + 44, `600 36px ${COND}`, TEXT, "right");
+    T("完成", x + w - 16, y + 58, `8px ${CN}`, SEC, "right");
+    const bw = w - 32;
+    rect(x + 16, y + 72, bw, 4, "#1B2228");
+    rect(x + 16, y + 72, bw * 6 / 7, 4, ACC);
+    const items = [
+      ["主泵 A 运行", "PUMP A RUNNING", 1],
+      ["主泵 B 备用", "PUMP B STANDBY", 1],
+      ["密封压力 4.2 bar", "SEAL 4.2 bar", 1],
+      ["声光警示 已开", "HORN + BEACON", 1],
+      ["通信回路 正常", "COMMS LOOP", 1],
+      ["下游确认 收到", "DOWNSTREAM ACK", 1],
+      ["泄水阀反馈", "DRAIN VALVE SENSOR", 0],
+    ];
+    items.forEach((it, i) => {
+      const ry = y + 96 + i * 17.5;
+      const on = !!it[2];
+      g.strokeStyle = on ? ACC : "rgba(124,135,141,.5)"; g.lineWidth = 1;
+      g.strokeRect(x + 16.5, ry - 9.5, 10, 10);
+      if (on) {
+        g.strokeStyle = ACC; g.lineWidth = 1.6;
+        g.beginPath(); g.moveTo(x + 18.5, ry - 4.5); g.lineTo(x + 21, ry - 1.5); g.lineTo(x + 25, ry - 7.5); g.stroke();
+      }
+      T(it[0], x + 34, ry, `600 10px ${CN}`, on ? TEXT : SEC);
+      T(it[1], x + w - 16, ry, `7px ${MONO}`, on ? "rgba(124,135,141,.9)" : "rgba(124,135,141,.5)", "right", 0.6);
+    });
+    line(x + 16, y + 218, x + w - 16, y + 218, "rgba(222,232,238,.10)");
+    T("来源 04-17 值班表 · 更新于 T−00:42", x + 16, y + 228, `7px ${MONO}`, "rgba(124,135,141,.65)");
+  });
+  cellBorder(C);
+  chip(C, "LIST", "检查单", "CHECKLIST", false);
+
+  // ======================================================================
+  // CELL D - control room, operator silhouetted against the monitors.
+  // ======================================================================
+  rect(D.x, D.y, D.w, D.h, "#080A0C");
+  clipCell(D, () => {
+    const x = D.x, y = D.y, w = D.w, h = D.h;
+    let bg = g.createLinearGradient(0, y, 0, y + h);
+    bg.addColorStop(0, "#0D1013"); bg.addColorStop(0.6, "#0A0D0F"); bg.addColorStop(1, "#070909");
+    g.fillStyle = bg; g.fillRect(x, y, w, h);
+    // ceiling strip
+    const cg = g.createRadialGradient(x + w * 0.5, y, 0, x + w * 0.5, y, 190);
+    cg.addColorStop(0, "rgba(214,230,240,.14)"); cg.addColorStop(1, "rgba(214,230,240,0)");
+    g.fillStyle = cg; g.fillRect(x, y, w, 110);
+    rect(x + w * 0.5 - 46, y + 6, 92, 2, "rgba(222,236,244,.7)");
+    // monitor wall
+    const screens = [
+      { mx: x + 42, my: y + 44, mw: 90, mh: 62, warm: false },
+      { mx: x + 150, my: y + 34, mw: 128, mh: 80, warm: true },
+      { mx: x + 294, my: y + 50, mw: 74, mh: 52, warm: false },
+    ];
+    for (const s of screens) {
+      rect(s.mx - 3, s.my - 3, s.mw + 6, s.mh + 6, "#050708");
+      let scr = g.createLinearGradient(0, s.my, 0, s.my + s.mh);
+      if (s.warm) { scr.addColorStop(0, "#143336"); scr.addColorStop(1, "#07191C"); }
+      else { scr.addColorStop(0, "#10282E"); scr.addColorStop(1, "#061318"); }
+      g.fillStyle = scr; g.fillRect(s.mx, s.my, s.mw, s.mh);
+      g.fillStyle = "rgba(120,210,220,.5)";
+      for (let i = 0; i < 4; i++) g.fillRect(s.mx + 6, s.my + 8 + i * 7, (s.mw - 14) * (0.3 + rnd() * 0.6), 1.2);
+      g.fillStyle = "rgba(255,91,31,.75)";
+      for (let i = 0; i < 3; i++) g.fillRect(s.mx + 6 + rnd() * (s.mw - 24), s.my + 10 + i * 9, 8 + rnd() * 12, 1.4);
+      const sg = g.createRadialGradient(s.mx + s.mw / 2, s.my + s.mh / 2, 10, s.mx + s.mw / 2, s.my + s.mh / 2, s.mw);
+      sg.addColorStop(0, "rgba(90,190,205,.10)"); sg.addColorStop(1, "rgba(90,190,205,0)");
+      g.fillStyle = sg; g.fillRect(s.mx - 30, s.my - 30, s.mw + 60, s.mh + 60);
+    }
+    // operator, back to us
+    const ox = x + 196, oh = y + h - 36;
+    g.fillStyle = "#05070A";
+    g.beginPath(); g.arc(ox, oh - 52, 16, 0, 7); g.fill();
+    g.beginPath();
+    g.moveTo(ox - 34, y + h); g.quadraticCurveTo(ox - 32, oh - 38, ox - 12, oh - 34);
+    g.lineTo(ox + 12, oh - 34); g.quadraticCurveTo(ox + 32, oh - 38, ox + 34, y + h);
+    g.closePath(); g.fill();
+    g.strokeStyle = "rgba(120,190,210,.30)"; g.lineWidth = 1;
+    g.beginPath(); g.arc(ox + 6, oh - 53, 15, -0.7, 0.6); g.stroke();
+    g.beginPath(); g.moveTo(ox + 18, oh - 34); g.quadraticCurveTo(ox + 31, oh - 22, ox + 32, y + h); g.stroke();
+    // desk and its reflected glow
+    rect(x, y + h - 34, w, 34, "#07090A");
+    line(x, y + h - 34, x + w, y + h - 34, "rgba(140,190,205,.12)");
+    const dg = g.createLinearGradient(0, y + h - 34, 0, y + h);
+    dg.addColorStop(0, "rgba(80,170,190,.07)"); dg.addColorStop(1, "rgba(80,170,190,0)");
+    g.fillStyle = dg; g.fillRect(x, y + h - 34, w, 34);
+    // a mug and a handset
+    g.fillStyle = "#0C0F11"; g.fillRect(x + 62, y + h - 50, 14, 16);
+    g.fillStyle = "#101417"; g.fillRect(x + 300, y + h - 40, 26, 5);
+    g.fillRect(x + 300, y + h - 46, 6, 12);
+  });
+  vignette(D);
+  cellBorder(D);
+  chip(D, "CAM 2", "控制室", "CONTROL ROOM", true);
+
+  // ======================================================================
+  // CELL E - pump house: pipes, one gauge, wet floor.
+  // ======================================================================
+  rect(E.x, E.y, E.w, E.h, "#0B0E0F");
+  clipCell(E, () => {
+    const x = E.x, y = E.y, w = E.w, h = E.h;
+    let bg = g.createLinearGradient(0, y, 0, y + h);
+    bg.addColorStop(0, "#191D1E"); bg.addColorStop(0.55, "#111516"); bg.addColorStop(1, "#090C0D");
+    g.fillStyle = bg; g.fillRect(x, y, w, h);
+    // work lamp from upper left
+    const lg = g.createRadialGradient(x + 50, y + 20, 0, x + 50, y + 20, 260);
+    lg.addColorStop(0, "rgba(255,186,110,.22)"); lg.addColorStop(1, "rgba(255,186,110,0)");
+    g.fillStyle = lg; g.fillRect(x, y, w, h);
+    function pipe(py, rr, colA, colB) {
+      let pg = g.createLinearGradient(0, py - rr, 0, py + rr);
+      pg.addColorStop(0, colA); pg.addColorStop(0.35, colB); pg.addColorStop(0.55, "#111516"); pg.addColorStop(1, "#080A0B");
+      g.fillStyle = pg; g.fillRect(x - 10, py - rr, w + 20, rr * 2);
+      g.fillStyle = "rgba(210,225,228,.16)"; g.fillRect(x - 10, py - rr + 2, w + 20, 1.4);
+    }
+    pipe(y + 66, 13, "#424A4B", "#2C3435");
+    pipe(y + 118, 9, "#3A4142", "#262D2E");
+    // flanges
+    for (const fx of [x + 58, x + 250, x + 392]) {
+      rect(fx, y + 50, 12, 32, "#343C3D");
+      rect(fx + 1, y + 51, 2, 30, "rgba(0,0,0,.3)");
+      for (let i = 0; i < 3; i++) { g.fillStyle = "#1B2021"; g.beginPath(); g.arc(fx + 3, y + 57 + i * 9, 1.4, 0, 7); g.fill(); }
+    }
+    // vertical riser and valve body
+    rect(x + 314, y + 30, 20, 100, "#2C3435");
+    rect(x + 310, y + 72, 28, 10, "#3E4647");
+    rect(x + 322, y + 40, 4, 84, "rgba(0,0,0,.25)");
+    // gauge
+    const gx2 = x + 130, gy2 = y + 42, gr = 25;
+    g.fillStyle = "#1A1F20"; g.beginPath(); g.arc(gx2, gy2, gr + 4, 0, 7); g.fill();
+    g.fillStyle = "#3D4546"; g.beginPath(); g.arc(gx2, gy2, gr + 2, 0, 7); g.fill();
+    let face = g.createRadialGradient(gx2 - 6, gy2 - 7, 2, gx2, gy2, gr);
+    face.addColorStop(0, "#E7E3D5"); face.addColorStop(1, "#B9B5A6");
+    g.fillStyle = face; g.beginPath(); g.arc(gx2, gy2, gr - 1, 0, 7); g.fill();
+    g.strokeStyle = "rgba(30,30,26,.8)"; g.lineWidth = 1;
+    for (let i = 0; i <= 10; i++) {
+      const an = -Math.PI * 0.75 + (i / 10) * Math.PI * 1.5;
+      const r1 = gr - 4, r2 = i % 5 === 0 ? gr - 10 : gr - 7;
+      g.beginPath(); g.moveTo(gx2 + Math.cos(an) * r1, gy2 + Math.sin(an) * r1);
+      g.lineTo(gx2 + Math.cos(an) * r2, gy2 + Math.sin(an) * r2); g.stroke();
+    }
+    g.strokeStyle = ACC; g.lineWidth = 2;
+    g.beginPath(); g.moveTo(gx2, gy2); g.lineTo(gx2 + Math.cos(-0.7) * (gr - 8), gy2 + Math.sin(-0.7) * (gr - 8)); g.stroke();
+    g.fillStyle = "#242622"; g.beginPath(); g.arc(gx2, gy2, 2.4, 0, 7); g.fill();
+    const gl = g.createLinearGradient(gx2 - 20, gy2 - 20, gx2 + 14, gy2 + 14);
+    gl.addColorStop(0, "rgba(255,255,255,.24)"); gl.addColorStop(0.45, "rgba(255,255,255,0)"); gl.addColorStop(1, "rgba(255,255,255,.05)");
+    g.fillStyle = gl; g.beginPath(); g.arc(gx2, gy2, gr - 1, 0, 7); g.fill();
+    // it is a pressure gauge, not a second clock: say so in the material
+    g.fillStyle = "#101415"; g.fillRect(gx2 - 34, gy2 + 32, 68, 13);
+    T("密封 4.2 bar", gx2, gy2 + 41, `600 7px ${CN}`, "#D8C9A8", "center");
+    // wet floor
+    rect(x, y + h - 26, w, 26, "#080B0C");
+    line(x, y + h - 26, x + w, y + h - 26, "rgba(200,220,225,.10)");
+    for (let i = 0; i < 10; i++) {
+      g.fillStyle = `rgba(255,180,110,${0.02 + rnd() * 0.03})`;
+      g.fillRect(x + rnd() * w, y + h - 24, 12 + rnd() * 40, 1.4);
+    }
+    // condensation
+    for (let i = 0; i < 18; i++) {
+      g.fillStyle = `rgba(200,220,225,${0.02 + rnd() * 0.035})`;
+      g.fillRect(x + rnd() * w, y + 20 + rnd() * (h - 50), 1, 6 + rnd() * 22);
+    }
+  });
+  vignette(E);
+  cellBorder(E);
+  chip(E, "CAM 3", "泵站", "PUMP HOUSE", true);
+
+  // ======================================================================
+  // CELL F - bulkhead backdrop, ready for the one real object.
+  // ======================================================================
+  rect(F.x, F.y, F.w, F.h, "#0A0D0F");
+  clipCell(F, () => {
+    const x = F.x, y = F.y, w = F.w, h = F.h;
+    const cx2 = x + w * 0.54, cy2 = y + h / 2;
+    let pl = g.createRadialGradient(cx2, cy2, 12, cx2, cy2, w * 0.62);
+    pl.addColorStop(0, "#2A3032"); pl.addColorStop(0.5, "#181D1F"); pl.addColorStop(1, "#0B0E10");
+    g.fillStyle = pl; g.fillRect(x, y, w, h);
+    // brushed arcs
+    for (let i = 0; i < 26; i++) {
+      g.strokeStyle = `rgba(190,205,208,${0.012 + rnd() * 0.02})`;
+      g.lineWidth = 1;
+      g.beginPath(); g.arc(cx2, cy2, 20 + i * 9, 0.4, Math.PI - 0.4); g.stroke();
+    }
+    // plate seam and rivets
+    line(x, y + 44, x + w, y + 44, "rgba(0,0,0,.5)", 2);
+    line(x, y + 43, x + w, y + 43, "rgba(210,225,228,.06)");
+    for (let i = 0; i < 10; i++) {
+      const rx = x + 22 + i * 40, ry = y + 44;
+      g.fillStyle = "#1B2021"; g.beginPath(); g.arc(rx, ry, 4, 0, 7); g.fill();
+      g.fillStyle = "rgba(200,215,220,.18)"; g.beginPath(); g.arc(rx - 1, ry - 1, 1.6, 0, 7); g.fill();
+      if (i % 3 === 0) {
+        g.fillStyle = "rgba(126,58,26,.20)"; g.fillRect(rx - 1, ry + 4, 2, 18 + rnd() * 22);
+      }
+    }
+    // worn stencil, part of the material
+    g.save();
+    g.globalAlpha = 0.28; g.translate(x + 42, y + h - 26); g.rotate(-0.02);
+    T("闸室 04", 0, 0, `700 11px ${CN}`, "#9CB0B4");
+    g.restore();
+    // rust bloom and grit
+    for (let i = 0; i < 18; i++) {
+      g.fillStyle = `rgba(120,58,30,${0.015 + rnd() * 0.03})`;
+      const bx = x + rnd() * w, by = y + 54 + rnd() * (h - 60);
+      g.beginPath(); g.ellipse(bx, by, 4 + rnd() * 18, 2 + rnd() * 7, rnd(), 0, 7); g.fill();
+    }
+    for (let i = 0; i < 60; i++) {
+      g.fillStyle = `rgba(215,228,232,${0.02 + rnd() * 0.05})`;
+      g.fillRect(x + rnd() * w, y + rnd() * h, 1, 1);
+    }
+  });
+
+  // --- 3D: the handwheel, rendered alone on transparency, then composited ---
+  const wheelCv = await renderWheel(F, set);
+
+  // soft contact shadow under the wheel, then the 3D layer
+  clipCell(F, () => {
+    const cx2 = F.x + F.w * 0.54, cy2 = F.y + F.h / 2 + 8;
+    const sh = g.createRadialGradient(cx2, cy2, 18, cx2, cy2, 104);
+    sh.addColorStop(0, "rgba(0,0,0,.52)"); sh.addColorStop(0.7, "rgba(0,0,0,.22)"); sh.addColorStop(1, "rgba(0,0,0,0)");
+    g.fillStyle = sh; g.beginPath(); g.ellipse(cx2, cy2, 106, 84, 0, 0, 7); g.fill();
+  });
+  g.drawImage(wheelCv, F.x, F.y, F.w, F.h);
+  vignette(F);
+  cellBorder(F);
+  chip(F, "CAM 4", "手轮", "HANDWHEEL", true);
+
+  // ======================================================================
+  // The live transcript: one line per language, English still arriving.
+  // ======================================================================
+  rect(TR.x, TR.y, TR.w, TR.h, "rgba(11,14,17,.94)");
+  cellBorder(TR);
+  g.fillStyle = RED; g.beginPath(); g.arc(TR.x + 14, TR.y + 19, 3.5, 0, 7); g.fill();
+  T("现场解说", TR.x + 24, TR.y + 23, `700 11px ${CN}`, TEXT);
+  T("COMMENTARY", TR.x + 84, TR.y + 23, `8px ${MONO}`, SEC, "left", 0.8);
+  T("T−00:00:07", TR.x + TR.w - 12, TR.y + 23, `8px ${MONO}`, SEC, "right", 1);
+  const words = [["Seal", 1], ["pressure", 1], ["is", 1], ["holding", 1], ["at", 0.55]];
+  let wx = TR.x + 12;
+  const fw = `13px ${EN}`;
+  for (const [wd, al] of words) {
+    g.save(); g.globalAlpha = al; T(wd, wx, TR.y + 47, fw, TEXT); g.restore();
+    wx += measure(wd + " ", fw);
+  }
+  g.fillStyle = ACC; g.fillRect(wx + 1, TR.y + 36, 2, 14);
+  T("密封压力稳定在四点二巴——", TR.x + 12, TR.y + 73, `600 14px ${CN}`, "#DCE3E7");
+  T("实时字幕 · 已听 / LIVE CAPTION", TR.x + TR.w - 12, TR.y + 87, `7px ${MONO}`, "rgba(124,135,141,.55)", "right", 0.6);
+
+  // ======================================================================
+  // The countdown profile: a 30-second window with the zero flag.
+  // ======================================================================
+  T("实时 · 无剪辑 / REAL TIME · UNCUT", TL.x, TL.y + 16, `9px ${MONO}`, SEC, "left", 1.6);
+  T("闸门全开还剩 7 秒", TL.x, TL.y + 40, `600 13px ${CN}`, TEXT);
+  const ty2 = TL.y + 62, tx1 = TL.x + 2, tx2 = TL.x + TL.w - 8;
+  line(tx1, ty2, tx2, ty2, "rgba(222,232,238,.22)");
+  const zeroX = tx2, nowX = tx1 + (tx2 - tx1) * (23 / 30);
+  line(tx1, ty2, nowX, ty2, ACC, 2);
+  for (let i = 0; i <= 30; i += 5) {
+    const xx = tx1 + (tx2 - tx1) * (i / 30);
+    line(xx, ty2 - 4, xx, ty2 + 4, i <= 23 ? "rgba(255,91,31,.8)" : "rgba(222,232,238,.26)");
+  }
+  g.fillStyle = ACC; g.fillRect(nowX - 1, ty2 - 10, 2, 20);
+  g.fillStyle = ACC; g.beginPath(); g.arc(nowX, ty2, 3, 0, 7); g.fill();
+  T("T−30 封航", tx1, TL.y + 82, `8px ${MONO}`, SEC, "left", 0.8);
+  T("T−07 现在", nowX, TL.y + 82, `600 9px ${CN}`, ACC, "center");
+  T("T−00 开闸", tx2, TL.y + 82, `600 9px ${CN}`, "rgba(242,245,247,.75)", "right");
+  line(zeroX, ty2 - 10, zeroX, ty2 + 4, "rgba(255,91,31,.9)", 2);
+
+  // --- one grade: grain and a light full-frame vignette -------------------
+  {
+    const n = document.createElement("canvas"); n.width = n.height = 256;
+    const nc = n.getContext("2d"); const img = nc.createImageData(256, 256);
+    for (let i = 0; i < img.data.length; i += 4) {
+      const v = 108 + rnd() * 64;
+      img.data[i] = img.data[i + 1] = img.data[i + 2] = v; img.data[i + 3] = 255;
+    }
+    nc.putImageData(img, 0, 0);
+    g.save(); g.globalCompositeOperation = "overlay"; g.globalAlpha = 0.05;
+    for (let y = 0; y < H; y += 256) for (let x = 0; x < W; x += 256) g.drawImage(n, x, y);
+    g.restore();
+    const vg = g.createRadialGradient(640, 340, 360, 640, 360, 840);
+    vg.addColorStop(0, "rgba(0,0,0,0)"); vg.addColorStop(1, "rgba(0,0,0,.20)");
+    g.fillStyle = vg; g.fillRect(0, 0, W, H);
+  }
+
+  // --- the orthographic stage: one plane, exactly the frame --------------
+  const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById("c"), antialias: true, preserveDrawingBuffer: true });
+  renderer.setPixelRatio(1);
+  renderer.setSize(W, H, false);
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  renderer.toneMapping = THREE.NoToneMapping;
+  renderer.setClearColor(0x06080a, 1);
+  const scene = new THREE.Scene();
+  const camera = new THREE.OrthographicCamera(-8, 8, 4.5, -4.5, 0.1, 100);
+  camera.position.set(0, 0, 14);
+  camera.lookAt(0, 0, 0);
+  const tex = new THREE.CanvasTexture(cv);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.minFilter = THREE.LinearFilter; tex.magFilter = THREE.LinearFilter;
+  tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+  const sheet = new THREE.Mesh(
+    new THREE.PlaneGeometry(16, 9),
+    new THREE.MeshBasicMaterial({ map: tex, toneMapped: false })
+  );
+  scene.add(sheet);
+  renderer.render(scene, camera);
+  publishFrame(renderer, t);
+}
+
+// Render just the handwheel to a transparent canvas the size of CAM 4.
+function renderWheel(cell, set) {
+  return new Promise((resolve, reject) => {
+    const cw = cell.w * 2, ch = cell.h * 2;
+    const wc = document.createElement("canvas");
+    wc.width = cw; wc.height = ch;
+    const wr = new THREE.WebGLRenderer({ canvas: wc, antialias: true, alpha: true, preserveDrawingBuffer: true });
+    wr.setPixelRatio(1);
+    wr.setSize(cw, ch, false);
+    wr.outputColorSpace = THREE.SRGBColorSpace;
+    wr.toneMapping = THREE.ACESFilmicToneMapping;
+    wr.toneMappingExposure = 1.12;
+    wr.setClearColor(0x000000, 0);
+
+    const sc = new THREE.Scene();
+    const pm = new THREE.PMREMGenerator(wr);
+    sc.environment = pm.fromScene(new RoomEnvironment(), 0.04).texture;
+    sc.environmentIntensity = 0.35;
+
+    const halfW = cell.w / W * 16 / 2;
+    const halfH = cell.h / H * 9 / 2;
+    const cam = new THREE.OrthographicCamera(-halfW, halfW, halfH, -halfH, 0.1, 100);
+    cam.position.set(0, 0, 14);
+    cam.lookAt(0, 0, 0);
+
+    sc.add(new THREE.HemisphereLight(0xffe0c0, 0x0a0d12, 0.55));
+    const key = new THREE.DirectionalLight(0xffd2a0, 3.2);
+    key.position.set(-3.2, 4.2, 6);
+    sc.add(key);
+    const cool = new THREE.DirectionalLight(0x86a8d8, 1.25);
+    cool.position.set(4.5, 1.6, 4);
+    sc.add(cool);
+    const glint = new THREE.PointLight(0xffb070, 5, 9, 2);
+    glint.position.set(-1.2, 1.6, 3.6);
+    sc.add(glint);
+
+    new GLTFLoader().load(set, (gltf) => {
+      const wheel = gltf.scene;
+      // Built in XZ facing -Y. After the Z-up export it faces +Z; a small tilt
+      // keeps it from reading as flat decal and shows the rim's depth.
+      wheel.rotation.set(0.10, -0.18, 0.12);
+      wheel.traverse((o) => {
+        if (!o.isMesh) return;
+        o.castShadow = false;
+        o.receiveShadow = false;
+        if (o.material) { o.material.envMapIntensity = 1.0; o.material.needsUpdate = true; }
+      });
+      sc.add(wheel);
+      wr.render(sc, cam);
+      resolve(wc);
+    }, undefined, reject);
+  });
+}
+</script></body></html>

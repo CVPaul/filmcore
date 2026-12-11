@@ -1,0 +1,317 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>html,body{margin:0;background:#000;overflow:hidden}canvas{display:block}</style>
+<script type="importmap">
+{ "imports": {
+  "three": "/three/build/three.module.js",
+  "three/addons/": "/three/examples/jsm/"
+} }
+</script>
+</head>
+<body><canvas id="c"></canvas>
+<script type="module">
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+
+// 1920s newsreel ident, frame 0. The packaging - gate, sunburst, searchlights,
+// lettering, print wear - is 2D and drawn on a 2x canvas, as this style demands.
+// The one real object is the brass wire globe, built in Sculta and shot with an
+// orthographic camera. Picture layer gets the film look; type layer stays sharp.
+const W = 1280, H = 720, S = 2;
+const GX = 147, GY = 0, GW = 986, GH = 720, GR = 18;   // 1.37:1 projected gate
+window.addEventListener("error", (e) => {
+  document.title = "JS ERROR: " + (e.message || e.error);
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${e.message}</pre>`);
+});
+const p = new URLSearchParams(location.search);
+const t = Number(p.get("t") || 0);
+const set = p.get("set") || "/film/sets/demo-newsreel.glb";
+
+const SILVER_HI = "#f7f2e6", SILVER_LO = "#b8b1a3", INK = "#15130f";
+const CREAM = "#f3eee4", CREAM2 = "#d6cfc0";
+const SERIF = 'Georgia, "Times New Roman", serif';
+const CN_SERIF = '"SimSun", "Songti SC", "Noto Serif SC", serif';
+const COND = '"Arial Narrow", "Segoe UI", "Helvetica Neue", sans-serif';
+const CN_SANS = '"Microsoft YaHei", "Noto Sans SC", sans-serif';
+
+const cv = document.createElement("canvas");
+cv.width = W * S; cv.height = H * S;
+const g = cv.getContext("2d");
+g.scale(S, S);
+
+function mulberry32(a) {
+  return function () {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    let r = Math.imul(a ^ (a >>> 15), 1 | a);
+    r = (r + Math.imul(r ^ (r >>> 7), 61 | r)) ^ r;
+    return ((r ^ (r >>> 14)) >>> 0) / 4294967296;
+  };
+}
+const rnd = mulberry32(1928);
+
+function trackText(str, x, y, font, color, align = "left", tracking = 0, stroke = 0, strokeColor = "#000") {
+  g.save();
+  g.font = font; g.letterSpacing = tracking + "px";
+  g.textAlign = "left"; g.textBaseline = "alphabetic";
+  const w = g.measureText(str).width - tracking;
+  const sx = align === "center" ? x - w / 2 : align === "right" ? x - w : x;
+  if (stroke) { g.lineWidth = stroke; g.strokeStyle = strokeColor; g.lineJoin = "round"; g.strokeText(str, sx, y); }
+  g.fillStyle = color; g.fillText(str, sx, y);
+  g.restore();
+  return w;
+}
+// Art Deco silver: light top, hard metal break at the waist, light below.
+function silverText(str, x, y, size, tracking, stroke = size * 0.115) {
+  g.save();
+  g.font = `700 ${size}px ${SERIF}`; g.letterSpacing = tracking + "px";
+  g.textAlign = "left"; g.textBaseline = "alphabetic";
+  const w = g.measureText(str).width - tracking;
+  const sx = x - w / 2;
+  g.lineWidth = stroke; g.strokeStyle = "rgba(12,11,9,0.92)"; g.lineJoin = "round";
+  g.strokeText(str, sx, y);
+  const gr = g.createLinearGradient(0, y - size * 0.78, 0, y + size * 0.06);
+  gr.addColorStop(0, "#fbf7ee"); gr.addColorStop(0.44, "#ded8ca");
+  gr.addColorStop(0.5, "#a49d8f"); gr.addColorStop(0.56, "#9a9385");
+  gr.addColorStop(1, "#efe9dc");
+  g.fillStyle = gr; g.fillText(str, sx, y);
+  g.restore();
+  return w;
+}
+function rule(x1, y, x2, color, lw = 2) {
+  g.save(); g.strokeStyle = color; g.lineWidth = lw;
+  g.beginPath(); g.moveTo(x1, y); g.lineTo(x2, y); g.stroke(); g.restore();
+}
+
+// ---------------------------------------------------------------------------
+// black surround, then the projected gate
+// ---------------------------------------------------------------------------
+g.fillStyle = "#000"; g.fillRect(0, 0, W, H);
+g.save();
+g.beginPath();
+const rr = (x, y, w, h, r) => {
+  g.moveTo(x + r, y); g.lineTo(x + w - r, y); g.quadraticCurveTo(x + w, y, x + w, y + r);
+  g.lineTo(x + w, y + h - r); g.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  g.lineTo(x + r, y + h); g.quadraticCurveTo(x, y + h, x, y + h - r);
+  g.lineTo(x, y + r); g.quadraticCurveTo(x, y, x + r, y); g.closePath();
+};
+rr(GX, GY, GW, GH, GR);
+g.clip();
+
+// ---------------------------------------------------------------------------
+// PICTURE LAYER: silver sunburst ident. It weaves: one flat 1 px offset.
+// ---------------------------------------------------------------------------
+g.save();
+g.translate(0.9, -0.7);
+
+const cx = 640, cy = 352;
+// base silver
+const base = g.createRadialGradient(cx, cy, 40, cx, cy, 660);
+base.addColorStop(0, "#e5dfd1"); base.addColorStop(0.30, "#c8c1b3");
+base.addColorStop(0.68, "#918a7e"); base.addColorStop(1, "#5c574e");
+g.fillStyle = base; g.fillRect(GX - 2, GY - 2, GW + 4, GH + 4);
+
+// sunburst, alternating wedges of light and shade
+g.save();
+g.translate(cx, cy);
+for (let i = 0; i < 72; i++) {
+  const a0 = (i / 72) * Math.PI * 2, a1 = a0 + Math.PI / 72;
+  g.beginPath(); g.moveTo(0, 0);
+  g.arc(0, 0, 980, a0, a1); g.closePath();
+  g.fillStyle = i % 2 ? "rgba(255,250,238,0.085)" : "rgba(28,24,18,0.045)";
+  g.fill();
+}
+// a few longer, brighter rays
+for (let i = 0; i < 12; i++) {
+  const a = (i / 12) * Math.PI * 2 + 0.13;
+  g.beginPath(); g.moveTo(0, 0);
+  g.arc(0, 0, 980, a, a + 0.012); g.closePath();
+  g.fillStyle = "rgba(255,252,244,0.20)"; g.fill();
+}
+g.restore();
+
+// halo behind the globe
+const halo = g.createRadialGradient(cx, cy, 20, cx, cy, 300);
+halo.addColorStop(0, "rgba(255,251,241,0.44)");
+halo.addColorStop(0.55, "rgba(248,242,229,0.13)");
+halo.addColorStop(1, "rgba(248,242,229,0)");
+g.fillStyle = halo; g.fillRect(GX, GY, GW, GH);
+
+// two searchlights crossing behind the wire globe
+g.save();
+g.globalCompositeOperation = "screen";
+g.filter = "blur(5px)";
+function beam(x, y, tx, ty, spread, alpha) {
+  const dx = tx - x, dy = ty - y, len = Math.hypot(dx, dy);
+  const nx = -dy / len, ny = dx / len;
+  const gr = g.createLinearGradient(x, y, tx, ty);
+  gr.addColorStop(0, `rgba(255,249,234,${alpha})`);
+  gr.addColorStop(0.55, `rgba(255,249,234,${alpha * 0.55})`);
+  gr.addColorStop(1, "rgba(255,249,234,0)");
+  g.beginPath();
+  g.moveTo(x + nx * spread * 0.18, y + ny * spread * 0.18);
+  g.lineTo(tx + nx * spread, ty + ny * spread);
+  g.lineTo(tx - nx * spread, ty - ny * spread);
+  g.lineTo(x - nx * spread * 0.18, y - ny * spread * 0.18);
+  g.closePath(); g.fillStyle = gr; g.fill();
+}
+beam(172, 742, cx - 42, cy + 26, 190, 0.52);
+beam(1108, 742, cx + 42, cy + 26, 190, 0.46);
+g.filter = "none";
+// a hot filament down the middle of each shaft
+g.strokeStyle = "rgba(255,252,242,0.30)"; g.lineWidth = 2;
+g.beginPath(); g.moveTo(172, 742); g.lineTo(cx - 58, cy + 6);
+g.moveTo(1108, 742); g.lineTo(cx + 58, cy + 6); g.stroke();
+g.restore();
+
+// film wear: two scratches that live for a few frames, dust, one splice line
+g.save();
+g.strokeStyle = "rgba(255,251,240,0.34)"; g.lineWidth = 1.1;
+g.beginPath(); g.moveTo(292, GY); g.lineTo(289, 220); g.moveTo(289, 260); g.lineTo(293, GH); g.stroke();
+g.strokeStyle = "rgba(40,35,28,0.30)"; g.lineWidth = 0.8;
+g.beginPath(); g.moveTo(948, GY); g.lineTo(952, 340); g.moveTo(952, 372); g.lineTo(947, GH); g.stroke();
+g.restore();
+for (let i = 0; i < 26; i++) {
+  const x = GX + 12 + rnd() * (GW - 24), y = rnd() * GH;
+  const r = 0.5 + rnd() * 2.3, light = rnd() > 0.42;
+  g.fillStyle = light ? `rgba(250,245,232,${0.15 + rnd() * 0.35})` : `rgba(25,21,16,${0.12 + rnd() * 0.30})`;
+  g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill();
+}
+// vertical vignette: projection falloff, 0.42 H -> 0.95 H
+const vg = g.createRadialGradient(cx, cy, 720 * 0.42, cx, cy, 720 * 0.95);
+vg.addColorStop(0, "rgba(0,0,0,0)"); vg.addColorStop(1, "rgba(8,7,5,0.46)");
+g.fillStyle = vg; g.fillRect(GX, GY, GW, GH);
+// +3.5% flicker on this frame, and a soft warm silver cast
+g.fillStyle = "rgba(255,249,236,0.035)"; g.fillRect(GX, GY, GW, GH);
+
+// grain, one grade over the picture only
+{
+  const n = document.createElement("canvas"); n.width = n.height = 256;
+  const nc = n.getContext("2d"), img = nc.createImageData(256, 256);
+  for (let i = 0; i < img.data.length; i += 4) {
+    const v = 112 + rnd() * 54;
+    img.data[i] = img.data[i + 1] = img.data[i + 2] = v; img.data[i + 3] = 255;
+  }
+  nc.putImageData(img, 0, 0);
+  g.save(); g.globalCompositeOperation = "overlay"; g.globalAlpha = 0.06;
+  for (let y = GY; y < GH; y += 256) for (let x = GX; x < GX + GW; x += 256) g.drawImage(n, x, y);
+  g.restore();
+}
+g.restore(); // end weave / picture layer
+
+// ---------------------------------------------------------------------------
+// TYPE LAYER: steady. News captions, silver display lettering.
+// ---------------------------------------------------------------------------
+// item / place card, top left of the gate
+g.save();
+g.fillStyle = "rgba(12,11,10,0.84)";
+g.fillRect(195, 52, 236, 68);
+g.strokeStyle = "rgba(243,238,228,0.9)"; g.lineWidth = 2;
+g.strokeRect(201, 58, 224, 56);
+trackText("THE WORLD · 1928", 217, 84, `600 17px ${COND}`, CREAM, "left", 2.6);
+trackText("世 界 · 一 九 二 八", 217, 107, `500 15px ${CN_SANS}`, CREAM2, "left", 2.0);
+g.restore();
+
+// ident lettering
+silverText("FILMCORE", 640, 101, 56, 11);
+trackText("影 核 画 报", 640, 137, `900 26px ${CN_SERIF}`, "#ece7dc", "center", 12, 4, "rgba(10,9,7,0.85)");
+
+// lower banner: PICTORIAL
+g.save();
+rule(330, 548, 448, "rgba(30,26,20,0.55)", 2);
+rule(832, 548, 950, "rgba(30,26,20,0.55)", 2);
+g.fillStyle = "rgba(30,26,20,0.55)";
+for (const x of [320, 960]) { g.save(); g.translate(x, 548); g.rotate(Math.PI / 4); g.fillRect(-3, -3, 6, 6); g.restore(); }
+g.restore();
+silverText("PICTORIAL", 640, 565, 46, 18);
+trackText("一 周 国 际 新 闻", 640, 601, `500 20px ${CN_SANS}`, "#2a261f", "center", 10);
+
+// strap line and reel marks
+trackText("A WEEKLY REVIEW OF THE WORLD IN PICTURES", 640, 642, `600 14px ${COND}`, "#2d2921", "center", 4.2);
+g.save();
+g.fillStyle = "rgba(12,11,10,0.72)"; g.fillRect(195, 660, 132, 26);
+g.strokeStyle = "rgba(243,238,228,0.75)"; g.lineWidth = 1.5; g.strokeRect(199, 664, 124, 18);
+trackText("VOL. IV · NO. 12", 261, 678, `600 12px ${COND}`, CREAM, "center", 2.2);
+trackText("REEL 1", 1105, 678, `600 13px ${COND}`, "#2b2720", "right", 4.5);
+g.restore();
+
+g.restore(); // end gate clip
+
+// ---------------------------------------------------------------------------
+// 3D: brass wire globe, orthographic camera straight over the plate.
+// ---------------------------------------------------------------------------
+const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById("c"), antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1);
+renderer.setSize(W, H, false);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.12;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.setClearColor(0x000000, 1);
+
+const scene = new THREE.Scene();
+// A metal with no environment is a black line. The globe is brass, so it gets one.
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environmentIntensity = 0.9;
+
+const camera = new THREE.OrthographicCamera(-8, 8, 4.5, -4.5, 0.1, 100);
+camera.position.set(0, 0, 14);
+camera.lookAt(0, 0, 0);
+
+const key = new THREE.DirectionalLight(0xfff0d6, 2.6);
+key.position.set(-6, 7, 6);
+scene.add(key);
+const rim = new THREE.DirectionalLight(0xffcf9a, 1.7);
+rim.position.set(7, -3, 3);
+scene.add(rim);
+const fill = new THREE.DirectionalLight(0xcfe0ff, 0.55);
+fill.position.set(3, 5, 6);
+scene.add(fill);
+
+const tex = new THREE.CanvasTexture(cv);
+tex.colorSpace = THREE.SRGBColorSpace;
+tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+tex.minFilter = THREE.LinearMipmapLinearFilter;
+tex.magFilter = THREE.LinearFilter;
+const plate = new THREE.Mesh(
+  new THREE.PlaneGeometry(16, 9),
+  new THREE.MeshBasicMaterial({ map: tex, toneMapped: false })
+);
+scene.add(plate);
+
+new GLTFLoader().load(set, (gltf) => {
+  const globe = gltf.scene;
+  globe.scale.setScalar(0.9);
+  globe.position.set(0, 0.12, 2.0);
+  globe.rotation.set(0.30, 0.42, -0.10);
+  globe.traverse((o) => {
+    if (!o.isMesh) return;
+    if (o.material) { o.material.envMapIntensity = 1.1; o.material.needsUpdate = true; }
+  });
+  scene.add(globe);
+  renderer.render(scene, camera);
+
+  const url = renderer.domElement.toDataURL("image/png");
+  const div = document.createElement("div");
+  div.id = "frame";
+  div.textContent = url;
+  document.body.appendChild(div);
+
+  const gl = renderer.getContext();
+  const bw = gl.drawingBufferWidth, bh = gl.drawingBufferHeight;
+  const buf = new Uint8Array(bw * bh * 4);
+  gl.readPixels(0, 0, bw, bh, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+  let sum = 0, clip = 0, dark = 0;
+  for (let i = 0; i < buf.length; i += 4) {
+    const lum = (0.2126 * buf[i] + 0.7152 * buf[i + 1] + 0.0722 * buf[i + 2]) / 255;
+    sum += lum;
+    if (buf[i] > 250 && buf[i + 1] > 250 && buf[i + 2] > 250) clip += 1;
+    if (lum < 8 / 255) dark += 1;
+  }
+  const n = bw * bh;
+  document.title = `t=${t} mean:${(sum / n).toFixed(4)} clip:${(clip / n).toFixed(4)} dark:${(dark / n).toFixed(4)}`;
+}, undefined, (err) => {
+  document.title = "LOAD FAILED: " + err.message;
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${err.message}</pre>`);
+});
+</script></body></html>

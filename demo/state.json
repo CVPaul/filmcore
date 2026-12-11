@@ -127,7 +127,79 @@
       "seconds": 251,
       "violations": [],
       "at": "2026-12-11T11:50:05.003Z"
+    },
+    "caption-news": {
+      "status": "ok",
+      "taskId": "784164ed",
+      "costUsd": 1.5348632000000004,
+      "seconds": 201,
+      "violations": [],
+      "at": "2026-12-11T12:03:35.662Z"
+    },
+    "newsreel": {
+      "status": "ok",
+      "taskId": "2428a253",
+      "costUsd": 0.8599736000000002,
+      "seconds": 156,
+      "violations": [],
+      "at": "2026-12-11T12:06:11.832Z"
+    },
+    "countdown": {
+      "status": "ok",
+      "taskId": "7d5c9104",
+      "costUsd": 2.1839392,
+      "seconds": 256,
+      "violations": [],
+      "at": "2026-12-11T12:10:27.527Z"
+    },
+    "visual-investigation": {
+      "status": "ok",
+      "taskId": "b4c05836",
+      "costUsd": 4.3001928,
+      "seconds": 231,
+      "violations": [],
+      "at": "2026-12-11T12:14:18.173Z"
+    },
+    "kino-montage": {
+      "status": "ok",
+      "taskId": "8095fa3a",
+      "costUsd": 2.730716,
+      "seconds": 246,
+      "violations": [],
+      "at": "2026-12-11T12:18:23.904Z"
+    },
+    "telestrator": {
+      "status": "ok",
+      "taskId": "344f9429",
+      "costUsd": 2.7158648000000007,
+      "seconds": 306,
+      "violations": [],
+      "at": "2026-12-11T12:23:29.836Z"
+    },
+    "news-package": {
+      "status": "ok",
+      "taskId": "46eb398c",
+      "costUsd": 1.813176,
+      "seconds": 171,
+      "violations": [],
+      "at": "2026-12-11T12:26:20.358Z"
+    },
+    "crayon-book": {
+      "status": "ok",
+      "taskId": "c354bc90",
+      "costUsd": 6.2816839999999985,
+      "seconds": 457,
+      "violations": [],
+      "at": "2026-12-11T12:33:56.887Z"
+    },
+    "urban-sketch": {
+      "status": "ok",
+      "taskId": "4cf46d31",
+      "costUsd": 2.917504,
+      "seconds": 181,
+      "violations": [],
+      "at": "2026-12-11T12:36:57.401Z"
     }
   },
-  "spent": 45.35913119999999
+  "spent": 70.69704479999999
 }

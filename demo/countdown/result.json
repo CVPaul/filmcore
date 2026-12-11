@@ -1,0 +1,22 @@
+{
+  "style": "Live Countdown Split-screen",
+  "zh": "实时倒计时分屏",
+  "category": "剪辑纪实 Edit & Documentary",
+  "taskId": "7d5c9104",
+  "status": "ok",
+  "costUsd": 2.1839392,
+  "turns": 30,
+  "ms": 252439,
+  "violations": [],
+  "frames": [
+    {
+      "t": 0,
+      "pixels": {
+        "mean": 0.1396,
+        "clip": 0,
+        "dark": 0.1168
+      }
+    }
+  ],
+  "report": "## 做了什么\n\n**`film/sets/demo-countdown.pipe`（12 行，`OK [24.41ms] parts=7 insts=6`，全部 `WT=ok`）**\n只造一个真三维物件：闸室手轮——外圈、内圈、十字辐条、轮毂、6 颗螺栓，Sculta Z-up，轮面在 XZ、朝向 -Y。\n\n**`web/stage.html`**\n- 这个风格本质是二维的，所以整帧用 2× canvas 画完，再贴到铺满画面的正交相机平面上；保留原 `stage3D()` 分支给其它 demo。\n- 时钟是主角：逐字等宽槽位绘制 `T− 00:00:07`，T− 号 0.85×、十分位 0.41× 灰色、下方十段亚秒条。\n- 6 个硬边格子（24 px 外距、8 px 缝、1 px 边框、视频格径向暗角）：CAM 1 上游闸门 / DOC 调度表（纸）/ LIST 检查单 / CAM 2 控制室 / CAM 3 泵站 / CAM 4 手轮。\n- 每格左上角镜头贴片：暗板 84%、方点（橙 = 同步视频，灰 = 静态材料）、编号、中文名、英文小字。\n- 底部右侧是实时字幕：红说话灯 + 现场解说，英文逐词到达（`Seal pressure is holding at` + 方块光标），中文整句。\n- 底部左侧是 30 秒倒数剖面，橙色已走线到 T−07，零点是开闸旗。\n- CAM 4 的手轮先用独立透明 canvas 渲 3D（RoomEnvironment + 暖主光 + 冷补光），再合成进格子，然后才画暗角、贴片、边框——所以二维信息永远在手轮之上。\n\n## 我看到了什么\n\n渲出 `out/frames/t0.png` 并看过：**mean 0.1396，clip 0，dark 11.68%**，无过曝、无死黑。时钟压住画面左上，文档纸是唯一的亮面锚点；手轮有真实高光和轮缘厚度，和周围矢量画面明显不同源，正是“素材里唯一有深度的东西”该有的感觉。贴片、字幕、剖面都干净，没有圆角和投影。\n\n修过两处看图才发现的错：DOC 标题和 LIST 表头原本被镜头贴片压住；泵站圆表一度像第二个时钟，已加“密封 4.2 bar”标牌（它本身就是材料里的印刷字）。\n\n## 还不满意 / 离风格还差什么\n\n1. **没有真实素材。** 四个视频格是矢量画的“同一秒”，同步橙点是声明的，不是拍到的。这个风格的力量来自可核对的事件实拍，这一帧只复刻了语法，复刻不了证据。\n2. **字体是系统回退**（Bahnschrift / 微软雅黑 / Consolas），项目里没有 `fonts/`，没能用 Barlow Condensed / Noto Sans SC / IBM Plex Mono。\n3. **CAM 1 最弱**：闸门更像线稿，墙和水面的写实度低于其它格；暗是风格，但离“ footage”还有距离。\n4. **静帧证明不了这个风格的核心运动**：跳秒、格子逐步增多、零点合并、时钟反色，这些只能靠后续帧。当前 T−7 / 6 格是合理的中段状态，但张力曲线看不出来。\n\n## 验证\n\n- `npx sculta eval --scene ...`：OK，7 个部件全部水密\n- `node engine/render.mjs /film/sets/demo-countdown.glb 0`：出图，统计如上，已亲眼看图\n- `npm test`：12/12 通过\n- 只改了 `web/stage.html`，新增 `film/sets/demo-countdown.pipe` 和其 `.glb`；未动 hall.pipe、其它 demo、check.mjs。没写生成脚本——12 行手写足够。"
+}

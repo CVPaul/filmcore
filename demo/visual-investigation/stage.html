@@ -1,0 +1,615 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>html,body{margin:0;background:#000;overflow:hidden}canvas{display:block}</style>
+<script type="importmap">
+{ "imports": {
+  "three": "/three/build/three.module.js",
+  "three/addons/": "/three/examples/jsm/"
+} }
+</script>
+</head>
+<body><canvas id="c"></canvas>
+<script type="module">
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+
+const W = 1280, H = 720, S = 2;
+const p = new URLSearchParams(location.search);
+const t = Number(p.get("t") || 0);
+const set = p.get("set") || "/film/sets/hall.glb";
+const isVI = /visual-investigation/.test(set);
+
+window.addEventListener("error", (e) => {
+  document.title = "JS ERROR: " + (e.message || e.error);
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${e.message}</pre>`);
+});
+
+if (isVI) visualInvestigation(); else stage3D();
+
+// ---------------------------------------------------------------------------
+// The ordinary three.js shot, unchanged, for every set that is not this demo.
+// ---------------------------------------------------------------------------
+function stage3D() {
+  const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById("c"), antialias: true, preserveDrawingBuffer: true });
+  renderer.setPixelRatio(1);
+  renderer.setSize(W, H, false);
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.05;
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x05060a);
+  scene.fog = new THREE.FogExp2(0x05060a, 0.035);
+
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+  scene.environmentIntensity = 0.35;
+
+  const camera = new THREE.PerspectiveCamera(32, W / H, 0.1, 200);
+  const z = 13.0 - t * 0.55;
+  const y = 2.2 + t * 0.06;
+  camera.position.set(Math.sin(t * 0.05) * 0.6, y, z);
+  camera.lookAt(0, 2.9, 0);
+
+  scene.add(new THREE.HemisphereLight(0x3b4a63, 0x141018, 0.9));
+  const key = new THREE.DirectionalLight(0xffb070, 1.9);
+  key.position.set(2.5, 7.5, -5.5);
+  key.castShadow = true;
+  key.shadow.mapSize.set(1024, 1024);
+  key.shadow.camera.near = 1;
+  key.shadow.camera.far = 40;
+  key.shadow.camera.left = -12; key.shadow.camera.right = 12;
+  key.shadow.camera.top = 12; key.shadow.camera.bottom = -12;
+  key.shadow.bias = -0.0012;
+  scene.add(key);
+  const rim = new THREE.DirectionalLight(0x6fa8ff, 1.1);
+  rim.position.set(-6, 4, 6);
+  scene.add(rim);
+  const bounce = new THREE.PointLight(0xff7a3c, 5, 18, 2);
+  bounce.position.set(0, 1.4, 3.2);
+  scene.add(bounce);
+
+  new GLTFLoader().load(set, (gltf) => {
+    const stage = gltf.scene;
+    stage.traverse((o) => {
+      if (!o.isMesh) return;
+      o.castShadow = true;
+      o.receiveShadow = true;
+      o.material.envMapIntensity = 1.0;
+    });
+    scene.add(stage);
+    renderer.render(scene, camera);
+    publishFrame(renderer, t);
+  }, undefined, (err) => {
+    document.title = "LOAD FAILED: " + err.message;
+    document.body.insertAdjacentHTML("beforeend", `<pre id="err">${err.message}</pre>`);
+  });
+}
+
+function publishFrame(renderer, t) {
+  const url = renderer.domElement.toDataURL("image/png");
+  const div = document.createElement("div");
+  div.id = "frame";
+  div.textContent = url;
+  document.body.appendChild(div);
+  const gl = renderer.getContext();
+  const bw = gl.drawingBufferWidth, bh = gl.drawingBufferHeight;
+  const buf = new Uint8Array(bw * bh * 4);
+  gl.readPixels(0, 0, bw, bh, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+  let sum = 0, clip = 0, dark = 0;
+  for (let i = 0; i < buf.length; i += 4) {
+    const lum = (0.2126 * buf[i] + 0.7152 * buf[i + 1] + 0.0722 * buf[i + 2]) / 255;
+    sum += lum;
+    if (buf[i] > 250 && buf[i + 1] > 250 && buf[i + 2] > 250) clip += 1;
+    if (lum < 8 / 255) dark += 1;
+  }
+  const n = bw * bh;
+  document.title = `t=${t} mean:${(sum / n).toFixed(4)} clip:${(clip / n).toFixed(4)} dark:${(dark / n).toFixed(4)}`;
+}
+
+// ---------------------------------------------------------------------------
+// Visual Investigation, frame 0. A cold evidence desk: one CCTV still, one
+// typeset log, one chart with a playhead, one plan, all on the same second.
+// The layout is two-dimensional and drawn on a 2x canvas. The only real object
+// is the red evidence pin standing in the overlap of the two camera cones.
+// ---------------------------------------------------------------------------
+function visualInvestigation() {
+  const GROUND = "#0B0C0E", PANEL = "#141619", HAIR = "#2E3238";
+  const TEXT = "#ECEAE4", SEC = "#8B9097", UNC = "#4A4F57", ACC = "#FF4A2E";
+  const PAPER = "#E4E0D4", INK = "#1D1D1B";
+  const CN = '"Microsoft YaHei","Noto Sans SC","SimHei",sans-serif';
+  const MONO = '"Consolas","IBM Plex Mono","Courier New",monospace';
+  const SERIF = '"Georgia","Source Serif 4","SimSun",serif';
+
+  function mulberry32(a) {
+    return function () {
+      a |= 0; a = (a + 0x6D2B79F5) | 0;
+      let r = Math.imul(a ^ (a >>> 15), 1 | a);
+      r = (r + Math.imul(r ^ (r >>> 7), 61 | r)) ^ r;
+      return ((r ^ (r >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+  const rnd = mulberry32(20261211);
+  const gauss = () => {
+    const u = Math.max(1e-9, rnd()), v = rnd();
+    return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v);
+  };
+
+  // one grain tile, used on sources only -----------------------------------
+  const noise = document.createElement("canvas");
+  noise.width = noise.height = 256;
+  const ng = noise.getContext("2d");
+  const nd = ng.createImageData(256, 256);
+  for (let i = 0; i < nd.data.length; i += 4) {
+    const q = Math.max(0, Math.min(255, 128 + gauss() * 42));
+    nd.data[i] = nd.data[i + 1] = nd.data[i + 2] = q; nd.data[i + 3] = 255;
+  }
+  ng.putImageData(nd, 0, 0);
+  const grain = (c, alpha) => {
+    c.save();
+    c.globalCompositeOperation = "overlay";
+    c.globalAlpha = alpha;
+    c.fillStyle = c.createPattern(noise, "repeat");
+    c.fillRect(0, 0, c.canvas.width, c.canvas.height);
+    c.restore();
+  };
+
+  const cv = document.createElement("canvas");
+  cv.width = W * S; cv.height = H * S;
+  const g = cv.getContext("2d");
+  g.scale(S, S);
+  g.fillStyle = GROUND; g.fillRect(0, 0, W, H);
+
+  function T(str, x, y, font, color, align = "left", track = 0) {
+    g.save();
+    g.font = font; g.fillStyle = color; g.textAlign = align; g.textBaseline = "alphabetic";
+    if (track) g.letterSpacing = track + "px";
+    g.fillText(str, x, y);
+    g.restore();
+  }
+  function rect(x, y, w, h, fill) { g.fillStyle = fill; g.fillRect(x, y, w, h); }
+  function frame(x, y, w, h, color = HAIR) { g.strokeStyle = color; g.lineWidth = 1; g.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1); }
+  function tag(x, y, label, accent = false) {
+    rect(x, y - 9, 6, 12, accent ? ACC : UNC);
+    T(label, x + 12, y, `10px ${MONO}`, SEC, "left", 0.6);
+  }
+
+  // --- heading: one finding ------------------------------------------------
+  T("北端站场 · 02:14:07.2", 56, 58, `11px ${MONO}`, SEC, "left", 0.8);
+  T("信号转红 4.2 秒后，车头才入画", 56, 106, `700 40px ${CN}`, TEXT);
+
+  // --- CCTV still ----------------------------------------------------------
+  const R = { x: 56, y: 162, w: 693, h: 390 };
+  tag(R.x, R.y - 10, "监控 · 北端 CAM 07", true);
+  const cc = drawCCTV(R);
+  g.drawImage(cc, R.x, R.y, R.w, R.h);
+  frame(R.x, R.y, R.w, R.h);
+
+  // frozen-frame circle, leader, magnified crop from the same pixels
+  const SX = R.x + 548, SY = R.y + 178;
+  g.strokeStyle = ACC; g.lineWidth = 1.7;
+  g.beginPath(); g.arc(SX, SY, 26, 0, Math.PI * 2); g.stroke();
+  const M = { x: R.x + R.w - 164, y: R.y + 14, s: 150 };
+  g.strokeStyle = ACC; g.lineWidth = 1;
+  g.beginPath(); g.moveTo(SX + 11, SY - 23); g.lineTo(M.x + M.s - 8, M.y + M.s); g.stroke();
+  g.fillStyle = ACC; g.beginPath(); g.arc(SX + 11, SY - 23, 2.1, 0, Math.PI * 2); g.fill();
+  g.save();
+  g.beginPath(); g.rect(M.x + 1, M.y + 1, M.s - 2, M.s - 2); g.clip();
+  g.drawImage(cc, (548 - 27) * S, (178 - 27) * S, 54 * S, 54 * S, M.x + 1, M.y + 1, M.s - 2, M.s - 2);
+  g.restore();
+  frame(M.x, M.y, M.s, M.s, "#5A5F66");
+  rect(M.x + 8, M.y + M.s - 22, 76, 15, "rgba(11,12,14,.82)");
+  T("冻结 · 2.6×", M.x + 13, M.y + M.s - 11, `9px ${MONO}`, TEXT, "left", 0.5);
+
+  // --- data chart with one playhead ---------------------------------------
+  const CH = { x: 56, y: 576, w: 693, h: 86 };
+  tag(CH.x, CH.y - 10, "数据 · 信号日志 / 雷达测速");
+  rect(CH.x, CH.y, CH.w, CH.h, PANEL);
+  frame(CH.x, CH.y, CH.w, CH.h);
+  drawChart(CH);
+
+  // --- plan: two camera cones, one overlap zone ---------------------------
+  const PL = { x: 770, y: 162, w: 454, h: 180 };
+  tag(PL.x, PL.y - 10, "平面 · 两机位（示意）");
+  drawPlan(PL);
+
+  // --- document: the decisive line, highlighted ---------------------------
+  const D = { x: 770, y: 374, w: 454, h: 160 };
+  tag(D.x, D.y - 10, "文件 · 信号日志 · 转录");
+  drawDocument(D);
+
+  // --- known / unresolved columns -----------------------------------------
+  drawKnownUnknown(770, 560);
+
+  // --- the one real object ------------------------------------------------
+  const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById("c"), antialias: true, preserveDrawingBuffer: true });
+  renderer.setPixelRatio(1);
+  renderer.setSize(W, H, false);
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.toneMapping = THREE.NoToneMapping;
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(GROUND);
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+  scene.environmentIntensity = 0.35;
+
+  const camera = new THREE.OrthographicCamera(-8, 8, 4.5, -4.5, 0.1, 100);
+  camera.position.set(0, 0, 14);
+  camera.lookAt(0, 0, 0);
+
+  scene.add(new THREE.HemisphereLight(0xf4f6f8, 0x101214, 0.55));
+  const key = new THREE.DirectionalLight(0xffffff, 1.5);
+  key.position.set(-5.5, 6.2, 6.0);
+  key.castShadow = true;
+  key.shadow.mapSize.set(1024, 1024);
+  key.shadow.camera.near = 0.5;
+  key.shadow.camera.far = 30;
+  key.shadow.camera.left = -8; key.shadow.camera.right = 8;
+  key.shadow.camera.top = 8; key.shadow.camera.bottom = -8;
+  key.shadow.bias = -0.0005;
+  scene.add(key);
+  const fill = new THREE.DirectionalLight(0x9eb6d8, 0.45);
+  fill.position.set(6, -3, 5);
+  scene.add(fill);
+
+  const tex = new THREE.CanvasTexture(cv);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  const sheet = new THREE.Mesh(new THREE.PlaneGeometry(16, 9), new THREE.MeshBasicMaterial({ map: tex, toneMapped: false }));
+  scene.add(sheet);
+  const catcher = new THREE.Mesh(new THREE.PlaneGeometry(16, 9), new THREE.ShadowMaterial({ color: 0x000000, opacity: 0.4, toneMapped: false }));
+  catcher.position.z = 0.004;
+  catcher.receiveShadow = true;
+  scene.add(catcher);
+
+  const done = () => { renderer.render(scene, camera); publishFrame(renderer, t); };
+  new GLTFLoader().load(set, (gltf) => {
+    const pin = gltf.scene;
+    pin.rotation.x = Math.PI / 2;                 // Sculta Z-up -> out of the page
+    pin.rotateOnWorldAxis(new THREE.Vector3(0, 1, 0), 0.28);
+    pin.rotateOnWorldAxis(new THREE.Vector3(1, 0, 0), -0.36);
+    pin.position.set((995 - W / 2) / 80, (H / 2 - 252) / 80, 0.012);
+    pin.traverse((o) => {
+      if (!o.isMesh) return;
+      o.castShadow = true; o.receiveShadow = true;
+      if (o.material) { o.material.envMapIntensity = 1.0; o.material.needsUpdate = true; }
+    });
+    scene.add(pin);
+    done();
+  }, undefined, () => done());
+
+  // -------------------------------------------------------------------------
+  function drawCCTV(R) {
+    const w = R.w, h = R.h;
+    const raw = document.createElement("canvas");
+    raw.width = w * S; raw.height = h * S;
+    const c = raw.getContext("2d");
+    c.scale(S, S);
+
+    const sky = c.createLinearGradient(0, 0, 0, h * 0.62);
+    sky.addColorStop(0, "#2A2D31"); sky.addColorStop(0.6, "#17191C"); sky.addColorStop(1, "#0D0E10");
+    c.fillStyle = sky; c.fillRect(0, 0, w, h);
+    const vp = { x: w * 0.655, y: h * 0.52 };
+
+    // far bank and sheds
+    c.fillStyle = "#111315";
+    c.beginPath(); c.moveTo(0, vp.y + 2);
+    for (let i = 0; i <= w; i += 46) c.lineTo(i, vp.y - 6 - 14 * Math.abs(Math.sin(i * 0.037)) - (i % 138 < 40 ? 12 : 0));
+    c.lineTo(w, vp.y + 2); c.closePath(); c.fill();
+
+    // catenary wires
+    c.strokeStyle = "rgba(120,124,128,.30)"; c.lineWidth = 1;
+    for (const yy of [74, 96]) {
+      c.beginPath(); c.moveTo(-10, yy);
+      c.quadraticCurveTo(w * 0.5, yy + 22, w + 10, yy - 4); c.stroke();
+    }
+
+    // platform, left
+    c.fillStyle = "#191B1D";
+    c.beginPath(); c.moveTo(0, 330); c.lineTo(vp.x - 205, vp.y + 4); c.lineTo(vp.x - 205, h); c.lineTo(0, h); c.closePath(); c.fill();
+    c.strokeStyle = "rgba(160,162,160,.40)"; c.lineWidth = 1.6;
+    c.beginPath(); c.moveTo(0, 330); c.lineTo(vp.x - 205, vp.y + 4); c.stroke();
+
+    // canopy over the platform, and a low fence along its edge
+    c.fillStyle = "#0F1113";
+    c.beginPath(); c.moveTo(0, 142); c.lineTo(vp.x - 218, 196); c.lineTo(vp.x - 218, 208); c.lineTo(0, 158); c.closePath(); c.fill();
+    c.strokeStyle = "rgba(128,132,136,.28)"; c.lineWidth = 1;
+    c.beginPath(); c.moveTo(0, 158); c.lineTo(vp.x - 218, 208); c.stroke();
+    for (const [px, py] of [[66, 312], [196, 262], [298, 224]]) {
+      const cy = 150 + (px / (vp.x - 218)) * 52;
+      c.strokeStyle = "#24272A"; c.lineWidth = 3;
+      c.beginPath(); c.moveTo(px, py); c.lineTo(px + 3, cy); c.stroke();
+    }
+    const ex0 = 0, ey0 = 330, ex1 = vp.x - 205, ey1 = vp.y + 4;
+    c.strokeStyle = "rgba(130,134,138,.30)"; c.lineWidth = 1;
+    for (let i = 0; i < 14; i++) {
+      const q = i / 13, fx = ex0 + (ex1 - ex0) * q, fy = ey0 + (ey1 - ey0) * q;
+      c.beginPath(); c.moveTo(fx, fy); c.lineTo(fx, fy - 8 - 5 * (1 - q)); c.stroke();
+    }
+    c.beginPath(); c.moveTo(ex0, ey0 - 9); c.lineTo(ex1, ey1 - 9); c.stroke();
+
+    // lamp posts + pools
+    for (const [lx, ly, lh] of [[104, 300, 140], [232, 268, 104]]) {
+      c.strokeStyle = "#25282A"; c.lineWidth = 3;
+      c.beginPath(); c.moveTo(lx, ly); c.lineTo(lx, ly - lh); c.stroke();
+      c.strokeStyle = "#34383B"; c.lineWidth = 2;
+      c.beginPath(); c.moveTo(lx, ly - lh); c.lineTo(lx + 26, ly - lh + 5); c.stroke();
+      const gl = c.createRadialGradient(lx + 27, ly - lh + 7, 1, lx + 27, ly - lh + 7, 30);
+      gl.addColorStop(0, "rgba(235,235,225,.40)"); gl.addColorStop(1, "rgba(235,235,225,0)");
+      c.fillStyle = gl; c.beginPath(); c.arc(lx + 27, ly - lh + 7, 30, 0, Math.PI * 2); c.fill();
+      c.fillStyle = "#EDEDE4"; c.beginPath(); c.arc(lx + 27, ly - lh + 7, 2.2, 0, Math.PI * 2); c.fill();
+    }
+
+    // ground
+    const grd = c.createLinearGradient(0, vp.y, 0, h);
+    grd.addColorStop(0, "#101214"); grd.addColorStop(1, "#202224");
+    c.fillStyle = grd; c.fillRect(0, vp.y + 4, w, h - vp.y);
+
+    // ballast speckle
+    for (let i = 0; i < 900; i++) {
+      const yy = vp.y + 12 + Math.pow(rnd(), 0.55) * (h - vp.y - 12);
+      const xx = rnd() * w;
+      c.fillStyle = `rgba(${120 + rnd() * 70 | 0},${120 + rnd() * 70 | 0},${118 + rnd() * 66 | 0},${0.05 + rnd() * 0.16})`;
+      c.fillRect(xx, yy, 1 + rnd() * 2.4, 1 + rnd() * 1.6);
+    }
+
+    // two tracks: sleepers, then rails
+    const track = (nx0, nx1) => {
+      for (let i = 0; i < 22; i++) {
+        const q = Math.pow(i / 22, 1.7);
+        const yy = h - (h - vp.y - 12) * q;
+        const a = vp.x + (nx0 - vp.x) * (1 - q), b = vp.x + (nx1 - vp.x) * (1 - q);
+        c.strokeStyle = `rgba(10,11,12,${0.5 + 0.28 * q})`;
+        c.lineWidth = 2 + 4 * (1 - q);
+        c.beginPath(); c.moveTo(a, yy); c.lineTo(b, yy); c.stroke();
+      }
+      for (const nx of [nx0, nx1]) {
+        const rg = c.createLinearGradient(0, h, 0, vp.y);
+        rg.addColorStop(0, "rgba(190,190,184,.80)"); rg.addColorStop(0.6, "rgba(150,150,146,.52)"); rg.addColorStop(1, "rgba(110,110,108,.30)");
+        c.strokeStyle = rg; c.lineWidth = 2.2;
+        c.beginPath(); c.moveTo(nx, h); c.lineTo(vp.x, vp.y); c.stroke();
+      }
+    };
+    track(w * 0.30, w * 0.365);
+    track(w * 0.52, w * 0.585);
+
+    // distant train: a cab silhouette with two headlights, low at the horizon
+    const cx = vp.x + 12, cy = vp.y + 38;
+    c.fillStyle = "#1B1D1F";
+    c.beginPath(); c.moveTo(cx - 44, cy + 16); c.lineTo(cx - 36, cy - 16); c.lineTo(cx + 36, cy - 16); c.lineTo(cx + 46, cy + 16); c.closePath(); c.fill();
+    c.fillStyle = "rgba(158,164,168,.15)"; c.fillRect(cx - 30, cy - 12, 60, 13);
+    c.strokeStyle = "rgba(150,152,150,.35)"; c.lineWidth = 1;
+    c.beginPath(); c.moveTo(cx - 44, cy + 16); c.lineTo(cx + 46, cy + 16); c.moveTo(cx - 36, cy - 16); c.lineTo(cx + 36, cy - 16); c.stroke();
+    for (const lx of [cx - 24, cx + 24]) {
+      const hl = c.createRadialGradient(lx, cy + 6, 0.5, lx, cy + 6, 22);
+      hl.addColorStop(0, "rgba(250,250,242,.98)"); hl.addColorStop(0.22, "rgba(240,240,230,.60)"); hl.addColorStop(1, "rgba(238,238,228,0)");
+      c.fillStyle = hl; c.beginPath(); c.arc(lx, cy + 6, 22, 0, Math.PI * 2); c.fill();
+      c.fillStyle = "#FBFBF3"; c.beginPath(); c.arc(lx, cy + 6, 2.8, 0, Math.PI * 2); c.fill();
+      c.strokeStyle = "rgba(240,240,232,.08)"; c.lineWidth = 2.5;
+      c.beginPath(); c.moveTo(lx, cy + 12); c.lineTo(lx - 82, h); c.stroke();
+    }
+
+    // haze off the ballast
+    const hz = c.createLinearGradient(0, vp.y - 10, 0, vp.y + 90);
+    hz.addColorStop(0, "rgba(186,190,192,.10)"); hz.addColorStop(1, "rgba(186,190,192,0)");
+    c.fillStyle = hz; c.fillRect(0, vp.y - 10, w, 100);
+
+    // signal mast and head
+    c.strokeStyle = "#2A2D30"; c.lineWidth = 4;
+    c.beginPath(); c.moveTo(548, 340); c.lineTo(548, 204); c.stroke();
+    c.fillStyle = "#222527"; c.fillRect(536, 152, 24, 54);
+    c.strokeStyle = "#404448"; c.lineWidth = 1; c.strokeRect(536.5, 152.5, 23, 53);
+    const lenses = [[548, 164, true], [548, 179, false], [548, 194, false]];
+    for (const [lx, ly, lit] of lenses) {
+      if (lit) {
+        const lg = c.createRadialGradient(lx, ly, 0.5, lx, ly, 16);
+        lg.addColorStop(0, "rgba(250,250,242,.95)"); lg.addColorStop(0.35, "rgba(240,240,230,.48)"); lg.addColorStop(1, "rgba(240,240,230,0)");
+        c.fillStyle = lg; c.beginPath(); c.arc(lx, ly, 16, 0, Math.PI * 2); c.fill();
+      }
+      c.fillStyle = lit ? "#F2F2E8" : "#191B1D";
+      c.beginPath(); c.arc(lx, ly, 5.4, 0, Math.PI * 2); c.fill();
+      c.strokeStyle = lit ? "#FFFFFF" : "#393D40"; c.lineWidth = 1; c.stroke();
+    }
+
+    // rain
+    c.strokeStyle = "rgba(210,214,216,.045)"; c.lineWidth = 1;
+    for (let i = 0; i < 140; i++) {
+      const x = rnd() * w, y = rnd() * h, l = 5 + rnd() * 13;
+      c.beginPath(); c.moveTo(x, y); c.lineTo(x - 2, y + l); c.stroke();
+    }
+
+    // vignette
+    const vg = c.createRadialGradient(w * 0.56, h * 0.48, h * 0.18, w * 0.56, h * 0.48, w * 0.72);
+    vg.addColorStop(0, "rgba(0,0,0,0)"); vg.addColorStop(0.7, "rgba(0,0,0,.16)"); vg.addColorStop(1, "rgba(0,0,0,.58)");
+    c.fillStyle = vg; c.fillRect(0, 0, w, h);
+
+    // grade + one grain + burn-in timestamp
+    const out = document.createElement("canvas");
+    out.width = w * S; out.height = h * S;
+    const o = out.getContext("2d");
+    o.filter = "grayscale(1) contrast(1.18) brightness(1.02)";
+    o.drawImage(raw, 0, 0);
+    o.filter = "none";
+    grain(o, 0.22);
+    o.save();
+    o.scale(S, S);
+    o.fillStyle = "rgba(0,0,0,.35)";
+    o.font = `600 20px ${MONO}`; o.fillText("02:14:07", 13, 31);
+    o.fillStyle = "#E2E2DA"; o.font = `600 20px ${MONO}`; o.fillText("02:14:07", 12, 30);
+    o.fillStyle = "rgba(226,226,218,.78)"; o.font = `9px ${MONO}`; o.fillText("CAM 07 · 北端站外", 12, 44);
+    o.restore();
+    return out;
+  }
+
+  function drawChart(CH) {
+    const x0 = CH.x + 56, x1 = CH.x + CH.w - 14;
+    const time = (s) => x0 + (s / 30) * (x1 - x0);
+    const top = CH.y + 14, bottom = CH.y + 74;
+    // grid
+    g.strokeStyle = "rgba(74,79,87,.35)"; g.lineWidth = 1;
+    for (const s of [0, 10, 20, 30]) {
+      g.beginPath(); g.moveTo(time(s), top); g.lineTo(time(s), bottom); g.stroke();
+    }
+    g.strokeStyle = HAIR;
+    g.beginPath(); g.moveTo(x0, bottom); g.lineTo(x1, bottom); g.stroke();
+    // lane labels
+    T("信号", CH.x + 14, top + 18, `9px ${CN}`, SEC);
+    T("速度", CH.x + 14, top + 58, `9px ${CN}`, SEC);
+    // signal step: high until 03, low after
+    const ts = 13;
+    g.strokeStyle = "rgba(236,234,228,.9)"; g.lineWidth = 1.3;
+    g.beginPath(); g.moveTo(time(0), top + 8); g.lineTo(time(ts), top + 8);
+    g.lineTo(time(ts), top + 22); g.lineTo(time(30), top + 22); g.stroke();
+    g.fillStyle = TEXT; g.beginPath(); g.arc(time(ts), top + 22, 2.2, 0, Math.PI * 2); g.fill();
+    T("转红", time(ts) - 2, top - 2, `8px ${CN}`, SEC, "center");
+    // speed trace
+    g.strokeStyle = "rgba(139,144,151,.95)"; g.lineWidth = 1.2;
+    g.beginPath();
+    g.moveTo(time(0), top + 60); g.lineTo(time(6), top + 55); g.lineTo(time(ts), top + 50);
+    g.lineTo(time(17.2), top + 49); g.lineTo(time(22), top + 54); g.lineTo(time(30), top + 62); g.stroke();
+    // 4.2 s bracket
+    const bx0 = time(ts), bx1 = time(17.2), by = top + 28;
+    g.strokeStyle = ACC; g.lineWidth = 1;
+    g.beginPath(); g.moveTo(bx0, by + 4); g.lineTo(bx0, by); g.lineTo(bx1, by); g.lineTo(bx1, by + 4); g.stroke();
+    T("≈ 4.2 s", (bx0 + bx1) / 2, by + 14, `9px ${MONO}`, TEXT, "center", 0.4);
+    // playhead + its clock
+    const px = time(17.2);
+    g.strokeStyle = ACC; g.lineWidth = 1.5;
+    g.beginPath(); g.moveTo(px, CH.y + 7); g.lineTo(px, bottom); g.stroke();
+    g.fillStyle = ACC; g.beginPath(); g.moveTo(px - 4.5, CH.y + 6); g.lineTo(px + 4.5, CH.y + 6); g.lineTo(px, CH.y + 12); g.closePath(); g.fill();
+    T("02:14:07.2", px + 7, CH.y + 18, `600 12px ${MONO}`, TEXT);
+    // axis labels
+    for (const [s, lab] of [[0, "02:13:50"], [10, "02:14:00"], [20, "02:14:10"], [30, "02:14:20"]]) {
+      g.strokeStyle = UNC; g.beginPath(); g.moveTo(time(s), bottom); g.lineTo(time(s), bottom + 3); g.stroke();
+      const al = s === 0 ? "left" : s === 30 ? "right" : "center";
+      T(lab, time(s), bottom + 12, `8px ${MONO}`, SEC, al, 0.4);
+    }
+  }
+
+  function drawPlan(PL) {
+    rect(PL.x, PL.y, PL.w, PL.h, PANEL);
+    frame(PL.x, PL.y, PL.w, PL.h);
+    const x0 = PL.x + 16, x1 = PL.x + PL.w - 16;
+    const camA = { x: PL.x + 62, y: PL.y + 146 };
+    const camB = { x: PL.x + PL.w - 64, y: PL.y + 40 };
+    const zone = { x: 995, y: 252 };
+
+    // platform edge
+    g.fillStyle = "#191C1F";
+    g.beginPath(); g.moveTo(x0 + 4, PL.y + 122); g.lineTo(x1, PL.y + 28); g.lineTo(x1, PL.y + 40); g.lineTo(x0 + 4, PL.y + 136); g.closePath(); g.fill();
+    g.strokeStyle = "rgba(139,144,151,.30)"; g.lineWidth = 1;
+    g.beginPath(); g.moveTo(x0 + 4, PL.y + 122); g.lineTo(x1, PL.y + 28); g.stroke();
+
+    // two tracks, sleepers + rail lines
+    for (const off of [0, 24]) {
+      for (let i = 0; i < 17; i++) {
+        const q = i / 16, xx = x0 + q * (x1 - x0), yy = PL.y + 152 + off - q * 80;
+        g.strokeStyle = "rgba(94,99,107,.35)"; g.lineWidth = 1;
+        g.beginPath(); g.moveTo(xx, yy - 6); g.lineTo(xx + 7, yy + 3); g.stroke();
+      }
+      for (const r of [-5, 5]) {
+        g.strokeStyle = "rgba(120,126,134,.55)"; g.lineWidth = 1;
+        g.beginPath(); g.moveTo(x0, PL.y + 152 + off + r); g.lineTo(x1, PL.y + 72 + off + r); g.stroke();
+      }
+    }
+
+    // view cones
+    const cone = (cam, tx, ty, ang, len) => {
+      const a = Math.atan2(ty - cam.y, tx - cam.x);
+      const p1 = [cam.x + Math.cos(a - ang) * len, cam.y + Math.sin(a - ang) * len];
+      const p2 = [cam.x + Math.cos(a + ang) * len, cam.y + Math.sin(a + ang) * len];
+      g.fillStyle = "rgba(236,234,228,.065)";
+      g.beginPath(); g.moveTo(cam.x, cam.y); g.lineTo(p1[0], p1[1]); g.lineTo(p2[0], p2[1]); g.closePath(); g.fill();
+      g.setLineDash([4, 3]); g.strokeStyle = "rgba(139,144,151,.40)"; g.lineWidth = 1;
+      g.beginPath(); g.moveTo(cam.x, cam.y); g.lineTo(p1[0], p1[1]); g.moveTo(cam.x, cam.y); g.lineTo(p2[0], p2[1]); g.stroke();
+      g.setLineDash([]);
+    };
+    cone(camA, zone.x, zone.y, 0.22, 210);
+    cone(camB, zone.x, zone.y, 0.22, 210);
+
+    // camera marks
+    for (const [cam, name, dx, dy] of [[camA, "CAM 07", 8, 14], [camB, "CAM 03", -8, -9]]) {
+      g.fillStyle = TEXT; g.beginPath(); g.arc(cam.x, cam.y, 2.6, 0, Math.PI * 2); g.fill();
+      T(name, cam.x + dx, cam.y + dy, `8px ${MONO}`, SEC, dx < 0 ? "right" : "left", 0.4);
+    }
+
+    // the zone everything converges on
+    g.setLineDash([5, 4]); g.strokeStyle = ACC; g.lineWidth = 1.4;
+    g.beginPath(); g.arc(zone.x, zone.y, 30, 0, Math.PI * 2); g.stroke();
+    g.setLineDash([]);
+    T("交汇区", zone.x + 38, zone.y - 22, `9px ${CN}`, SEC);
+    T("示意图 · 非测量", x1, PL.y + PL.h - 9, `italic 9px ${SERIF}`, UNC, "right");
+  }
+
+  function drawDocument(D) {
+    rect(D.x, D.y, D.w, D.h, PAPER);
+    frame(D.x, D.y, D.w, D.h, "#3A3E44");
+    g.save();
+    g.beginPath(); g.rect(D.x, D.y, D.w, D.h); g.clip();
+    grain(g, 0.10);
+    g.restore();
+
+    T("北端信号楼 · 控制室日志", D.x + 16, D.y + 22, `10px ${MONO}`, "rgba(29,29,27,.62)", "left", 0.4);
+    g.strokeStyle = "rgba(29,29,27,.35)"; g.lineWidth = 1;
+    g.strokeRect(D.x + D.w - 50.5, D.y + 12.5, 36, 14);
+    T("转录", D.x + D.w - 32, D.y + 23, `9px ${CN}`, "rgba(29,29,27,.78)", "center", 0.5);
+    g.strokeStyle = "rgba(29,29,27,.28)";
+    g.beginPath(); g.moveTo(D.x + 16, D.y + 34); g.lineTo(D.x + D.w - 16, D.y + 34); g.stroke();
+
+    const rows = [
+      ["02:14:03", "北端号志转红"],
+      ["02:14:07", "列车进入 07 视场"],
+      ["02:14:12", "列车越线，停于站外"],
+    ];
+    rows.forEach(([tm, txt], i) => {
+      const y = D.y + 62 + i * 30;
+      if (i === 1) {
+        g.save();
+        g.globalCompositeOperation = "multiply";
+        g.globalAlpha = 0.6;
+        g.fillStyle = ACC;
+        g.fillRect(D.x + 10, y - 16, D.w - 34, 22);
+        g.globalAlpha = 0.4;
+        g.fillRect(D.x + 10 + D.w - 34, y - 16, 4, 11);
+        g.fillRect(D.x + 10 + D.w - 26, y - 5, 3, 11);
+        g.restore();
+      }
+      T(tm, D.x + 18, y, `600 12px ${MONO}`, INK, "left", 0.3);
+      T(txt, D.x + 92, y, `13px ${CN}`, INK);
+    });
+    T("值班员记录 · 逐字重排", D.x + 18, D.y + D.h - 12, `9px ${CN}`, "rgba(29,29,27,.50)");
+  }
+
+  function drawKnownUnknown(x, y) {
+    T("已核对", x + 12, y + 6, `10px ${CN}`, SEC, "left", 0.5);
+    T("未解", x + 240, y + 6, `10px ${CN}`, SEC, "left", 0.5);
+    g.strokeStyle = ACC; g.lineWidth = 2;
+    g.beginPath(); g.moveTo(x + 230, y - 6); g.lineTo(x + 230, y + 94); g.stroke();
+
+    const known = ["02:14:03 号志转红", "02:14:07.2 车头入画"];
+    known.forEach((s, i) => {
+      const yy = y + 32 + i * 24;
+      g.fillStyle = ACC; g.fillRect(x + 12, yy - 9, 10, 10);
+      g.strokeStyle = PAPER; g.lineWidth = 1.4;
+      g.beginPath(); g.moveTo(x + 14.2, yy - 4.2); g.lineTo(x + 16.5, yy - 1.6); g.lineTo(x + 20.2, yy - 7.2); g.stroke();
+      T(s, x + 30, yy, `11px ${MONO}`, TEXT, "left", 0.3);
+    });
+    const open = ["司机目视确认 ≈", "制动施加时刻"];
+    open.forEach((s, i) => {
+      const yy = y + 32 + i * 24;
+      g.setLineDash([2, 2]); g.strokeStyle = UNC; g.lineWidth = 1;
+      g.strokeRect(x + 240.5, yy - 9.5, 9, 9);
+      g.setLineDash([]);
+      T(s, x + 258, yy, `11px ${CN}`, SEC);
+    });
+  }
+}
+</script></body></html>
