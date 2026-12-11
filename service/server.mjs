@@ -33,8 +33,8 @@ async function propose(taskId, draft, reason) {
   return record;
 }
 
-async function executeTask(task) {
-  const record = { id: id(), created: now(), kind: task.kind ?? "render", ...task, violations: [], artifacts: {} };
+async function executeTask(task, presetId) {
+  const record = { id: presetId ?? id(), created: now(), kind: task.kind ?? "render", ...task, violations: [], artifacts: {} };
 
   if (task.brief) {
     const agent = await runAgent(ROOT, { brief: task.brief, model: task.model, timeoutMs: task.timeoutMs });
@@ -133,20 +133,31 @@ const routes = [
   }],
 
   ["POST", /^\/tasks$/, async (_params, body) => {
+    // The UI cannot sit on a 100 s request, so a task can be queued: record it as running,
+    // answer immediately, and let the log carry the result.
+    if (body.async === true) {
+      const { async: _ignored, ...task } = body;
+      const taskId = id();
+      await store.append("tasks", { id: taskId, created: now(), kind: "running", status: "running", brief: task.brief ?? null });
+      executeTask(task, taskId)
+        .then((record) => store.append("tasks", record))
+        .catch((error) => store.append("tasks", { id: taskId, created: now(), status: "error", error: error.message }));
+      return { id: taskId, status: "running" };
+    }
     const record = await executeTask(body);
     await store.append("tasks", record);
     return record;
   }],
 
-  ["GET", /^\/tasks$/, async () => (await store.latest("tasks")).map((t) => ({
+  ["GET", /^\/tasks$/, async () => (await store.latestUnique("tasks")).map((t) => ({
     id: t.id, created: t.created, kind: t.kind, status: t.status,
     costUsd: t.agent?.costUsd ?? null, violations: (t.violations ?? []).map((v) => v.skill),
   }))],
 
-  ["GET", /^\/tasks\/([\w-]+)$/, async ([taskId]) => store.get("tasks", taskId)],
+  ["GET", /^\/tasks\/([\w-]+)$/, async ([taskId]) => (await store.latestUnique("tasks")).find((t) => t.id === taskId) ?? null],
 
   ["POST", /^\/tasks\/([\w-]+)\/feedback$/, async ([taskId], body) => {
-    const task = await store.get("tasks", taskId);
+    const task = (await store.latestUnique("tasks")).find((t) => t.id === taskId);
     if (!task) return { error: "no such task" };
     const feedback = { id: id(), created: now(), taskId, score: body.score, verdict: body.verdict ?? "note", notes: body.notes ?? "" };
     await store.append("feedback", feedback);
@@ -173,7 +184,7 @@ const routes = [
   }],
 
   ["POST", /^\/tasks\/([\w-]+)\/draft-skill$/, async ([taskId]) => {
-    const task = await store.get("tasks", taskId);
+    const task = (await store.latestUnique("tasks")).find((t) => t.id === taskId);
     if (!task) return { error: "no such task" };
     const violation = task.violations?.[0];
     if (!violation) return { error: "this task has no violation to learn from" };
@@ -182,18 +193,18 @@ const routes = [
     return propose(taskId, drafted.draft, `from violation of ${violation.skill}`);
   }],
 
-  ["GET", /^\/approvals$/, async () => (await store.latest("approvals")).map((a) => ({
+  ["GET", /^\/approvals$/, async () => (await store.latestUnique("approvals")).map((a) => ({
     id: a.id, created: a.created, taskId: a.taskId, reason: a.reason,
     slug: a.slug, title: a.title, status: a.status,
   }))],
 
   ["GET", /^\/approvals\/([\w-]+)$/, async ([approvalId]) => {
-    const record = await store.get("approvals", approvalId);
+    const record = (await store.latestUnique("approvals")).find((a) => a.id === approvalId);
     return record ? { ...record } : null;
   }],
 
   ["POST", /^\/approvals\/([\w-]+)$/, async ([approvalId], body) => {
-    const record = await store.get("approvals", approvalId);
+    const record = (await store.latestUnique("approvals")).find((a) => a.id === approvalId);
     if (!record) return { error: "no such proposal" };
     const approve = body.approve === true;
     await store.append("approvals", { ...record, supersedes: record.id, status: approve ? "approved" : "rejected", decided: now() });
@@ -206,10 +217,10 @@ const routes = [
   }],
 
   ["GET", /^\/metrics$/, async () => {
-    const tasks = await store.latest("tasks");
+    const tasks = await store.latestUnique("tasks");
     const feedback = await store.latest("feedback");
     const lessons = await store.latest("lessons");
-    const approvals = await store.latest("approvals");
+    const approvals = await store.latestUnique("approvals");
     const cost = tasks.reduce((sum, t) => sum + (t.agent?.costUsd ?? 0), 0);
     const skills = await loadSkills(ROOT);
     return {
@@ -226,9 +237,28 @@ const routes = [
   }],
 ];
 
+function sendFile(response, file, type) {
+  readFile(file)
+    .then((buffer) => {
+      response.writeHead(200, { "content-type": type, "content-length": buffer.length, "cache-control": "no-store" });
+      response.end(buffer);
+    })
+    .catch(() => send(response, 404, { error: "not found" }));
+}
+
 export function start(port = Number(process.env.FILMCORE_PORT ?? 4319)) {
   const server = createServer(async (request, response) => {
     const url = new URL(request.url ?? "/", "http://127.0.0.1");
+
+    if (request.method === "GET" && (url.pathname === "/" || url.pathname === "/ui")) {
+      return sendFile(response, join(ROOT, "service", "ui.html"), "text/html; charset=utf-8");
+    }
+    if (request.method === "GET" && url.pathname.startsWith("/frames/")) {
+      const name = url.pathname.slice("/frames/".length);
+      if (!/^[\w.-]+\.png$/.test(name)) return send(response, 400, { error: "bad frame name" });
+      return sendFile(response, join(ROOT, "out", "frames", name), "image/png");
+    }
+
     for (const [method, pattern, handler] of routes) {
       if (request.method !== method) continue;
       const match = pattern.exec(url.pathname);

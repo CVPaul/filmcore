@@ -23,6 +23,14 @@ export class Store {
     return record;
   }
 
+  /** Append-only log, but readers want the current state: one row per id, last wins. */
+  async latestUnique(kind) {
+    const rows = await this.latest(kind);
+    const map = new Map();
+    for (const row of rows) map.set(row.id, row);
+    return [...map.values()];
+  }
+
   async all(kind) {
     const file = join(this.dir, FILES[kind]);
     if (!existsSync(file)) return [];

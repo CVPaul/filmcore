@@ -16,6 +16,9 @@
 npm run service            # http://127.0.0.1:4319
 ```
 
+打开 http://127.0.0.1:4319/ 就是一个页面：提任务、看帧、给反馈、批准技能草稿。
+页面没有构建步骤，就是 `service/ui.html` 一个文件，改完刷新即可。
+
 | 接口 | 作用 |
 |---|---|
 | `POST /tasks` | `{brief}` 交给 Claude Code 去做；或 `{pipe, set, times}` 直接提交 |

@@ -1,0 +1,305 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>影核 · Filmcore</title>
+<style>
+  :root {
+    --bg: #0d0c0b; --panel: #16150f; --line: #2a2822; --ink: #e8e3d8;
+    --dim: #8a8375; --brass: #c39a5a; --red: #b4544a; --green: #6f9a6a;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--ink);
+    font: 14px/1.6 "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+  }
+  header {
+    padding: 22px 28px 18px; border-bottom: 1px solid var(--line);
+    display: flex; align-items: baseline; gap: 14px;
+  }
+  header h1 { margin: 0; font-size: 19px; letter-spacing: .16em; font-weight: 500; }
+  header .sub { color: var(--dim); font-size: 12px; letter-spacing: .05em; }
+  main { display: grid; grid-template-columns: 1fr 1fr; gap: 0; }
+  section { padding: 20px 24px; border-bottom: 1px solid var(--line); }
+  section:nth-child(odd) { border-right: 1px solid var(--line); }
+  h2 {
+    margin: 0 0 12px; font-size: 11px; letter-spacing: .18em; color: var(--dim);
+    font-weight: 500; text-transform: uppercase;
+  }
+  textarea, input, select {
+    width: 100%; background: #0a0908; color: var(--ink); border: 1px solid var(--line);
+    padding: 9px 11px; border-radius: 3px; font: inherit; resize: vertical;
+  }
+  textarea:focus, input:focus { outline: 1px solid var(--brass); border-color: var(--brass); }
+  .row { display: flex; gap: 10px; margin-top: 10px; }
+  .row > * { flex: 1; }
+  button {
+    background: transparent; color: var(--brass); border: 1px solid var(--brass);
+    padding: 9px 16px; border-radius: 3px; font: inherit; cursor: pointer;
+    letter-spacing: .04em; transition: background .15s;
+  }
+  button:hover { background: rgba(195,154,90,.12); }
+  button.ghost { color: var(--dim); border-color: var(--line); }
+  button.ghost:hover { color: var(--ink); background: #1d1b16; }
+  button.danger { color: var(--red); border-color: var(--red); }
+  button:disabled { opacity: .4; cursor: not-allowed; }
+  .task {
+    display: flex; justify-content: space-between; gap: 10px; padding: 9px 0;
+    border-bottom: 1px dashed var(--line); cursor: pointer; font-size: 13px;
+  }
+  .task:hover { color: var(--brass); }
+  .task:last-child { border-bottom: none; }
+  .tag { font-size: 11px; padding: 1px 7px; border-radius: 2px; letter-spacing: .05em; }
+  .ok { color: var(--green); border: 1px solid #2f4429; }
+  .violations { color: var(--red); border: 1px solid #4a2b28; }
+  .running { color: var(--brass); border: 1px solid #4a3d26; }
+  .agent-failed, .error { color: #c96; border: 1px solid #4a3a26; }
+  .frames { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 10px; margin-top: 12px; }
+  .frames figure { margin: 0; }
+  .frames img { width: 100%; display: block; border: 1px solid var(--line); border-radius: 2px; }
+  .frames figcaption { color: var(--dim); font-size: 11px; padding-top: 4px; font-variant-numeric: tabular-nums; }
+  pre {
+    background: #0a0908; border: 1px solid var(--line); padding: 12px; border-radius: 3px;
+    white-space: pre-wrap; word-break: break-word; max-height: 320px; overflow: auto;
+    font: 12px/1.55 ui-monospace, Consolas, monospace; color: #cbc4b4;
+  }
+  .meta { color: var(--dim); font-size: 12px; margin: 6px 0 12px; font-variant-numeric: tabular-nums; }
+  .draft { border: 1px solid var(--line); border-radius: 3px; padding: 12px; margin-bottom: 10px; }
+  .draft h3 { margin: 0 0 6px; font-size: 14px; color: var(--brass); font-weight: 500; }
+  .empty { color: var(--dim); font-size: 13px; padding: 6px 0; }
+  .metrics { display: flex; gap: 28px; flex-wrap: wrap; font-variant-numeric: tabular-nums; }
+  .metrics div span { display: block; color: var(--dim); font-size: 11px; letter-spacing: .1em; }
+  .metrics div b { font-size: 20px; font-weight: 400; color: var(--ink); }
+  .hint { color: var(--dim); font-size: 12px; margin-top: 8px; }
+  #toast {
+    position: fixed; right: 20px; bottom: 20px; background: #1d1b16; border: 1px solid var(--brass);
+    color: var(--ink); padding: 10px 16px; border-radius: 3px; opacity: 0; transition: opacity .3s;
+    pointer-events: none; max-width: 420px;
+  }
+  #toast.show { opacity: 1; }
+</style>
+</head>
+<body>
+<header>
+  <h1>影核 · FILMCORE</h1>
+  <span class="sub">任务 → 检查 → 反馈 → 人工批准 → 下次自动拦截</span>
+</header>
+
+<main>
+  <section>
+    <h2>提交任务</h2>
+    <textarea id="brief" rows="3" placeholder="把方尖碑加高到 7.2，重编译，渲 t=3"></textarea>
+    <div class="row">
+      <input id="set" value="hall" placeholder="场景名" style="flex:0 0 130px">
+      <input id="times" value="3" placeholder="时间点，逗号分隔">
+      <button id="run">交给 Claude Code</button>
+    </div>
+    <p class="hint">空着 brief 就直接用下面的场景渲染，不调用 agent。跑一次真实任务约 1–2 分钟、$0.8 左右。</p>
+  </section>
+
+  <section>
+    <h2>任务</h2>
+    <div id="tasks"><div class="empty">还没有任务。</div></div>
+  </section>
+
+  <section id="detail-section" style="grid-column:1 / -1;">
+    <h2>详情</h2>
+    <div id="detail"><div class="empty">点上面任意一条任务。</div></div>
+  </section>
+
+  <section style="grid-column:1 / -1;">
+    <h2>待审技能</h2>
+    <div id="approvals"><div class="empty">没有待审的草稿。</div></div>
+  </section>
+
+  <section>
+    <h2>技能</h2>
+    <div id="skills"><div class="empty">—</div></div>
+  </section>
+
+  <section>
+    <h2>指标</h2>
+    <div id="metrics" class="metrics"></div>
+  </section>
+</main>
+
+<div id="toast"></div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const api = (path, options) => fetch(path, options).then((r) => r.json());
+let selected = null;
+let timer = null;
+
+function toast(text) {
+  const el = $("toast");
+  el.textContent = text;
+  el.classList.add("show");
+  clearTimeout(el.dataset.t);
+  el.dataset.t = setTimeout(() => el.classList.remove("show"), 3200);
+}
+
+function badge(status, text) {
+  return `<span class="tag ${status}">${text ?? status}</span>`;
+}
+
+async function refreshTasks() {
+  const tasks = await api("/tasks");
+  const box = $("tasks");
+  if (!tasks.length) { box.innerHTML = '<div class="empty">还没有任务。</div>'; return; }
+  box.innerHTML = tasks.map((t) => `
+    <div class="task" data-id="${t.id}">
+      <span>${t.created.slice(11, 19)} · ${t.id} ${badge(t.status)}</span>
+      <span style="color:var(--dim)">${t.violations.length ? t.violations.join(", ") : ""}
+      ${t.costUsd ? "$" + t.costUsd.toFixed(2) : ""}</span>
+    </div>`).join("");
+  box.querySelectorAll(".task").forEach((el) => {
+    el.onclick = () => { selected = el.dataset.id; showDetail(); };
+  });
+  // Open on the newest task: an empty detail panel tells you nothing on first load.
+  if (!selected && tasks.length) selected = tasks[tasks.length - 1].id;
+}
+
+async function showDetail() {
+  if (!selected) return;
+  const task = await api(`/tasks/${selected}`);
+  const frames = (task.artifacts?.frames ?? []).map((f) => `
+    <figure>
+      <img src="/frames/${f.file.split(/[\\/]/).pop()}" alt="t=${f.t}">
+      <figcaption>t=${f.t} · mean ${f.pixels.mean} · clip ${f.pixels.clip} · dark ${f.pixels.dark}</figcaption>
+    </figure>`).join("");
+
+  const violations = (task.violations ?? []).length
+    ? `<h3 style="font-size:13px;color:var(--red);margin:14px 0 6px">违规</h3>
+       <pre>${task.violations.map((v) => `[${v.skill}] ${v.title}\n  ${v.message}\n  修法：${v.fix ?? "—"}`).join("\n\n")}</pre>`
+    : "";
+
+  const agent = task.agent
+    ? `<h3 style="font-size:13px;color:var(--brass);margin:14px 0 6px">agent 自述 · ${task.agent.turns ?? "?"} 轮 · $${(task.agent.costUsd ?? 0).toFixed(3)} · ${Math.round((task.agent.ms ?? 0) / 1000)}s</h3>
+       <pre>${(task.agent.result ?? "").replace(/</g, "&lt;")}</pre>`
+    : "";
+
+  const feedback = `<div class="row" style="align-items:center">
+      <select id="score" style="flex:0 0 90px">
+        ${[5,4,3,2,1].map((n) => `<option value="${n}">${n} 分</option>`).join("")}
+      </select>
+      <select id="verdict" style="flex:0 0 120px">
+        <option value="accept">accept</option>
+        <option value="revise">revise</option>
+        <option value="note">note</option>
+      </select>
+      <input id="notes" placeholder="哪里不对 / 下次要注意什么">
+      <button class="ghost" id="draft" style="flex:0 0 auto">写成技能草稿</button>
+      <button id="send" style="flex:0 0 auto">提交反馈</button>
+    </div>`;
+
+  $("detail").innerHTML = `
+    <div class="meta">${task.id} · ${task.created} · checks: ${(task.checksRun ?? []).join(", ") || "—"}</div>
+    ${violations}
+    ${frames ? `<h3 style="font-size:13px;color:var(--brass);margin:14px 0 6px">帧</h3><div class="frames">${frames}</div>` : ""}
+    ${agent}
+    <h3 style="font-size:13px;color:var(--brass);margin:16px 0 6px">反馈</h3>
+    ${feedback}`;
+
+  $("send").onclick = () => sendFeedback(task.id, false);
+  $("draft").onclick = () => sendFeedback(task.id, true);
+}
+
+async function sendFeedback(taskId, draft) {
+  const body = {
+    score: Number($("score").value),
+    verdict: $("verdict").value,
+    notes: $("notes").value,
+    draft,
+  };
+  const result = await api(`/tasks/${taskId}/feedback`, {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+  });
+  if (result.proposal) { toast("草稿已生成，去下面审核"); refreshApprovals(); }
+  else if (result.draftError) toast("草稿失败：" + result.draftError);
+  else toast("反馈已记录");
+  refreshMetrics();
+}
+
+async function refreshApprovals() {
+  const list = await api("/approvals");
+  const pending = list.filter((a) => a.status === "pending");
+  const box = $("approvals");
+  if (!pending.length) { box.innerHTML = '<div class="empty">没有待审的草稿。</div>'; return; }
+  const full = await Promise.all(pending.map((a) => api(`/approvals/${a.id}`)));
+  box.innerHTML = full.map((a) => `
+    <div class="draft">
+      <h3>${a.title}</h3>
+      <div class="meta">${a.slug} · ${a.reason} · 来自任务 ${a.taskId}</div>
+      <pre>${(a.prose ?? "").replace(/</g, "&lt;")}</pre>
+      <div class="row">
+        <button data-approve="${a.id}" style="flex:0 0 auto">批准并生效</button>
+        <button class="danger ghost" data-reject="${a.id}" style="flex:0 0 auto">驳回</button>
+      </div>
+    </div>`).join("");
+  box.querySelectorAll("[data-approve]").forEach((el) => {
+    el.onclick = () => decide(el.dataset.approve, true);
+  });
+  box.querySelectorAll("[data-reject]").forEach((el) => {
+    el.onclick = () => decide(el.dataset.reject, false);
+  });
+}
+
+async function decide(id, approve) {
+  const result = await api(`/approvals/${id}`, {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ approve }),
+  });
+  toast(approve ? `已生效：${result.skill?.slug ?? ""}` : "已驳回");
+  refreshApprovals(); refreshSkills(); refreshMetrics();
+}
+
+async function refreshSkills() {
+  const skills = await api("/skills");
+  $("skills").innerHTML = skills.map((s) => `
+    <div class="task" style="cursor:default">
+      <span>${s.slug} ${s.status === "active" ? "" : badge("running", s.status)}</span>
+      <span style="color:var(--dim)">触发 ${s.fired} · 确认 ${s.confirmed}</span>
+    </div>`).join("") || '<div class="empty">—</div>';
+}
+
+async function refreshMetrics() {
+  const m = await api("/metrics");
+  $("metrics").innerHTML = `
+    <div><span>首次通过率</span><b>${m.firstPassRate == null ? "—" : Math.round(m.firstPassRate * 100) + "%"}</b></div>
+    <div><span>任务</span><b>${m.tasks}</b></div>
+    <div><span>平均分</span><b>${m.meanScore ?? "—"}</b></div>
+    <div><span>agent 成本</span><b>$${(m.costUsd ?? 0).toFixed(2)}</b></div>
+    <div><span>生效技能</span><b>${m.skills?.active ?? 0}</b></div>
+    <div><span>待审</span><b>${m.skills?.pending ?? 0}</b></div>`;
+}
+
+$("run").onclick = async () => {
+  const brief = $("brief").value.trim();
+  const times = $("times").value.split(",").map((s) => Number(s.trim())).filter((n) => !Number.isNaN(n));
+  const body = { set: $("set").value.trim() || "hall", times, async: true };
+  if (brief) body.brief = brief;
+  $("run").disabled = true;
+  try {
+    const task = await api("/tasks", {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+    });
+    selected = task.id;
+    toast(brief ? "已交给 Claude Code，1–2 分钟后回来看" : "开始渲染");
+    await refreshTasks();
+    showDetail();
+  } finally {
+    $("run").disabled = false;
+  }
+};
+
+async function tick() {
+  await Promise.all([refreshTasks(), refreshApprovals(), refreshSkills(), refreshMetrics()]);
+  if (selected) await showDetail();
+}
+
+tick();
+timer = setInterval(tick, 4000);
+</script>
+</body>
+</html>
