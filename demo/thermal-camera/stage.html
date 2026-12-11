@@ -1,0 +1,377 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>html,body{margin:0;background:#000;overflow:hidden}canvas{display:block}</style>
+</head>
+<body><canvas id="c"></canvas>
+<script type="module">
+// ---------------------------------------------------------------------------
+// Thermal camera, frame 0. The style is a sensor picture, not a 3D set to walk
+// around, so the frame is painted at 1:1 on a 2D canvas and shown edge to edge.
+// Left of the split: the ordinary night (visible light). Right of it: the same
+// place as the radiometric camera reads it - temperature mapped through one
+// iron palette, one scale, with the camera's own instruments. Every number on
+// screen is measured back out of the sensor buffer, not typed in.
+// ---------------------------------------------------------------------------
+const W = 1280, H = 720, SS = 2;
+const p = new URLSearchParams(location.search);
+const t = Number(p.get("t") || 0);
+window.addEventListener("error", (e) => {
+  document.title = "JS ERROR: " + (e.message || e.error);
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${e.message}</pre>`);
+});
+
+const out = document.getElementById("c");
+out.width = W; out.height = H;
+const o = out.getContext("2d");
+const work = document.createElement("canvas");
+work.width = W * SS; work.height = H * SS;
+const g = work.getContext("2d");
+g.scale(SS, SS);
+
+// --- one palette, one scale -------------------------------------------------
+const PAL = ["#000008", "#120554", "#4D0894", "#991294", "#DB3352", "#FA7812", "#FFBF21", "#FFFADB"]
+  .map((h) => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)]);
+const TMIN = -15.0, TMAX = 38.0, THR = 33.4;
+const ISO = [0x2B, 0xD1, 0x4A];
+const SPLIT = 300;
+const LUT = new Uint8Array(256 * 3);
+for (let k = 0; k < 256; k++) {
+  const q = (k / 255) * (PAL.length - 1), i = Math.min(PAL.length - 2, Math.floor(q)), fr = q - i;
+  for (let c = 0; c < 3; c++) LUT[k * 3 + c] = Math.round(PAL[i][c] + (PAL[i + 1][c] - PAL[i][c]) * fr);
+}
+function palRGB(f) {
+  const q = Math.max(0, Math.min(1, f)) * (PAL.length - 1), i = Math.min(PAL.length - 2, Math.floor(q)), fr = q - i;
+  return [PAL[i][0] + (PAL[i + 1][0] - PAL[i][0]) * fr,
+          PAL[i][1] + (PAL[i + 1][1] - PAL[i][1]) * fr,
+          PAL[i][2] + (PAL[i + 1][2] - PAL[i][2]) * fr].map(Math.round);
+}
+
+// --- deterministic sensor ---------------------------------------------------
+const SW = 320, SH = 180;                    // 320x240 class, cropped to 16:9
+let seed = 0x9E3779B9 >>> 0;
+const rnd = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296);
+const colOff = new Float32Array(SW), rowOff = new Float32Array(SH);
+for (let i = 0; i < SW; i++) colOff[i] = (rnd() - 0.5) * 0.34;   // fixed column stripes
+for (let j = 0; j < SH; j++) rowOff[j] = (rnd() - 0.5) * 0.10;
+
+const ss = (a, b, x) => { const u = Math.min(1, Math.max(0, (x - a) / (b - a))); return u * u * (3 - 2 * u); };
+const mix = (a, b, u) => a + (b - a) * u;
+function blob(x, y, cx, cy, rx, ry, tc, T) {
+  const dx = (x - cx) / rx, dy = (y - cy) / ry;
+  const d = Math.sqrt(dx * dx + dy * dy);
+  return mix(T, tc, 1 - ss(0.80, 1.14, d));
+}
+
+// Surface temperature model: steady-state wall, stud bridges as bands, a
+// radiator patch, glass that mirrors the cold sky, a leak round the door, a
+// vent plume, and the cat's own body heat. Values in degrees C.
+function tempAt(x, y) {
+  let T;
+  if (y < 108) T = -11.4 + 0.5 * (y / 108);                  // cold overcast sky
+  else if (y < 130) T = -6.4;                                 // eave / soffit
+  else if (y < 576) {
+    T = -4.2 + 2.4 * ((y - 130) / 446);                       // wall: colder at the top
+    if ((x % 96) < 15) T += 0.85;                             // studs = thermal bridges
+    T += 1.7 * ss(430, 458, y) * (1 - ss(552, 574, y)) * ss(492, 520, x) * (1 - ss(738, 766, x));
+    if (x > 778 && x < 1062 && y > 188 && y < 408) {          // window: frame warm, glass cold
+      const e = Math.min(x - 778, 1062 - x, y - 188, 408 - y);
+      T = e < 13 ? 1.7 : (-11.2 + 1.9 * (y - 201) / 194);
+      if (Math.abs(x - 920) < 5) T = 1.2;                     // mullion
+    }
+    if (x > 770 && x < 1070 && y >= 408 && y < 421) T = 2.7;  // sill
+    if (x > 230 && x < 450 && y > 258 && y < 576) {           // door
+      const e = Math.min(x - 230, 450 - x, y - 258, 576 - y);
+      T = e < 8 ? 0.7 : -1.5;
+      if (y > 560) T = 10.2;                                  // warm air escaping under the leaf
+      if (x < 239 || x > 441) T = 6.0;                        // warm gasket at the jambs
+      if (x > 424 && x < 440 && y > 462 && y < 482) T = -8.6; // steel handle mirrors the sky
+    }
+    if (x > 1126 && x < 1148) T = -13.6;                      // bare galvanised pipe
+    if (x > 546 && x < 592 && y > 238 && y < 270) T = 28.2;   // vent outlet
+  } else {
+    T = -5.7 + 0.5 * ((y - 576) / 144) + 0.45 * Math.sin(x * 0.031 + y * 0.017) * Math.sin(x * 0.011 - y * 0.023);
+    T += 0.9 * ss(360, 392, x) * (1 - ss(930, 970, x)) * (0.35 + 0.65 * ss(608, 652, y));
+  }
+  if (y < 272) {                                              // exhaust plume, warmer than wall
+    const h = 272 - y;
+    const cx = 569 + 4.5 * Math.sin(y * 0.085) + 2.2 * Math.sin(y * 0.31);
+    const w = 13 + h * 0.115;
+    const core = Math.exp(-((x - cx) * (x - cx)) / (w * w)) * Math.exp(-h / 135);
+    if (core > 0.002) T += (9.6 + 18.8 * core - T) * Math.min(1, core * 1.5);
+  }
+  // heat ghosts on the path, then the animal's halo and body
+  for (const [px, py] of [[566, 644], [522, 652], [478, 660], [434, 666]])
+    T += 3.0 * Math.exp(-(((x - px) / 10) ** 2 + ((y - py) / 6) ** 2));
+  T += 2.6 * Math.exp(-(((x - 666) / 76) ** 2 + ((y - 598) / 58) ** 2));
+  T = blob(x, y, 666, 586, 46, 36, 29.6, T);   // body
+  T = blob(x, y, 700, 596, 27, 28, 29.2, T);   // haunch
+  T = blob(x, y, 650, 575, 22, 26, 30.8, T);   // chest
+  T = blob(x, y, 644, 618, 7, 18, 29.4, T);    // forelegs
+  T = blob(x, y, 662, 620, 7, 18, 29.2, T);
+  T = blob(x, y, 633, 536, 20, 19, 33.0, T);   // head
+  T = blob(x, y, 616, 514, 6, 12, 31.4, T);    // ears
+  T = blob(x, y, 649, 512, 6, 12, 31.2, T);
+  T = blob(x, y, 630, 543, 7, 6, 33.8, T);     // muzzle: the hot spot
+  for (let k = 0; k <= 12; k++) {              // tail, continuous
+    const u = k / 12, a = (1 - u) * (1 - u), b = 2 * (1 - u) * u, c = u * u;
+    T = blob(x, y, a * 702 + b * 740 + c * 748, a * 608 + b * 630 + c * 590, 6.2, 6.2, 27.6, T);
+  }
+  return T;
+}
+
+const temp = new Float32Array(SW * SH);
+for (let j = 0; j < SH; j++) for (let i = 0; i < SW; i++) {
+  const x = ((i + 0.5) / SW) * W, y = ((j + 0.5) / SH) * H;
+  let v = tempAt(x, y);
+  v += (rnd() + rnd() - 1) * 0.34 + colOff[i] + rowOff[j];   // temporal + fixed pattern
+  const nx = (i / (SW - 1)) * 2 - 1, ny = (j / (SH - 1)) * 2 - 1;
+  v -= 0.62 * (nx * nx + ny * ny);                            // lens shading
+  temp[j * SW + i] = v;
+}
+
+// Sensor read-back: all measurements come from this buffer.
+function medSpot(sx, sy) {
+  const ci = Math.round((sx / W) * SW), cj = Math.round((sy / H) * SH), vals = [];
+  for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) {
+    const i = Math.min(SW - 1, Math.max(0, ci + di)), j = Math.min(SH - 1, Math.max(0, cj + dj));
+    vals.push(temp[j * SW + i]);
+  }
+  vals.sort((a, b) => a - b);
+  return vals[vals.length >> 1];
+}
+function boxStat(x0, y0, x1, y1) {
+  const i0 = Math.max(0, Math.floor((x0 / W) * SW)), i1 = Math.min(SW - 1, Math.floor((x1 / W) * SW));
+  const j0 = Math.max(0, Math.floor((y0 / H) * SH)), j1 = Math.min(SH - 1, Math.floor((y1 / H) * SH));
+  let sum = 0, n = 0, mx = -999;
+  for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+    const v = temp[j * SW + i]; sum += v; n++; if (v > mx) mx = v;
+  }
+  return { avg: sum / n, max: mx };
+}
+let hot = 0;
+for (let k = 1; k < temp.length; k++) if (temp[k] > temp[hot]) hot = k;
+const hotX = ((hot % SW) + 0.5) / SW * W, hotY = (Math.floor(hot / SW) + 0.5) / SH * H;
+const spotVal = medSpot(400, 569);
+const win = boxStat(780, 190, 1062, 406);
+
+// Iron palette, with the isotherm owning one colour outside it.
+const sc = document.createElement("canvas");
+sc.width = SW; sc.height = SH;
+const sctx = sc.getContext("2d");
+const id = sctx.createImageData(SW, SH);
+for (let k = 0; k < SW * SH; k++) {
+  const v = temp[k], f = Math.max(0, Math.min(1, (v - TMIN) / (TMAX - TMIN)));
+  const q = Math.round(f * 255) * 3;
+  const rgb = v > THR ? ISO : [LUT[q], LUT[q + 1], LUT[q + 2]];
+  id.data[k * 4] = rgb[0]; id.data[k * 4 + 1] = rgb[1]; id.data[k * 4 + 2] = rgb[2]; id.data[k * 4 + 3] = 255;
+}
+sctx.putImageData(id, 0, 0);
+
+// ---------------------------------------------------------------------------
+// 1. The visible picture. A cold night, one porch lamp, a brick wall, frost.
+//    It has to hold up on its own; the heat is only as strong as this baseline.
+// ---------------------------------------------------------------------------
+function lcg(s) { let x = s >>> 0; return () => ((x = (Math.imul(x, 1664525) + 1013904223) >>> 0) / 4294967296); }
+function visible() {
+  let gr = g.createLinearGradient(0, 0, 0, 130);
+  gr.addColorStop(0, "#060911"); gr.addColorStop(1, "#101827");
+  g.fillStyle = gr; g.fillRect(0, 0, W, 130);
+  g.fillStyle = "#0a0d13"; g.fillRect(0, 108, W, 30);
+  gr = g.createLinearGradient(0, 130, 0, 576);
+  gr.addColorStop(0, "#1a2130"); gr.addColorStop(0.55, "#232c3b"); gr.addColorStop(1, "#2b3443");
+  g.fillStyle = gr; g.fillRect(0, 130, W, 446);                  // brick wall
+  gr = g.createLinearGradient(0, 108, 0, 150);
+  gr.addColorStop(0, "rgba(8,10,14,0.85)"); gr.addColorStop(1, "rgba(8,10,14,0)");
+  g.fillStyle = gr; g.fillRect(0, 108, W, 42);                   // soft eave shadow, not a bar
+  gr = g.createLinearGradient(0, 130, 0, 430);
+  gr.addColorStop(0, "rgba(70,95,130,0.12)"); gr.addColorStop(1, "rgba(70,95,130,0)");
+  g.fillStyle = gr; g.fillRect(0, 130, W, 300);                  // cold sky fill on the wall
+  for (let y = 146; y < 576; y += 16) {
+    g.strokeStyle = "rgba(6,8,12,0.55)"; g.lineWidth = 1;
+    g.beginPath(); g.moveTo(0, y + 0.5); g.lineTo(W, y + 0.5); g.stroke();
+    const off = (((y - 146) / 16) | 0) % 2 ? 24 : 0;
+    g.strokeStyle = "rgba(6,8,12,0.34)";
+    for (let x = off; x < W; x += 48) { g.beginPath(); g.moveTo(x + 0.5, y - 15); g.lineTo(x + 0.5, y); g.stroke(); }
+  }
+  gr = g.createLinearGradient(0, 500, 0, 576);
+  gr.addColorStop(0, "rgba(160,180,200,0)"); gr.addColorStop(1, "rgba(160,180,200,0.07)");
+  g.fillStyle = gr; g.fillRect(0, 500, W, 76);                   // frost creeping up the wall
+  // door (the split cuts it in half)
+  g.fillStyle = "#0d0a08"; g.fillRect(228, 256, 224, 322);
+  g.fillStyle = "#050403"; g.fillRect(236, 264, 208, 312);
+  gr = g.createLinearGradient(238, 266, 442, 574);
+  gr.addColorStop(0, "#3b2617"); gr.addColorStop(1, "#1e140c");
+  g.fillStyle = gr; g.fillRect(238, 266, 204, 308);
+  for (let x = 272; x < 442; x += 34) { g.fillStyle = "rgba(0,0,0,0.35)"; g.fillRect(x, 266, 1.5, 308); }
+  g.strokeStyle = "rgba(0,0,0,0.45)"; g.lineWidth = 2;
+  g.strokeRect(258, 290, 76, 110); g.strokeRect(348, 290, 76, 110);
+  g.strokeRect(258, 420, 76, 120); g.strokeRect(348, 420, 76, 120);
+  g.fillStyle = "#4a463f"; g.fillRect(424, 462, 8, 20);
+  g.fillStyle = "#8d8679"; g.fillRect(425, 463, 2, 18);
+  g.fillStyle = "rgba(255,190,110,0.9)"; g.fillRect(238, 568, 204, 3);
+  gr = g.createRadialGradient(320, 584, 2, 320, 584, 80);
+  gr.addColorStop(0, "rgba(255,170,90,0.28)"); gr.addColorStop(1, "rgba(255,150,70,0)");
+  g.fillStyle = gr; g.fillRect(238, 540, 204, 80);               // light spilling under the leaf
+  // porch lamp
+  gr = g.createRadialGradient(185, 222, 6, 185, 222, 260);
+  gr.addColorStop(0, "rgba(255,220,170,0.62)"); gr.addColorStop(0.22, "rgba(255,184,108,0.26)"); gr.addColorStop(1, "rgba(255,160,80,0)");
+  g.fillStyle = gr; g.fillRect(0, 130, 500, 446);
+  g.fillStyle = "#0a0908"; g.fillRect(186, 186, 4, 10);
+  g.fillStyle = "#0a0908"; g.fillRect(176, 194, 26, 12);
+  g.fillStyle = "#171310"; g.fillRect(172, 206, 34, 4);
+  gr = g.createRadialGradient(189, 210, 0, 189, 210, 26);
+  gr.addColorStop(0, "rgba(255,235,190,0.95)"); gr.addColorStop(0.25, "rgba(255,200,130,0.5)"); gr.addColorStop(1, "rgba(255,180,100,0)");
+  g.fillStyle = gr; g.fillRect(160, 184, 60, 52);
+  g.fillStyle = "#ffe7b8"; g.fillRect(181, 207, 16, 3);
+  // ground
+  gr = g.createLinearGradient(0, 576, 0, 720);
+  gr.addColorStop(0, "#0f1814"); gr.addColorStop(1, "#080d0b");
+  g.fillStyle = gr; g.fillRect(0, 576, W, 144);
+  const rg = lcg(7721);
+  for (let k = 0; k < 1400; k++) {
+    const x = rg() * W, y = 576 + rg() * 144;
+    if (rg() > 0.70) { g.fillStyle = `rgba(178,198,208,${0.04 + rg() * 0.10})`; g.fillRect(x, y, 1.8, 1); }
+    else { g.fillStyle = `rgba(34,62,42,${0.06 + rg() * 0.12})`; g.fillRect(x, y, 2, 1); }
+  }
+  gr = g.createRadialGradient(250, 610, 4, 250, 610, 170);
+  gr.addColorStop(0, "rgba(255,180,100,0.16)"); gr.addColorStop(1, "rgba(255,160,80,0)");
+  g.fillStyle = gr; g.fillRect(80, 560, 340, 160);
+  g.fillStyle = "#070b08";
+  for (const [x, y, r] of [[78, 548, 34], [108, 540, 26], [56, 556, 24], [96, 566, 30], [128, 558, 20]]) {
+    g.beginPath(); g.ellipse(x, y, r, r * 0.8, 0, 0, 7); g.fill();
+  }
+  g.strokeStyle = "rgba(255,180,110,0.22)"; g.lineWidth = 1.6;
+  g.beginPath(); g.arc(108, 540, 26, -0.9, 0.6); g.stroke();
+  // film grain, fixed
+  const nc = document.createElement("canvas"); nc.width = 320; nc.height = 180;
+  const nctx = nc.getContext("2d"), ni = nctx.createImageData(320, 180), nr = lcg(31415);
+  for (let k = 0; k < 320 * 180; k++) {
+    const v = 128 + (nr() - 0.5) * 120;
+    ni.data[k * 4] = ni.data[k * 4 + 1] = ni.data[k * 4 + 2] = v; ni.data[k * 4 + 3] = 255;
+  }
+  nctx.putImageData(ni, 0, 0);
+  g.globalAlpha = 0.05; g.globalCompositeOperation = "overlay";
+  g.drawImage(nc, 0, 0, W, H);
+  g.globalAlpha = 1; g.globalCompositeOperation = "source-over";
+}
+
+// ---------------------------------------------------------------------------
+// 2. Composite: visible left of the split, thermal right of it.
+//    The sensor image is blown up from 320x180 with bilinear optics; the noise
+//    and fixed patterns are already in it.
+// ---------------------------------------------------------------------------
+visible();
+g.save();
+g.beginPath(); g.rect(SPLIT, 0, W - SPLIT, H); g.clip();
+g.imageSmoothingEnabled = true; g.imageSmoothingQuality = "high";
+g.drawImage(sc, 0, 0, W, H);
+g.restore();
+let sg = g.createLinearGradient(SPLIT, 0, SPLIT + 36, 0);
+sg.addColorStop(0, "rgba(255,238,214,0.13)"); sg.addColorStop(1, "rgba(255,238,214,0)");
+g.fillStyle = sg; g.fillRect(SPLIT, 0, 36, H);
+g.fillStyle = "rgba(255,238,214,0.16)"; g.fillRect(SPLIT - 3, 0, 8, H);
+g.fillStyle = "rgba(255,252,244,0.92)"; g.fillRect(SPLIT - 0.5, 0, 1.4, H);
+
+// ---------------------------------------------------------------------------
+// 3. The camera's instruments. White with a dark halo; the isotherm alone is
+//    green. Readings are the measured values from the buffer above.
+// ---------------------------------------------------------------------------
+const MONO = '"Cascadia Mono", Consolas, "Courier New", monospace';
+const SANS = '"Microsoft YaHei", "Noto Sans SC", Inter, sans-serif';
+function txt(str, x, y, size = 14, color = "#fff", align = "left", sans = false) {
+  g.font = `${size}px ${sans ? SANS : MONO}`;
+  g.textAlign = align; g.textBaseline = "alphabetic"; g.lineJoin = "round";
+  g.strokeStyle = "rgba(0,0,0,0.82)"; g.lineWidth = Math.max(3, size * 0.22);
+  g.strokeText(str, x, y);
+  g.fillStyle = color; g.fillText(str, x, y);
+}
+function cross(x, y, r = 10) {
+  const s = [[x - r, y, x - r * 0.35, y], [x + r * 0.35, y, x + r, y], [x, y - r, x, y - r * 0.35], [x, y + r * 0.35, x, y + r]];
+  g.lineCap = "round";
+  for (const [lw, col] of [[3.4, "rgba(0,0,0,0.8)"], [1.2, "rgba(255,255,255,0.95)"]]) {
+    g.strokeStyle = col; g.lineWidth = lw; g.beginPath();
+    for (const v of s) { g.moveTo(v[0], v[1]); g.lineTo(v[2], v[3]); } g.stroke();
+  }
+  g.beginPath(); g.arc(x, y, 3.2, 0, 7); g.strokeStyle = "rgba(255,255,255,0.8)"; g.lineWidth = 1; g.stroke();
+}
+function brackets(x0, y0, x1, y1, len = 16) {
+  const s = [[x0, y0 + len, x0, y0, x0 + len, y0], [x1 - len, y0, x1, y0, x1, y0 + len],
+             [x0, y1 - len, x0, y1, x0 + len, y1], [x1 - len, y1, x1, y1, x1, y1 - len]];
+  g.strokeStyle = "rgba(255,255,255,0.30)"; g.lineWidth = 1;
+  g.strokeRect(x0, y0, x1 - x0, y1 - y0);
+  g.lineCap = "square";
+  for (const [lw, col] of [[3.4, "rgba(0,0,0,0.8)"], [1.5, "rgba(255,255,255,0.9)"]]) {
+    g.strokeStyle = col; g.lineWidth = lw; g.beginPath();
+    for (const v of s) { g.moveTo(v[0], v[1]); g.lineTo(v[2], v[3]); } g.stroke();
+  }
+}
+function leader(x0, y0, x1, y1) {
+  g.lineCap = "round"; g.lineWidth = 3; g.strokeStyle = "rgba(0,0,0,0.75)";
+  g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y1); g.stroke();
+  g.lineWidth = 1; g.strokeStyle = "rgba(255,255,255,0.85)"; g.stroke();
+}
+
+// colour scale, right edge
+const bx = 1204, by = 150, bw = 20, bh = 420;
+for (let k = 0; k < bh; k++) {
+  const c = palRGB(1 - k / (bh - 1));
+  g.fillStyle = `rgb(${c[0]},${c[1]},${c[2]})`;
+  g.fillRect(bx, by + k, bw, 1);
+}
+g.strokeStyle = "rgba(255,255,255,0.75)"; g.lineWidth = 1; g.strokeRect(bx + 0.5, by + 0.5, bw - 1, bh - 1);
+txt("IRON", bx + bw / 2, by - 12, 14, "#fff", "center");
+txt(TMAX.toFixed(1), bx - 8, by + 13, 14, "#fff", "right");
+txt(((TMAX + TMIN) / 2).toFixed(1), bx - 8, by + bh / 2 + 5, 14, "#fff", "right");
+txt(TMIN.toFixed(1), bx - 8, by + bh, 14, "#fff", "right");
+txt("°C", bx + bw / 2, by + bh + 26, 14, "#fff", "center");
+g.fillStyle = "#2BD14A"; g.fillRect(1088, by + bh + 44, 11, 11);
+txt(`ISO > ${THR.toFixed(1)} °C`, 1105, by + bh + 55, 14, "#2BD14A");
+
+// frame-edge OSD
+txt("VIS", 36, 40, 14);
+txt("IR  320×180   30 Hz", 330, 40, 14);
+txt("EXT  -9.4 °C   RH 72%", 330, 62, 14);
+txt("2026-12-12  02:41:07", 36, 692, 15);
+
+// spot meter: the door-gap leak
+cross(400, 569, 10);
+leader(410, 575, 418, 590);
+txt(`${spotVal.toFixed(1)} °C`, 421, 602, 16);
+txt("门缝", 421, 622, 16, "#fff", "left", true);
+txt("DOOR GAP", 421, 640, 14, "#fff", "left", true);
+txt("ε 0.95", 421, 660, 14);
+
+// box with max/avg: the window, cold because glass mirrors the sky
+brackets(780, 190, 1062, 406);
+txt("窗", 780, 160, 16, "#fff", "left", true);
+txt("WINDOW", 780, 180, 14, "#fff", "left", true);
+txt(`MAX ${win.max.toFixed(1)}   AVG ${win.avg.toFixed(1)}`, 792, 395, 14);
+
+// hot-spot tracker, pinned to the measured hottest sensor pixel
+brackets(hotX - 16, hotY - 16, hotX + 16, hotY + 16, 8);
+g.fillStyle = "rgba(255,255,255,0.9)"; g.beginPath(); g.arc(hotX, hotY, 1.8, 0, 7); g.fill();
+leader(hotX + 16, hotY - 8, hotX + 24, hotY - 15);
+txt(`MAX ${temp[hot].toFixed(1)} °C`, hotX + 27, hotY - 12, 15);
+leader(724, 620, 736, 644);
+txt("猫", 738, 650, 16, "#fff", "left", true);
+txt("CAT", 738, 668, 14, "#fff", "left", true);
+
+// ---------------------------------------------------------------------------
+// 4. Export the frame and read its exposure back from the pixels.
+// ---------------------------------------------------------------------------
+o.drawImage(work, 0, 0, W, H);
+const px = o.getImageData(0, 0, W, H).data;
+let sum = 0, clip = 0, dark = 0;
+for (let i = 0; i < px.length; i += 4) {
+  const lum = (0.2126 * px[i] + 0.7152 * px[i + 1] + 0.0722 * px[i + 2]) / 255;
+  sum += lum;
+  if (px[i] > 250 && px[i + 1] > 250 && px[i + 2] > 250) clip += 1;
+  if (lum < 8 / 255) dark += 1;
+}
+const n = W * H;
+document.title = `t=${t} mean:${(sum / n).toFixed(4)} clip:${(clip / n).toFixed(4)} dark:${(dark / n).toFixed(4)}`;
+const div = document.createElement("div");
+div.id = "frame";
+div.textContent = out.toDataURL("image/png");
+document.body.appendChild(div);
+</script></body></html>

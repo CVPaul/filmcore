@@ -1,0 +1,606 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>html,body{margin:0;background:#000;overflow:hidden}canvas{display:block}</style>
+<script type="importmap">
+{ "imports": {
+  "three": "/three/build/three.module.js",
+  "three/addons/": "/three/examples/jsm/"
+} }
+</script>
+</head>
+<body><canvas id="c"></canvas>
+<script type="module">
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+
+const W = 1280, H = 720;
+const p = new URLSearchParams(location.search);
+const t = Number(p.get("t") || 0);        // seconds into the shot
+const set = p.get("set") || "/film/sets/hall.glb";
+
+if (set.includes("papercut-red")) {
+  // ==========================================================================
+  // Red window-flower paper-cut (红色窗花), frame 0.
+  // Every visible thing is a sheet of paper laid on another: jointed red cut-outs
+  // on indigo-dyed paper, with the cut itself doing the drawing. The craft is flat
+  // by nature, so the picture is drawn here with Canvas 2D and carried by an
+  // orthographic camera. No textures and no vector strokes: holes are the line.
+  // ==========================================================================
+  const W2 = 1280, H2 = 720, TAU = Math.PI * 2;
+  let seed = 0x1a9e5e;
+  const rand = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
+  const rnd = (a, b) => a + (b - a) * rand();
+
+  const RED = "#d2201f", RED_HI = "#dc2e22", RED_DEEP = "#a51414", RED_PALE = "#e6583f";
+  const BANNER = "#771310", CREAM = "#f2e0b6";
+  const WALL = "#172441", LATTICE = "#101a33", FRAME = "#0e1830", FLOOR = "#0b1426";
+  const INDIGO = "#24345c", INDIGO_2 = "#2c3f6a";
+
+  const page = document.createElement("canvas");
+  page.width = W2; page.height = H2;
+  const g = page.getContext("2d");
+  const cv = (w, h) => { const c = document.createElement("canvas"); c.width = w; c.height = h; return c; };
+  const path = (c, pts, close = true) => {
+    c.beginPath(); c.moveTo(pts[0][0], pts[0][1]);
+    for (let i = 1; i < pts.length; i++) c.lineTo(pts[i][0], pts[i][1]);
+    if (close) c.closePath();
+  };
+  const curve = (a, b, c, n = 8) => {
+    const out = [];
+    for (let i = 0; i <= n; i++) {
+      const t = i / n, u = 1 - t;
+      out.push([u * u * a[0] + 2 * u * t * b[0] + t * t * c[0], u * u * a[1] + 2 * u * t * b[1] + t * t * c[1]]);
+    }
+    return out;
+  };
+  const shade = (col, f) => {
+    const n = parseInt(col.slice(1), 16);
+    return `rgb(${Math.min(255, ((n >> 16) & 255) * f) | 0},${Math.min(255, ((n >> 8) & 255) * f) | 0},${Math.min(255, (n & 255) * f) | 0})`;
+  };
+  const zigzag = (a, b, n, depth) => {
+    const out = [], dx = b[0] - a[0], dy = b[1] - a[1], len = Math.hypot(dx, dy);
+    const nx = -dy / len, ny = dx / len;
+    for (let i = 0; i <= n * 2; i++) {
+      const t = i / (n * 2), s = (i % 2 ? 1 : -1) * depth * (i === 0 || i === n * 2 ? 0 : 1);
+      out.push([a[0] + dx * t + nx * s, a[1] + dy * t + ny * s]);
+    }
+    return out;
+  };
+  const limb = (a, b, w1, w2) => {
+    const dx = b[0] - a[0], dy = b[1] - a[1], l = Math.hypot(dx, dy), nx = -dy / l, ny = dx / l;
+    return [[a[0] + nx * w1, a[1] + ny * w1], [b[0] + nx * w2, b[1] + ny * w2], [b[0] - nx * w2, b[1] - ny * w2], [a[0] - nx * w1, a[1] - ny * w1]];
+  };
+  const lens = (c, x, y, w, h, flip = 1) => {
+    const hw = w / 2, hh = (h / 2) * flip;
+    c.beginPath(); c.moveTo(x - hw, y); c.quadraticCurveTo(x, y - hh, x + hw, y);
+    c.quadraticCurveTo(x, y + hh, x - hw, y); c.closePath();
+  };
+  const punch = (c, fn) => { c.save(); c.globalCompositeOperation = "destination-out"; fn(c); c.restore(); };
+  const mottle = (c, x0, y0, w, h, dark = "rgba(74,6,6,0.07)", light = "rgba(255,180,150,0.06)") => {
+    c.save(); c.globalCompositeOperation = "source-atop";
+    for (let i = 0; i < 240; i++) {
+      c.fillStyle = rand() < 0.5 ? dark : light;
+      c.beginPath(); c.ellipse(x0 + rnd(0, w), y0 + rnd(0, h), rnd(2, 16), rnd(1, 8), rnd(0, TAU), 0, TAU); c.fill();
+    }
+    c.restore();
+  };
+
+  // One cut piece of paper: shadow on the sheet below, folded-paper thickness,
+  // a light rim upper-left, a dark cut face lower-right, and the inset contour
+  // that separates red-on-red overlaps (the double outline of the craft).
+  function paper(c, pts, col, o = {}) {
+    const sh = o.shadow ?? 3, blur = o.blur ?? 2.5, alpha = o.alpha ?? 0.34;
+    c.save(); c.filter = `blur(${blur}px)`; c.globalAlpha = alpha; c.fillStyle = "#000";
+    c.translate(sh, sh * 1.35); path(c, pts); c.fill(); c.restore();
+    for (let k = 2; k >= 1; k--) {
+      c.save(); c.fillStyle = shade(col, 0.62); c.translate(k * 1.1, k * 1.4); path(c, pts); c.fill(); c.restore();
+    }
+    c.fillStyle = col; path(c, pts); c.fill();
+    c.save(); path(c, pts); c.clip();
+    c.lineWidth = 2.4; c.strokeStyle = "rgba(255,226,178,0.35)";
+    c.save(); c.translate(-1.1, -1.1); path(c, pts); c.stroke(); c.restore();
+    c.lineWidth = 2.6; c.strokeStyle = "rgba(46,4,4,0.34)";
+    c.save(); c.translate(1.2, 1.5); path(c, pts); c.stroke(); c.restore();
+    if (o.contour !== false) { c.lineWidth = 4.6; c.strokeStyle = "rgba(96,10,8,0.5)"; path(c, pts); c.stroke(); }
+    c.restore();
+  }
+  function stamp(c, img, x, y, rot = 0, shadow = 6, alpha = 0.42) {
+    const w = img.width, h = img.height;
+    c.save(); c.translate(x, y); c.rotate(rot);
+    c.save(); c.filter = "blur(4px) brightness(0)"; c.globalAlpha = alpha;
+    c.drawImage(img, -w / 2 + shadow, -h / 2 + shadow, w, h); c.restore();
+    for (let k = 2; k >= 1; k--) {
+      c.save(); c.filter = "brightness(0.45)"; c.globalAlpha = 0.55;
+      c.drawImage(img, -w / 2 + k * 1.4, -h / 2 + k * 1.8, w, h); c.restore();
+    }
+    c.drawImage(img, -w / 2, -h / 2, w, h);
+    c.restore();
+  }
+
+  // ---------------------------------------------------------------- wall sheet
+  g.fillStyle = WALL; g.fillRect(0, 0, W2, H2);
+  for (let i = 0; i < 340; i++) {
+    g.fillStyle = `rgba(${rand() < 0.55 ? "8,14,30" : "66,82,124"},${rnd(0.02, 0.075)})`;
+    g.beginPath(); g.ellipse(rnd(0, W2), rnd(0, H2), rnd(18, 170), rnd(8, 58), rnd(0, TAU), 0, TAU); g.fill();
+  }
+  // faint fold seams in the dyed sheet: true to a folded paper ground
+  g.save(); g.strokeStyle = "rgba(96,116,170,0.05)"; g.lineWidth = 1;
+  for (let i = 0; i < 5; i++) { const x = 90 + i * 275 + rnd(-30, 30); g.beginPath(); g.moveTo(x, 0); g.lineTo(x + rnd(-12, 12), H2); g.stroke(); }
+  g.restore();
+
+  // ---------------------------------------------------------------- window flower
+  const WX = 430, WY = 308, WR = 208;
+
+  // The rosette (团花): one 45-degree wedge, mirrored eight times. Rings alternate
+  // yang (red lines left) and yin (lines cut away); every hole lets the window through.
+  function makeRosette(R) {
+    const S = Math.ceil(R * 2 + 16), c = cv(S, S), q = c.getContext("2d"), m = S / 2;
+    q.translate(m, m);
+    // outer ring with a sawtooth cut rim
+    q.beginPath();
+    const NO = 96;
+    for (let i = 0; i <= NO; i++) {
+      const a = (i / NO) * TAU, r = R - (i % 2 ? R * 0.055 : 0);
+      const x = Math.cos(a) * r, y = Math.sin(a) * r;
+      i ? q.lineTo(x, y) : q.moveTo(x, y);
+    }
+    q.closePath();
+    q.moveTo(R * 0.855, 0); q.arc(0, 0, R * 0.855, 0, TAU, true);
+    q.fillStyle = RED; q.fill("evenodd");
+    // middle band
+    q.beginPath(); q.arc(0, 0, R * 0.84, 0, TAU);
+    q.moveTo(R * 0.60, 0); q.arc(0, 0, R * 0.60, 0, TAU, true);
+    q.fillStyle = RED; q.fill("evenodd");
+    // inner flower, eight petals joined at the coin
+    for (let i = 0; i < 8; i++) {
+      q.save(); q.rotate((i * TAU) / 8);
+      q.beginPath(); q.moveTo(R * 0.10, 0);
+      q.bezierCurveTo(R * 0.22, -R * 0.13, R * 0.48, -R * 0.15, R * 0.555, 0);
+      q.bezierCurveTo(R * 0.48, R * 0.15, R * 0.22, R * 0.13, R * 0.10, 0);
+      q.closePath(); q.fillStyle = RED; q.fill();
+      q.restore();
+    }
+    // coin
+    q.beginPath(); q.arc(0, 0, R * 0.115, 0, TAU); q.fillStyle = RED; q.fill();
+    mottle(q, -m, -m, S, S);
+    // cut away: petal lenses, round holes, petal slits, coin square
+    punch(q, (p) => {
+      p.fillStyle = "#000";
+      for (let i = 0; i < 8; i++) {
+        p.save(); p.rotate((i * TAU) / 8);
+        p.beginPath(); p.moveTo(R * 0.63, 0);
+        p.quadraticCurveTo(R * 0.72, -R * 0.075, R * 0.81, 0);
+        p.quadraticCurveTo(R * 0.72, R * 0.075, R * 0.63, 0); p.fill();
+        p.beginPath(); p.moveTo(R * 0.24, 0);
+        p.quadraticCurveTo(R * 0.34, -R * 0.075, R * 0.47, 0);
+        p.quadraticCurveTo(R * 0.34, R * 0.075, R * 0.24, 0); p.fill();
+        p.restore();
+        p.save(); p.rotate((i * TAU) / 8 + TAU / 16);
+        p.beginPath(); p.arc(R * 0.72, 0, R * 0.035, 0, TAU); p.fill();
+        p.beginPath(); p.arc(R * 0.50, 0, R * 0.028, 0, TAU); p.fill();
+        p.restore();
+      }
+      p.fillRect(-R * 0.055, -R * 0.055, R * 0.11, R * 0.11);
+      for (let i = 0; i < 8; i++) {
+        p.save(); p.rotate((i * TAU) / 8 + TAU / 16); p.fillRect(R * 0.18, -1.6, R * 0.30, 3.2); p.restore();
+      }
+    });
+    // creases left by the eight-fold: keep them, they are true to the craft
+    q.save(); q.globalCompositeOperation = "source-atop";
+    q.strokeStyle = "rgba(92,10,8,0.30)"; q.lineWidth = 1;
+    for (let i = 0; i < 8; i++) {
+      q.save(); q.rotate((i * TAU) / 8);
+      q.beginPath(); q.moveTo(R * 0.13, 0); q.lineTo(R * 0.965, 0); q.stroke(); q.restore();
+    }
+    q.restore();
+    return c;
+  }
+  const rosette = makeRosette(188);
+
+  // ---------------------------------------------------------------- floor sheet
+  const floorPts = [];
+  for (let x = -20; x <= 1300; x += 26) floorPts.push([x, 560 + Math.sin(x * 0.013) * 7 + Math.sin(x * 0.031 + 1.7) * 3]);
+  floorPts.push([1300, 740], [-20, 740]);
+  g.save(); g.fillStyle = "#1c2b4c"; g.translate(-2, -4); path(g, floorPts); g.fill(); g.restore();
+  g.save(); g.filter = "blur(4px)"; g.globalAlpha = 0.5; g.fillStyle = "#000"; g.translate(0, 7); path(g, floorPts); g.fill(); g.restore();
+  g.fillStyle = FLOOR; path(g, floorPts); g.fill();
+  // three cut notches in the floor edge
+  g.save(); g.fillStyle = "#0f1a31";
+  for (let i = 0; i < 3; i++) {
+    const x = 760 + i * 90;
+    g.beginPath(); g.moveTo(x, 560); g.quadraticCurveTo(x + 16, 548, x + 34, 560); g.closePath(); g.fill();
+  }
+  g.restore();
+
+  // the rosette's hole-mask, squashed onto the floor and added with lighter
+  const proj = cv(rosette.width, rosette.height), pg = proj.getContext("2d");
+  pg.fillStyle = "#f7e3b8"; pg.beginPath(); pg.arc(proj.width / 2, proj.height / 2, proj.width / 2 - 4, 0, TAU); pg.fill();
+  pg.globalCompositeOperation = "destination-out"; pg.drawImage(rosette, 0, 0);
+  g.save(); g.globalCompositeOperation = "lighter"; g.globalAlpha = 0.24;
+  g.translate(468, 612); g.rotate(-0.08); g.scale(1.02, 0.24); g.filter = "blur(2px)";
+  g.drawImage(proj, -proj.width / 2, -proj.height / 2); g.restore();
+
+  // ---------------------------------------------------------------- the lit window
+  // paper thickness of the frame, behind everything else in the window
+  g.save(); g.fillStyle = "#1a2a4c"; g.beginPath(); g.arc(WX - 2, WY - 3, 244, 0, TAU); g.fill(); g.restore();
+  const spill = g.createRadialGradient(WX, WY, WR * 0.8, WX, WY, WR * 1.75);
+  spill.addColorStop(0, "rgba(255,210,140,0.22)"); spill.addColorStop(1, "rgba(255,190,120,0)");
+  g.fillStyle = spill; g.beginPath(); g.arc(WX, WY, WR * 1.75, 0, TAU); g.fill();
+  const glow = g.createRadialGradient(WX - 35, WY - 30, 18, WX, WY, WR);
+  glow.addColorStop(0, "#f7e9c3"); glow.addColorStop(0.72, "#eed7a4"); glow.addColorStop(1, "#d9b877");
+  g.fillStyle = glow; g.beginPath(); g.arc(WX, WY, WR, 0, TAU); g.fill();
+  g.save(); g.beginPath(); g.arc(WX, WY, WR, 0, TAU); g.clip();
+  g.strokeStyle = "rgba(176,126,66,0.10)"; g.lineWidth = 1;
+  for (let r = 26; r < WR; r += 26) { g.beginPath(); g.arc(WX, WY, r, 0, TAU); g.stroke(); }
+  // indigo lattice behind the flower
+  g.fillStyle = LATTICE;
+  for (let i = -2; i <= 2; i++) {
+    g.fillRect(WX + i * 78 - 4, WY - WR, 8, WR * 2);
+    g.fillRect(WX - WR, WY + i * 78 - 4, WR * 2, 8);
+  }
+  g.strokeStyle = "rgba(255,220,170,0.09)"; g.lineWidth = 1;
+  for (let i = -2; i <= 2; i++) {
+    g.strokeRect(WX + i * 78 - 4.5, WY - WR, 9, WR * 2);
+  }
+  g.restore();
+
+  // window frame: a dark ring with a sawtooth inner cut
+  g.beginPath(); g.arc(WX, WY, 242, 0, TAU);
+  const NIN = 112;
+  for (let i = 0; i <= NIN; i++) {
+    const a = (i / NIN) * TAU, r = WR + (i % 2 ? 0 : 8);
+    const x = WX + Math.cos(a) * r, y = WY + Math.sin(a) * r;
+    i ? g.lineTo(x, y) : g.moveTo(x, y);
+  }
+  g.closePath(); g.fillStyle = FRAME; g.fill("evenodd");
+  g.save(); g.strokeStyle = "rgba(130,155,210,0.16)"; g.lineWidth = 1.6;
+  g.beginPath(); g.arc(WX, WY, 241, 0, TAU); g.stroke(); g.restore();
+
+  // the cut flower, pasted a little crooked
+  stamp(g, rosette, WX, WY + 2, -0.045, 7, 0.5);
+
+  // ---------------------------------------------------------------- top-right wall
+  function swallow(x, y, s, rot) {
+    const pts = [[28, -4], [14, -9], [2, -20], [-10, -17], [-20, -7], [-34, -9], [-30, -1], [-42, 7], [-24, 7], [-10, 9], [6, 11], [22, 6]];
+    g.save(); g.translate(x, y); g.rotate(rot); g.scale(s, s);
+    g.save(); g.filter = "blur(3px)"; g.globalAlpha = 0.4; g.fillStyle = "#000"; g.translate(4, 5); path(g, pts); g.fill(); g.restore();
+    g.fillStyle = "#22325a"; path(g, pts); g.fill();
+    g.save(); path(g, pts); g.clip(); g.strokeStyle = "rgba(255,222,172,0.20)"; g.lineWidth = 1.6;
+    g.save(); g.translate(-1, -1); path(g, pts); g.stroke(); g.restore(); g.restore();
+    g.fillStyle = "#0e1830"; g.beginPath(); g.arc(16, -2, 1.6, 0, TAU); g.fill();
+    g.restore();
+  }
+  swallow(1052, 156, 1.0, -0.12);
+  swallow(1162, 118, 0.72, 0.18);
+  // a few cut petals drifting down
+  for (let i = 0; i < 5; i++) {
+    const x = 980 + i * 62 + rnd(-10, 10), y = 300 + rnd(-40, 60), r = rnd(5, 9);
+    g.save(); g.translate(x, y); g.rotate(rnd(0, TAU)); g.fillStyle = i % 2 ? "#2f426e" : "#26365c";
+    for (let k = 0; k < 5; k++) { g.save(); g.rotate((k * TAU) / 5); g.beginPath(); g.ellipse(0, -r * 0.8, r * 0.5, r * 0.85, 0, 0, TAU); g.fill(); g.restore(); }
+    g.restore();
+  }
+
+  // ---------------------------------------------------------------- the cat (background paper)
+  // A separate sheet, so its cut face has real holes rather than erased pixels.
+  const catCv = cv(210, 150), cc = catCv.getContext("2d");
+  cc.translate(-130, -470);
+  const catBody = [[170, 589], [162, 574], [166, 558], [178, 548], [196, 544], [214, 546],
+    [226, 552], [232, 566], [232, 586], [218, 592], [192, 592]];
+  const catHead = [[222, 540], [218, 528], [224, 516], [232, 524], [238, 518], [248, 526],
+    [250, 538], [248, 548], [244, 556], [234, 558], [226, 552]];
+  cc.save(); cc.filter = "blur(3px)"; cc.globalAlpha = 0.42; cc.fillStyle = "#000"; cc.translate(4, 5);
+  path(cc, catBody); cc.fill(); path(cc, catHead); cc.fill(); cc.restore();
+  cc.fillStyle = INDIGO_2; path(cc, catBody); cc.fill(); path(cc, catHead); cc.fill();
+  cc.strokeStyle = INDIGO_2; cc.lineWidth = 8; cc.lineCap = "round";
+  cc.beginPath(); cc.moveTo(174, 584); cc.bezierCurveTo(154, 590, 142, 578, 152, 566);
+  cc.bezierCurveTo(160, 558, 170, 566, 164, 573); cc.stroke();
+  cc.save(); cc.lineWidth = 3; cc.strokeStyle = "rgba(10,18,38,0.55)";
+  path(cc, catBody); cc.stroke(); path(cc, catHead); cc.stroke(); cc.restore();
+  punch(cc, (p) => {
+    p.fillStyle = "#000";
+    p.save(); p.translate(242, 538); p.rotate(0.12); lens(p, 0, 0, 7, 3, 1); p.fill(); p.restore();
+    p.beginPath(); p.arc(250, 542, 1.6, 0, TAU); p.fill();
+    p.beginPath(); p.moveTo(234, 520); p.lineTo(238, 527); p.lineTo(242, 521); p.closePath(); p.fill();
+  });
+  stamp(g, catCv, 235, 545, 0, 5, 0.45);
+
+  // ---------------------------------------------------------------- jointed figure
+  const FIGX = 600, FIGY = 260, FGW = 440, FGH = 380;
+  const figCv = cv(FGW, FGH), f = figCv.getContext("2d");
+  f.translate(-FIGX, -FIGY);
+  const piece = (pts, col, o = {}) => paper(f, pts, col, { shadow: 2.2, blur: 2, ...o });
+
+  // far side first: deeper paper tones
+  piece(limb([906, 500], [930, 550], 13, 9), RED_DEEP);
+  piece(limb([930, 550], [938, 584], 9, 7), RED_DEEP);
+  piece([[928, 583], [958, 589], [957, 599], [930, 597]], RED_DEEP, { contour: false });
+  piece(limb([916, 414], [944, 464], 13, 9), RED_DEEP);
+  piece(limb([944, 464], [940, 500], 9, 7), RED_DEEP);
+  f.fillStyle = RED_DEEP; f.beginPath(); f.arc(938, 505, 7, 0, TAU); f.fill();
+
+  // coat
+  const coat = [[862, 410], ...curve([862, 410], [854, 455], [848, 504], 5),
+    ...zigzag([848, 504], [934, 510], 7, 6), ...curve([934, 510], [940, 462], [928, 414], 5),
+    [910, 402], [882, 400]];
+  piece(coat, RED, { shadow: 3 });
+
+  // near leg and raised arm
+  piece(limb([878, 500], [868, 548], 14, 10), RED_HI);
+  piece(limb([868, 548], [860, 584], 10, 7), RED_HI);
+  piece([[858, 582], [838, 590], [840, 600], [862, 598]], RED_DEEP, { contour: false });
+  piece(limb([868, 414], [810, 392], 15, 10), RED_HI);
+  piece(limb([810, 392], [750, 334], 10, 8), RED_HI);
+  f.fillStyle = RED_PALE; f.beginPath(); f.arc(744, 330, 7, 0, TAU); f.fill();
+
+  // head in profile: forehead, nose, lip, chin, jaw, bun
+  const rel = [[0, -35], [-16, -31], [-25, -20], [-29, -10], [-31, -4], [-38, 0], [-28, 3],
+    [-31, 7], [-27, 10], [-29, 14], [-23, 22], [-12, 27], [0, 29], [9, 27], [12, 33],
+    [22, 33], [24, 16], [30, 10], [36, 0], [34, -12], [24, -24], [10, -33]];
+  piece(rel.map(([x, y]) => [892 + x, 350 + y]), RED_HI, { shadow: 3 });
+
+  // hair: a separate dark-red sheet with a sawtooth fringe
+  const hair = [[861, 336], [865, 326], [874, 319], [886, 315], [898, 316], [910, 321],
+    [920, 330], [928, 341], [930, 350], [926, 358], [920, 358], [918, 350], [912, 342],
+    [904, 336], [894, 332], ...zigzag([894, 332], [861, 336], 6, 4.2)];
+  piece(hair, RED_DEEP, { shadow: 2.2 });
+
+  // collar and scarf tails, one step brighter than the coat
+  piece([[868, 404], [910, 402], [916, 414], [872, 416]], RED_PALE, { shadow: 1.5 });
+  piece([[872, 410], [844, 426], [834, 448], [858, 440], [862, 452], [878, 424]], RED_PALE, { shadow: 2 });
+
+  // grain inside the figure's paper, then cut the face
+  mottle(f, 640, 290, 380, 330, "rgba(88,6,6,0.055)", "rgba(255,190,160,0.05)");
+  punch(f, (p) => {
+    p.fillStyle = "#000";
+    lens(p, 875, 345, 16, 5, 1); p.fill();
+    lens(p, 875, 350.5, 14, 4, -1); p.fill();
+    p.beginPath(); p.arc(874.5, 347.6, 2.4, 0, TAU); p.fill();
+    p.save(); p.translate(872, 339); p.rotate(-0.16); p.beginPath(); p.ellipse(0, 0, 6.5, 1.5, 0, 0, TAU); p.fill(); p.restore();
+    p.save(); p.translate(866, 359); p.rotate(0.08);
+    p.beginPath(); p.moveTo(-5, 0); p.quadraticCurveTo(0, 3.2, 5, 0); p.quadraticCurveTo(0, 1.2, -5, 0); p.fill(); p.restore();
+    p.save(); p.translate(903, 354); p.rotate(0.35); p.beginPath(); p.ellipse(0, 0, 3.5, 5, 0, 0, TAU); p.fill(); p.restore();
+    for (let i = 0; i < 3; i++) { p.beginPath(); p.arc(860 + i * 1.5, 444 + i * 22, 2.6, 0, TAU); p.fill(); }
+    p.save(); p.translate(925, 336); p.rotate(0.5); p.beginPath(); p.ellipse(0, 0, 7, 2, 0, 0, TAU); p.fill(); p.restore();
+  });
+  // pasted cheek and rivets on top of the cut
+  f.fillStyle = RED_PALE; f.beginPath(); f.arc(877, 356, 4, 0, TAU); f.fill();
+  const pin = (x, y) => {
+    f.fillStyle = "#1a2545"; f.beginPath(); f.arc(x, y, 4.6, 0, TAU); f.fill();
+    f.fillStyle = "rgba(255,225,180,0.85)"; f.beginPath(); f.arc(x - 1.4, y - 1.4, 1.3, 0, TAU); f.fill();
+  };
+  pin(868, 414); pin(810, 392); pin(880, 502); pin(908, 500); pin(868, 548); pin(944, 464);
+
+  // stamp the whole jointed figure
+  stamp(g, figCv, FIGX + FGW / 2, FIGY + FGH / 2, 0, 7, 0.5);
+
+  // the last flower, held up to the lit window
+  const fl = cv(66, 66), fc = fl.getContext("2d");
+  fc.translate(33, 33);
+  fc.fillStyle = RED_PALE;
+  for (let i = 0; i < 8; i++) { fc.save(); fc.rotate((i * TAU) / 8); fc.beginPath(); fc.ellipse(0, -13, 7, 10, 0, 0, TAU); fc.fill(); fc.restore(); }
+  fc.beginPath(); fc.arc(0, 0, 9, 0, TAU); fc.fill();
+  punch(fc, (p) => { p.fillStyle = "#000"; p.beginPath(); p.arc(0, 0, 4.2, 0, TAU); p.fill(); });
+  stamp(g, fl, 724, 318, 0.2, 4, 0.5);
+
+  // ---------------------------------------------------------------- foreground paper
+  function blade(x, yBase, h, lean, w, col) {
+    const pts = [];
+    for (let i = 0; i <= 10; i++) {
+      const t = i / 10, px = x + lean * t * t + Math.sin(t * 3 + x) * 2, py = yBase - h * t;
+      pts.push([px - w * (1 - t) * (0.5 + 0.5 * Math.sin(t * Math.PI)), py]);
+    }
+    for (let i = 10; i >= 0; i--) {
+      const t = i / 10, px = x + lean * t * t, py = yBase - h * t;
+      pts.push([px + w * (1 - t) * 0.55 + (i % 2 ? 2 : -2), py]);
+    }
+    g.fillStyle = col; path(g, pts); g.fill();
+    g.save(); path(g, pts); g.clip(); g.strokeStyle = "rgba(180,205,255,0.10)"; g.lineWidth = 2;
+    g.save(); g.translate(-1, -1); path(g, pts); g.stroke(); g.restore(); g.restore();
+  }
+  for (let i = 0; i < 7; i++) {
+    blade(40 + i * 24, 726, 74 + (i % 3) * 26, 6 - i * 3, 9 + (i % 2) * 3, i % 2 ? "#24345c" : "#1e2d50");
+  }
+  for (let i = 0; i < 5; i++) {
+    blade(1110 + i * 26, 726, 62 + (i % 2) * 30, -5 + i * 2, 8 + (i % 2) * 3, i % 2 ? "#24345c" : "#1e2d50");
+  }
+
+  // ---------------------------------------------------------------- subtitle strip
+  const bx0 = 252, bx1 = 1028, by0 = 662, by1 = 706, midY = (by0 + by1) / 2;
+  const bannerPts = [];
+  bannerPts.push([bx0, by0]);
+  for (let x = bx0 + 8; x < bx1 - 8; x += 8) bannerPts.push([x, by0 - (((x / 8) | 0) % 2 ? 3 : 0)]);
+  bannerPts.push([bx1, by0], [bx1 - 14, midY], [bx1, by1]);
+  for (let x = bx1 - 8; x > bx0 + 8; x -= 8) bannerPts.push([x, by1 + (((x / 8) | 0) % 2 ? 3 : 0)]);
+  bannerPts.push([bx0, by1], [bx0 + 14, midY]);
+  g.save(); g.filter = "blur(4px)"; g.globalAlpha = 0.5; g.fillStyle = "#000"; g.translate(3, 5); path(g, bannerPts); g.fill(); g.restore();
+  g.fillStyle = BANNER; path(g, bannerPts); g.fill();
+  g.save(); path(g, bannerPts); g.clip();
+  g.strokeStyle = "rgba(255,206,150,0.18)"; g.lineWidth = 2;
+  g.save(); g.translate(0, -1.2); path(g, bannerPts); g.stroke(); g.restore();
+  g.restore();
+  g.save();
+  g.font = '30px "STSong", "SimSun", "Songti SC", "Noto Serif SC", serif';
+  g.textAlign = "center"; g.textBaseline = "middle";
+  try { g.letterSpacing = "1.5px"; } catch {}
+  const line = "再贴一朵，纸人就醒了。";
+  g.fillStyle = "rgba(28,4,4,0.65)"; g.fillText(line, 641, 686);
+  g.fillStyle = CREAM; g.fillText(line, 640, 684);
+  g.restore();
+
+  // ---------------------------------------------------------------- paper grain, over all sheets
+  const tile = cv(96, 96), tc = tile.getContext("2d");
+  const img = tc.createImageData(96, 96);
+  for (let i = 0; i < img.data.length; i += 4) {
+    const v = 124 + (rand() * 32 - 16) | 0;
+    img.data[i] = img.data[i + 1] = img.data[i + 2] = v; img.data[i + 3] = 255;
+  }
+  tc.putImageData(img, 0, 0);
+  const pat = g.createPattern(tile, "repeat");
+  g.save(); g.globalCompositeOperation = "soft-light"; g.globalAlpha = 0.5; g.fillStyle = pat; g.fillRect(0, 0, W2, H2); g.restore();
+  // fibres and inclusions
+  g.save(); g.globalCompositeOperation = "soft-light";
+  for (let i = 0; i < 900; i++) {
+    g.strokeStyle = rand() < 0.5 ? "rgba(255,255,255,0.05)" : "rgba(0,0,0,0.05)";
+    g.lineWidth = rnd(0.4, 1.1);
+    const x = rnd(0, W2), y = rnd(0, H2), a = rnd(0, TAU), l = rnd(3, 26);
+    g.beginPath(); g.moveTo(x, y); g.lineTo(x + Math.cos(a) * l, y + Math.sin(a) * l); g.stroke();
+  }
+  g.restore();
+  for (let i = 0; i < 90; i++) {
+    g.fillStyle = `rgba(20,12,10,${rnd(0.08, 0.22)})`;
+    g.beginPath(); g.arc(rnd(0, W2), rnd(0, H2), rnd(0.4, 1.3), 0, TAU); g.fill();
+  }
+  // a low vignette to sit the tableau in the room
+  const vg = g.createRadialGradient(505, 330, 150, 505, 330, 820);
+  vg.addColorStop(0, "rgba(4,8,18,0)"); vg.addColorStop(1, "rgba(4,8,18,0.34)");
+  g.fillStyle = vg; g.fillRect(0, 0, W2, H2);
+
+  // ---------------------------------------------------------------- film stage
+  const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById("c"), antialias: true, preserveDrawingBuffer: true });
+  renderer.setPixelRatio(1);
+  renderer.setSize(W2, H2, false);
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  renderer.toneMapping = THREE.NoToneMapping;
+
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x0c1428);
+  const camera = new THREE.OrthographicCamera(-6.4, 6.4, 3.6, -3.6, 0.1, 100);
+  camera.position.set(0, 0, 8);
+
+  const tex = new THREE.CanvasTexture(page);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.minFilter = THREE.LinearFilter; tex.magFilter = THREE.LinearFilter; tex.generateMipmaps = false;
+  const print = new THREE.Mesh(
+    new THREE.PlaneGeometry(12.8, 7.2),
+    new THREE.MeshBasicMaterial({ map: tex, toneMapped: false, depthTest: false, depthWrite: false })
+  );
+  print.renderOrder = 2;
+  scene.add(print);
+
+  function finish() {
+    renderer.render(scene, camera);
+    const url = renderer.domElement.toDataURL("image/png");
+    const div = document.createElement("div");
+    div.id = "frame";
+    div.textContent = url;
+    document.body.appendChild(div);
+    const gl = renderer.getContext();
+    const bw = gl.drawingBufferWidth, bh = gl.drawingBufferHeight;
+    const buf = new Uint8Array(bw * bh * 4);
+    gl.readPixels(0, 0, bw, bh, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+    let sum = 0, clip = 0, dark = 0;
+    for (let i = 0; i < buf.length; i += 4) {
+      const lum = (0.2126 * buf[i] + 0.7152 * buf[i + 1] + 0.0722 * buf[i + 2]) / 255;
+      sum += lum;
+      if (buf[i] > 250 && buf[i + 1] > 250 && buf[i + 2] > 250) clip += 1;
+      if (lum < 8 / 255) dark += 1;
+    }
+    const n = bw * bh;
+    document.title = `t=${t} mean:${(sum / n).toFixed(4)} clip:${(clip / n).toFixed(4)} dark:${(dark / n).toFixed(4)}`;
+  }
+
+  new GLTFLoader().load(set, (gltf) => {
+    gltf.scene.traverse((o) => {
+      if (!o.isMesh) return;
+      o.material = new THREE.MeshBasicMaterial({ color: 0x0c1428, depthWrite: false });
+      o.renderOrder = -10;
+    });
+    gltf.scene.position.z = -0.6;
+    scene.add(gltf.scene);
+    finish();
+  }, undefined, (err) => {
+    document.title = "LOAD FAILED: " + err.message;
+    document.body.insertAdjacentHTML("beforeend", `<pre id="err">${err.message}</pre>`);
+  });
+} else {
+const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById("c"), antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1);
+renderer.setSize(W, H, false);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.05;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x05060a);
+scene.fog = new THREE.FogExp2(0x05060a, 0.035);
+
+// A metal with no environment reflects nothing and renders black. This one line is
+// the difference between "brass ring" and "black ring".
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environmentIntensity = 0.35;
+
+const camera = new THREE.PerspectiveCamera(32, W / H, 0.1, 200);
+
+// A slow dolly: the shot is the move, not the object.
+const z = 13.0 - t * 0.55;
+const y = 2.2 + t * 0.06;
+camera.position.set(Math.sin(t * 0.05) * 0.6, y, z);
+camera.lookAt(0, 2.9, 0);
+
+// Cold ambient fill, one warm key from behind the monolith, one cool rim from camera-left.
+scene.add(new THREE.HemisphereLight(0x3b4a63, 0x141018, 0.9));
+
+const key = new THREE.DirectionalLight(0xffb070, 1.9);
+key.position.set(2.5, 7.5, -5.5);
+key.castShadow = true;
+key.shadow.mapSize.set(1024, 1024);
+key.shadow.camera.near = 1;
+key.shadow.camera.far = 40;
+key.shadow.camera.left = -12; key.shadow.camera.right = 12;
+key.shadow.camera.top = 12; key.shadow.camera.bottom = -12;
+key.shadow.bias = -0.0012;
+scene.add(key);
+
+const rim = new THREE.DirectionalLight(0x6fa8ff, 1.1);
+rim.position.set(-6, 4, 6);
+scene.add(rim);
+
+const bounce = new THREE.PointLight(0xff7a3c, 5, 18, 2);
+bounce.position.set(0, 1.4, 3.2);
+scene.add(bounce);
+
+new GLTFLoader().load(set, (gltf) => {
+  const stage = gltf.scene;
+  // Sculta exports Z-up, three.js is Y-up. Without this the floor stands up as a wall
+  // and fills the frame with one flat surface - a bug no error message reports.
+  stage.rotation.x = 0; // Sculta exports glTF Y-up: the set is already oriented.
+  stage.traverse((o) => {
+    if (!o.isMesh) return;
+    o.castShadow = true;
+    o.receiveShadow = true;
+    o.material.envMapIntensity = 1.0;
+  });
+  scene.add(stage);
+  renderer.render(scene, camera);
+  // Harvest the frame as a data URL: screenshots race the compositor, the canvas does not.
+  const url = renderer.domElement.toDataURL("image/png");
+  const div = document.createElement("div");
+  div.id = "frame";
+  div.textContent = url;
+  document.body.appendChild(div);
+  // Measure the frame from the drawing buffer, not from opinion: exposure errors are
+  // invisible in code and obvious in pixels. Reported through the title because a
+  // headless Chrome with --dump-dom has no other channel back.
+  const gl = renderer.getContext();
+  const bw = gl.drawingBufferWidth, bh = gl.drawingBufferHeight;
+  const buf = new Uint8Array(bw * bh * 4);
+  gl.readPixels(0, 0, bw, bh, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+  let sum = 0, clip = 0, dark = 0;
+  for (let i = 0; i < buf.length; i += 4) {
+    const lum = (0.2126 * buf[i] + 0.7152 * buf[i + 1] + 0.0722 * buf[i + 2]) / 255;
+    sum += lum;
+    if (buf[i] > 250 && buf[i + 1] > 250 && buf[i + 2] > 250) clip += 1;
+    if (lum < 8 / 255) dark += 1;
+  }
+  const n = bw * bh;
+  document.title = `t=${t} mean:${(sum / n).toFixed(4)} clip:${(clip / n).toFixed(4)} dark:${(dark / n).toFixed(4)}`;
+}, undefined, (err) => {
+  document.title = "LOAD FAILED: " + err.message;
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${err.message}</pre>`);
+});
+}
+</script></body></html>

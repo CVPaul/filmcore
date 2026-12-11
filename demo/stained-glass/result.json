@@ -1,0 +1,22 @@
+{
+  "style": "Stained Glass",
+  "zh": "彩色玻璃窗",
+  "category": "传统工艺 Traditional Crafts",
+  "taskId": "f2d8ac83",
+  "status": "ok",
+  "costUsd": 3.1734087999999994,
+  "turns": 71,
+  "ms": 336823,
+  "violations": [],
+  "frames": [
+    {
+      "t": 0,
+      "pixels": {
+        "mean": 0.0954,
+        "clip": 0,
+        "dark": 0.2869
+      }
+    }
+  ],
+  "report": "**完成：第 0 秒静帧已渲染并看过图。**\n\n## 做了什么\n\n**改动的文件**\n- `scripts/gen-stained-glass.mjs` → 生成 `film/sets/demo-stained-glass.pipe`（**40 行**，低于 60 行上限）：石厅、后墙开洞、四面倾斜的八字形窗洞、窗台、三根铁横档、窗玻璃、近景石柱，以及 99 块后墙石块、220 块侧墙石块、49 块不规则地砖（全部 `inst` 实例化）。\n- `web/stage.html`：新增 `set.includes(\"stained-glass\")` 分支，其他三维场景走原来的 `else` 分支（已用 `hall.glb` sanity-render 验证未改坏）。\n- 产物：`film/sets/demo-stained-glass.glb`、`out/frames/t0.png`。\n\n**画面怎么来的**\n- 玻璃是平面，所以用 Canvas 2D 在 660×1040 上画完整窗面：抖动共享顶点的菱形采石场底、红宝石边框+珠饰+白fillet+藤蔓、圆形徽章里的世俗侧面像（红头巾、金领口、星点）、下方一幅海船小景。\n- 每块玻璃有独立色相漂移、厚度云斑、方向随机的条纹、沿铅条的深色老化边；铅条是连续的近黑网络。脸部用褐色 grisaille 画杏眼、重上睑、大瞳孔、眉弓连鼻梁、嘴线，以及颊部点彩阴影和沿折痕的刮白高光。\n- three.js 侧：CanvasTexture 贴到 `pane`，Basic 材质颜色提到 1.4× 以进入 bloom；`NeutralToneMapping` 保钴蓝不粉；聚光灯从窗后穿过真实墙洞和铁横档（阴影切出光带），地面用同一张窗面图做模糊、降饱和约 20%、上下镜像（窗顶落在最远处）的加法投影 + 外圈 halo，另加光束里的尘埃点。\n\n**渲染与像素**\n```\nsculta eval --scene ...  OK [17.58ms] parts=18 insts=368  所有部件 WT=ok\nnode engine/render.mjs /film/sets/demo-stained-glass.glb 0\nt=0  mean=0.0954  clip=0  dark=0.2869  (384681 bytes, 2369 ms)\n```\n没有过曝，没有死黑，`npm test` 12/12 通过。\n\n## 看图是什么感觉\n\n第一眼是一个很暗的石厅，只有窗是活的：钴蓝底、红宝石边、白色 fillet 被 bloom 轻微吃掉铅条，正是“光照进彩色玻璃”的感觉。近看窗面能读出切割件、铅条网络、脸部表情和下方的小船；地面那道模糊的横向彩光是窗的副本，和石砖的暗部咬在一起。整体比“平面贴图”更像一扇真正嵌在厚墙里的窗。\n\n## 还不满意 / 离风格还差什么\n\n- **脸仍偏漫画**：鼻子过长、面部是单块大玻璃，grisaille 的“点彩 matting + 分级阴影”只是近似，放大看缺少真玻璃画的细密笔触；脸颊仍有一处残留 bloom 亮点。\n- **没有体积光轴**：现在只有 bloom + 尘埃点，光束本身没有可见的 additive 光柱；风格依据里的“光轴在 40% 处达到峰值”没做出来。\n- **地面投影偏“涂抹”**：受斜视角压缩，读起来是一道彩光而不是能辨认的窗形；halo 有，但石纹调制不够。\n- **石墙略像砖**：砌块尺寸统一、灰缝对比偏强，暗厅的层叠感和拱券深度不足；八字形窗洞在暗部里读不太出来。\n- **船帆折痕太弱**，白色帆在 bloom 下接近一块白纸；采石场里的小彩绘母题在成片尺寸下几乎看不见。\n- 按要求只做了静帧，没有运动、剪辑、声音；也未加字幕带。\n\n**没动的**：`hall.pipe`、其它 demo、`check.mjs`、`docs/rsi.md`。改动都在工作区，未 commit。"
+}

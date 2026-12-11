@@ -1,0 +1,448 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>html,body{margin:0;background:#000;overflow:hidden}canvas{display:block}</style>
+<script type="importmap">
+{ "imports": {
+  "three": "/three/build/three.module.js",
+  "three/addons/": "/three/examples/jsm/"
+} }
+</script>
+</head>
+<body><canvas id="c"></canvas>
+<script type="module">
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+
+const W = 1280, H = 720;
+const p = new URLSearchParams(location.search);
+const t = Number(p.get("t") || 0);        // seconds into the shot
+const set = p.get("set") || "/film/sets/hall.glb";
+
+const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById("c"), antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1);
+renderer.setSize(W, H, false);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.05;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+// Harvest the frame as a data URL: screenshots race the compositor, the canvas does not.
+// Measure the frame from the drawing buffer, not from opinion. Reported through the
+// title because a headless Chrome with --dump-dom has no other channel back.
+function harvest() {
+  const url = renderer.domElement.toDataURL("image/png");
+  const div = document.createElement("div");
+  div.id = "frame";
+  div.textContent = url;
+  document.body.appendChild(div);
+  const gl = renderer.getContext();
+  const bw = gl.drawingBufferWidth, bh = gl.drawingBufferHeight;
+  const buf = new Uint8Array(bw * bh * 4);
+  gl.readPixels(0, 0, bw, bh, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+  let sum = 0, clip = 0, dark = 0;
+  for (let i = 0; i < buf.length; i += 4) {
+    const lum = (0.2126 * buf[i] + 0.7152 * buf[i + 1] + 0.0722 * buf[i + 2]) / 255;
+    sum += lum;
+    if (buf[i] > 250 && buf[i + 1] > 250 && buf[i + 2] > 250) clip += 1;
+    if (lum < 8 / 255) dark += 1;
+  }
+  const n = bw * bh;
+  document.title = `t=${t} mean:${(sum / n).toFixed(4)} clip:${(clip / n).toFixed(4)} dark:${(dark / n).toFixed(4)}`;
+}
+
+// ============================================================================
+// Marker on Paper, frame 0. The frame is the sheet: warm matte paper, one
+// bullet-tip marker line, three inks with fixed meanings. Everything the
+// camera sees is a 2D drawing, so it is drawn on Canvas 2D and carried into
+// the renderer by an orthographic camera. No hand, no pen, no props.
+// ============================================================================
+function drawMarkerPaper() {
+  const PAPER = [250, 249, 245];
+  const INK = { black: [27, 28, 32], blue: [36, 86, 214], red: [226, 59, 46] };
+  const OPACITY = { black: 0.97, blue: 0.9, red: 0.9 };
+  const TAU = Math.PI * 2;
+
+  let seed = 0x5eed1a7;
+  function rand() { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; }
+  function hash2(ix, iy) { const n = Math.sin(ix * 127.1 + iy * 311.7 + 13.7) * 43758.5453123; return n - Math.floor(n); }
+  function vnoise(x, y) {
+    const xi = Math.floor(x), yi = Math.floor(y), xf = x - xi, yf = y - yi;
+    const u = xf * xf * (3 - 2 * xf), v = yf * yf * (3 - 2 * yf);
+    const a = hash2(xi, yi), b = hash2(xi + 1, yi), c = hash2(xi, yi + 1), d = hash2(xi + 1, yi + 1);
+    return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
+  }
+  function fbm(x, y, oct = 3) { let a = 0, amp = 0.5, f = 1; for (let i = 0; i < oct; i++) { a += amp * vnoise(x * f, y * f); f *= 2; amp *= 0.5; } return a; }
+
+  const page = document.createElement("canvas"); page.width = W; page.height = H;
+  const g = page.getContext("2d");
+
+  // ------------------------------------------------------------------ paper
+  // warm white, sub-2-level grain, faint cloudy formation, a few hundred
+  // 1-px fibres, one lamp's falloff of ~3 levels from the top-left.
+  {
+    const id = g.createImageData(W, H);
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const n = (hash2(x * 1.7 + 11, y * 1.7 + 7) - 0.5) * 1.7;
+      const i = (y * W + x) * 4;
+      id.data[i] = PAPER[0] + n; id.data[i + 1] = PAPER[1] + n * 0.9; id.data[i + 2] = PAPER[2] + n * 0.8; id.data[i + 3] = 255;
+    }
+    g.putImageData(id, 0, 0);
+
+    const cloud = document.createElement("canvas"); cloud.width = 160; cloud.height = 90;
+    const cx = cloud.getContext("2d"); const cd = cx.createImageData(160, 90);
+    for (let y = 0; y < 90; y++) for (let x = 0; x < 160; x++) {
+      const v = 128 + (fbm(x / 13, y / 13, 3) - 0.5) * 12;
+      const i = (y * 160 + x) * 4;
+      cd.data[i] = cd.data[i + 1] = cd.data[i + 2] = v; cd.data[i + 3] = 255;
+    }
+    cx.putImageData(cd, 0, 0);
+    g.save(); g.globalCompositeOperation = "soft-light"; g.globalAlpha = 0.4;
+    g.imageSmoothingEnabled = true; g.drawImage(cloud, 0, 0, W, H); g.restore();
+
+    for (let i = 0; i < 340; i++) {
+      const x = rand() * W, y = rand() * H, len = 8 + rand() * 70, a = (rand() - 0.5) * 0.12;
+      g.strokeStyle = rand() > 0.45 ? `rgba(255,253,247,${0.025 + rand() * 0.05})` : `rgba(140,120,92,${0.018 + rand() * 0.035})`;
+      g.lineWidth = 0.6 + rand() * 0.5;
+      g.beginPath(); g.moveTo(x, y);
+      g.lineTo(x + Math.cos(a) * len, y + Math.sin(a) * len + (rand() - 0.5) * 1.5);
+      g.stroke();
+    }
+    const lamp = g.createLinearGradient(0, 0, W * 0.95, H * 0.95);
+    lamp.addColorStop(0, "rgba(255,255,255,0.014)"); lamp.addColorStop(1, "rgba(255,255,255,0)");
+    g.save(); g.globalCompositeOperation = "lighter"; g.fillStyle = lamp; g.fillRect(0, 0, W, H); g.restore();
+  }
+
+  // ------------------------------------------------------------------ ink
+  // One density layer per ink. Each stroke or letter adds one unit; crossings
+  // add a second unit and compose by transmittance, so same-colour crossings
+  // are darker. A stroke never darkens itself: it is one filled ribbon.
+  function mkLayer() { const c = document.createElement("canvas"); c.width = W; c.height = H; c.getContext("2d").globalCompositeOperation = "lighter"; return { c, x: c.getContext("2d") }; }
+  const layers = { black: mkLayer(), blue: mkLayer(), red: mkLayer() };
+
+  function bake(layer, rgb, opacity) {
+    const x = layer.x;
+    const img = x.getImageData(0, 0, W, H), d = img.data;
+    const T1 = 1 - opacity;
+    const lut = new Float32Array(256);
+    for (let v = 0; v < 256; v++) {
+      const n = v / 127.5; // one unit of ink per stroke
+      lut[v] = n <= 1 ? opacity * n : 1 - Math.pow(T1, 1 + 0.6 * (n - 1));
+    }
+    for (let i = 0; i < d.length; i += 4) {
+      const v = d[i];
+      if (v === 0) continue;
+      d[i] = rgb[0]; d[i + 1] = rgb[1]; d[i + 2] = rgb[2]; d[i + 3] = Math.round(lut[v] * 255);
+    }
+    x.putImageData(img, 0, 0);
+    g.drawImage(layer.c, 0, 0);
+  }
+
+  // A bullet nib: a filled ribbon of near-constant width, resampled along the
+  // path, with a slow arm wobble and a little finger tremor along the normal.
+  // Touch-down is denser; the last two widths lift 10%.
+  function ribbon(key, pts, w, opt = {}) {
+    const dense = [];
+    for (let i = 0; i < pts.length - 1; i++) {
+      const a = pts[i], b = pts[i + 1];
+      const n = Math.max(2, Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / 1.5));
+      for (let j = 0; j < n; j++) dense.push([a[0] + (b[0] - a[0]) * j / n, a[1] + (b[1] - a[1]) * j / n]);
+    }
+    dense.push(pts[pts.length - 1].slice());
+    const N = dense.length;
+    if (N < 2) return;
+    const S = new Float64Array(N);
+    for (let i = 1; i < N; i++) S[i] = S[i - 1] + Math.hypot(dense[i][0] - dense[i - 1][0], dense[i][1] - dense[i - 1][1]);
+    const total = S[N - 1] || 1;
+    const ph1 = opt.phase ?? rand() * 100, ph2 = rand() * 100, ph3 = rand() * 100;
+    const wob = opt.wobble ?? 1;
+    const L = [], R = [];
+    const cxs = [], cys = [];
+    for (let i = 0; i < N; i++) {
+      const a = dense[Math.max(0, i - 2)], b = dense[Math.min(N - 1, i + 2)];
+      let tx = b[0] - a[0], ty = b[1] - a[1];
+      const tl = Math.hypot(tx, ty) || 1; tx /= tl; ty /= tl;
+      const nx = -ty, ny = tx;
+      const off = (Math.sin(S[i] * 0.013 + ph1) * 0.9 + Math.sin(S[i] * 0.053 + ph2) * 0.35 + (rand() - 0.5) * 0.45) * wob;
+      const px = dense[i][0] + nx * off, py = dense[i][1] + ny * off;
+      cxs.push(px); cys.push(py);
+      let hw = w * 0.5 * (1 + (rand() - 0.5) * 0.06);
+      hw *= 1 + 0.035 * Math.sin(S[i] * 0.031 + ph3);
+      if (S[i] < 3 * w) hw *= 0.86 + 0.14 * (S[i] / (3 * w));
+      const left = total - S[i];
+      if (left < 2 * w) hw *= 0.9 + 0.1 * (left / (2 * w));
+      L.push([px + nx * hw, py + ny * hw]); R.push([px - nx * hw, py - ny * hw]);
+    }
+    const c = layers[key].x;
+    c.save();
+    c.fillStyle = "rgba(255,255,255,0.5)";
+    c.beginPath(); c.moveTo(L[0][0], L[0][1]);
+    for (let i = 1; i < N; i++) c.lineTo(L[i][0], L[i][1]);
+    for (let i = N - 1; i >= 0; i--) c.lineTo(R[i][0], R[i][1]);
+    c.closePath(); c.fill();
+    // round caps
+    const cap = 0.5 * w;
+    for (const [px, py] of [[cxs[0], cys[0]], [cxs[N - 1], cys[N - 1]]]) {
+      c.beginPath(); c.arc(px, py, cap, 0, TAU); c.fill();
+    }
+    // touch-down: +0.3 of a unit, inside the stroke
+    c.fillStyle = "rgba(255,255,255,0.16)";
+    c.beginPath(); c.arc(cxs[0], cys[0], w * 0.4, 0, TAU); c.fill();
+    c.restore();
+  }
+
+  function circle(key, cx, cy, r, w, opt = {}) {
+    const a0 = opt.a0 ?? -Math.PI * 0.62, sweep = opt.sweep ?? TAU * 1.06;
+    const pts = [], n = Math.max(24, Math.ceil(r * 0.9));
+    for (let i = 0; i <= n; i++) {
+      const a = a0 + sweep * i / n;
+      const rr = r + Math.sin(i * 1.7) * 0.4;
+      pts.push([cx + Math.cos(a) * rr, cy + Math.sin(a) * rr]);
+    }
+    ribbon(key, pts, w, { wobble: 0.55, phase: opt.phase });
+  }
+
+  function ellipse(key, cx, cy, rx, ry, w, opt = {}) {
+    const pts = [], n = 80;
+    for (let i = 0; i <= n; i++) {
+      const a = -2.4 + TAU * 1.04 * i / n;
+      pts.push([cx + Math.cos(a) * rx, cy + Math.sin(a) * ry]);
+    }
+    ribbon(key, pts, w, { wobble: 0.7, phase: opt.phase });
+  }
+
+  // --------------------------------------------------------------- lettering
+  // Letters are written, not faded: each glyph gets a fixed tiny tilt, baseline
+  // and size drift. A whole glyph is one density unit, so ink behaves like ink.
+  const scratch = document.createElement("canvas").getContext("2d");
+  const HAND = '"Segoe Print","Ink Free",cursive';
+  const CJK = '"SimHei","Microsoft YaHei",sans-serif';
+
+  function layout(runs, size, opt = {}) {
+    const glyphs = []; let pen = 0, ci = 0;
+    for (const run of runs) {
+      for (const ch of run.t) {
+        const r1 = hash2(ci * 3.1 + 1.7, 4.2), r2 = hash2(ci * 5.3 + 2.9, 8.1), r3 = hash2(ci * 7.7 + 3.3, 1.9);
+        const sc = run.sc || 1;
+        const gs = size * sc * (1 + (r3 - 0.5) * 0.04);
+        const family = run.family || opt.family || HAND;
+        const weight = run.weight || opt.weight || "bold";
+        const font = `${weight} ${gs}px ${family}`;
+        scratch.font = font;
+        const w = scratch.measureText(ch).width;
+        glyphs.push({
+          ch, ink: run.ink || "black", font, w,
+          x: pen, y: (run.dy || 0) * size + (r2 - 0.5) * 0.034 * size,
+          rot: (r1 - 0.5) * 2 * 1.3 * Math.PI / 180,
+        });
+        pen += w + (opt.track ?? 0.015) * size * sc;
+        ci++;
+      }
+    }
+    return { glyphs, width: pen };
+  }
+
+  function paint(ctx, glyphs, x, y, fill, comp) {
+    ctx.save(); ctx.fillStyle = fill; ctx.globalCompositeOperation = comp; ctx.textBaseline = "alphabetic";
+    for (const gl of glyphs) {
+      ctx.save();
+      ctx.translate(x + gl.x + gl.w / 2, y + gl.y);
+      ctx.rotate(gl.rot);
+      ctx.font = gl.font;
+      ctx.fillText(gl.ch, -gl.w / 2, 0);
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+
+  function handLine(runs, x, y, size, opt = {}) {
+    const L = layout(runs, size, opt);
+    for (const key of ["black", "blue", "red"]) {
+      const gl = L.glyphs.filter(q => q.ink === key);
+      if (gl.length) paint(layers[key].x, gl, x, y, "rgba(255,255,255,0.5)", "lighter");
+    }
+    return L;
+  }
+
+  // ------------------------------------------------------------------ sheet
+  // Page number, circled top-right.
+  circle("black", 1176, 100, 30, 5);
+  {
+    const L = layout([{ t: "01", ink: "black" }], 27);
+    handLine([{ t: "01", ink: "black" }], 1176 - L.width / 2, 109, 27);
+  }
+
+  // Question, top-left, in hand lettering as it is asked.
+  handLine([{ t: "How long is the ladder?", ink: "black" }], 78, 112, 74);
+  handLine([{ t: "梯子有多长？", ink: "black", family: CJK }], 82, 156, 31);
+
+  // The drawing: wall, ground, ladder. Structure is black.
+  ribbon("black", [[248, 548], [248, 168]], 8);          // wall, overshot below ground
+  ribbon("black", [[108, 520], [600, 520]], 8);          // ground, overshot past the base
+  ribbon("black", [[272, 520], [272, 494]], 6);          // right-angle mark: separate strokes,
+  ribbon("black", [[272, 494], [248, 494]], 6);          // so the corner is darker
+
+  {
+    const T = [248, 320], B = [398, 520];
+    const dx = (B[0] - T[0]) / 250, dy = (B[1] - T[1]) / 250; // unit along the ladder
+    const nx = 0.8, ny = 0.6, off = 15;
+    for (const s of [1, -1]) {
+      ribbon("black", [
+        [B[0] + nx * off * s - dx * 4, B[1] + ny * off * s - dy * 4],
+        [T[0] + nx * off * s + dx * 4, T[1] + ny * off * s + dy * 4],
+      ], 7);
+    }
+    for (let k = 1; k <= 5; k++) {
+      const u = k / 6;
+      const px = T[0] + (B[0] - T[0]) * u, py = T[1] + (B[1] - T[1]) * u;
+      ribbon("black", [[px + nx * 18, py + ny * 18], [px - nx * 18, py - ny * 18]], 4.2);
+    }
+  }
+
+  // Blue = given. Dimension lines and labels, kept to the two known sides.
+  ribbon("blue", [[248, 560], [398, 560]], 5);
+  ribbon("blue", [[248, 550], [248, 570]], 4);
+  ribbon("blue", [[398, 550], [398, 570]], 4);
+  handLine([{ t: "3 m", ink: "blue" }], 286, 604, 31);
+  ribbon("blue", [[202, 320], [202, 520]], 5);
+  ribbon("blue", [[192, 320], [212, 320]], 4);
+  ribbon("blue", [[192, 520], [212, 520]], 4);
+  handLine([{ t: "4 m", ink: "blue" }], 108, 440, 31);
+
+  // Red = wanted, then the answer. The unknown sits on the ladder.
+  handLine([{ t: "?", ink: "red" }], 382, 468, 56);
+
+  // Algebra in the drawing's colours, piece by piece.
+  handLine([
+    { t: "3", ink: "blue" }, { t: "2", ink: "blue", sc: 0.6, dy: -0.34 },
+    { t: " + ", ink: "black" },
+    { t: "4", ink: "blue" }, { t: "2", ink: "blue", sc: 0.6, dy: -0.34 },
+    { t: " = ", ink: "black" },
+    { t: "L", ink: "red" }, { t: "2", ink: "red", sc: 0.6, dy: -0.34 },
+  ], 700, 318, 50);
+  handLine([{ t: "9 + 16 = 25", ink: "black" }], 700, 408, 50);
+  handLine([{ t: "L = 5 m", ink: "red" }], 700, 514, 62);
+  // The one red focus, and always the last stroke on the sheet.
+  ellipse("red", 816, 492, 150, 49, 5);
+
+  bake(layers.black, INK.black, OPACITY.black);
+  bake(layers.blue, INK.blue, OPACITY.blue);
+  bake(layers.red, INK.red, OPACITY.red);
+
+  // ------------------------------------------------------------------ slip
+  // Subtitles sit on a torn slip of the same paper laid over the bottom of the
+  // frame: straight top and bottom, torn ends, 96% opaque, 1-px hairline.
+  {
+    const top = 636, bot = 720;
+    g.save();
+    g.beginPath();
+    g.moveTo(58, top);
+    for (let x = 58; x <= 1222; x += 13) g.lineTo(x, top + (rand() - 0.5) * 1.4);
+    g.lineTo(1222, bot);
+    for (let y = bot; y >= top; y -= 9) g.lineTo(1222 - (rand() * 7), y);
+    g.lineTo(1220, bot);
+    g.lineTo(58, bot);
+    for (let y = bot; y >= top; y -= 9) g.lineTo(58 - (rand() * 7), y);
+    g.closePath();
+    g.fillStyle = "rgba(253,252,249,0.96)"; g.fill();
+    g.strokeStyle = "rgba(27,28,32,0.18)"; g.lineWidth = 1;
+    g.beginPath(); g.moveTo(58, top); g.lineTo(1222, top); g.stroke();
+    g.restore();
+  }
+  {
+    const zh = layout([{ t: "已知两条边，求第三条。", ink: "black", family: CJK, weight: "normal" }], 27, { track: 0.02 });
+    paint(g, zh.glyphs, (W - zh.width) / 2, 677, "rgba(27,28,32,0.78)", "source-over");
+    const en = layout([{ t: "Two sides known. Find the third.", ink: "black", weight: "normal" }], 22, { track: 0.015 });
+    paint(g, en.glyphs, (W - en.width) / 2, 706, "rgba(27,28,32,0.78)", "source-over");
+  }
+
+  // --------------------------------------------------------------- film stage
+  const tex = new THREE.CanvasTexture(page);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.minFilter = THREE.LinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.generateMipmaps = false;
+  const scene = new THREE.Scene();
+  const halfH = 3.6, halfW = halfH * W / H;
+  const camera = new THREE.OrthographicCamera(-halfW, halfW, halfH, -halfH, 0.1, 100);
+  camera.position.set(0, 0, 8);
+  camera.lookAt(0, 0, 0);
+  const print = new THREE.Mesh(
+    new THREE.PlaneGeometry(halfW * 2, halfH * 2),
+    new THREE.MeshBasicMaterial({ map: tex, toneMapped: false, depthTest: false, depthWrite: false })
+  );
+  print.renderOrder = 2;
+  scene.add(print);
+  renderer.toneMapping = THREE.NoToneMapping;
+  renderer.setClearColor(0x000000, 1);
+  renderer.render(scene, camera);
+  harvest();
+}
+
+// ============================================================================
+// Everything else is the 3D stage.
+// ============================================================================
+if (set.includes("marker-paper")) {
+  drawMarkerPaper();
+} else {
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x05060a);
+  scene.fog = new THREE.FogExp2(0x05060a, 0.035);
+
+  // A metal with no environment reflects nothing and renders black. This one line is
+  // the difference between "brass ring" and "black ring".
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+  scene.environmentIntensity = 0.35;
+
+  const camera = new THREE.PerspectiveCamera(32, W / H, 0.1, 200);
+
+  // A slow dolly: the shot is the move, not the object.
+  const z = 13.0 - t * 0.55;
+  const y = 2.2 + t * 0.06;
+  camera.position.set(Math.sin(t * 0.05) * 0.6, y, z);
+  camera.lookAt(0, 2.9, 0);
+
+  // Cold ambient fill, one warm key from behind the monolith, one cool rim from camera-left.
+  scene.add(new THREE.HemisphereLight(0x3b4a63, 0x141018, 0.9));
+
+  const key = new THREE.DirectionalLight(0xffb070, 1.9);
+  key.position.set(2.5, 7.5, -5.5);
+  key.castShadow = true;
+  key.shadow.mapSize.set(1024, 1024);
+  key.shadow.camera.near = 1;
+  key.shadow.camera.far = 40;
+  key.shadow.camera.left = -12; key.shadow.camera.right = 12;
+  key.shadow.camera.top = 12; key.shadow.camera.bottom = -12;
+  key.shadow.bias = -0.0012;
+  scene.add(key);
+
+  const rim = new THREE.DirectionalLight(0x6fa8ff, 1.1);
+  rim.position.set(-6, 4, 6);
+  scene.add(rim);
+
+  const bounce = new THREE.PointLight(0xff7a3c, 5, 18, 2);
+  bounce.position.set(0, 1.4, 3.2);
+  scene.add(bounce);
+
+  new GLTFLoader().load(set, (gltf) => {
+    const stage = gltf.scene;
+    // Sculta exports Z-up, three.js is Y-up. Without this the floor stands up as a wall
+    // and fills the frame with one flat surface - a bug no error message reports.
+    stage.rotation.x = 0; // Sculta exports glTF Y-up: the set is already oriented.
+    stage.traverse((o) => {
+      if (!o.isMesh) return;
+      o.castShadow = true;
+      o.receiveShadow = true;
+      o.material.envMapIntensity = 1.0;
+    });
+    scene.add(stage);
+    renderer.render(scene, camera);
+    harvest();
+  }, undefined, (err) => {
+    document.title = "LOAD FAILED: " + err.message;
+    document.body.insertAdjacentHTML("beforeend", `<pre id="err">${err.message}</pre>`);
+  });
+}
+</script></body></html>

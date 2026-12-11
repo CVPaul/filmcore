@@ -1,0 +1,526 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>html,body{margin:0;background:#000;overflow:hidden}canvas{display:block}</style>
+<script type="importmap">
+{ "imports": {
+  "three": "/three/build/three.module.js",
+  "three/addons/": "/three/examples/jsm/"
+} }
+</script>
+</head>
+<body><canvas id="c"></canvas>
+<script>
+window.addEventListener("error", (e) => { document.title = "ERR " + e.message + " @" + (e.filename || "") + ":" + e.lineno; });
+window.addEventListener("unhandledrejection", (e) => { document.title = "REJ " + ((e.reason && e.reason.message) || e.reason); });
+</script>
+<script type="module">
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+
+const W = 1280, H = 720;
+const p = new URLSearchParams(location.search);
+const t = Number(p.get("t") || 0);
+const set = p.get("set") || "/film/sets/demo-manga-panels.glb";
+await document.fonts.ready;
+
+// The page is printed, not modelled. Paper, ink, screentone and the one spot
+// colour are drawn here; the three.js stage is an orthographic camera over the
+// sheet. Nothing is a gradient: every tone is dots or lines.
+const PAPER = "#F3F0E8", INK = "#121212", ACC = "#F03C1E";
+const page = document.createElement("canvas");
+page.width = W; page.height = H;
+const g = page.getContext("2d");
+g.fillStyle = PAPER; g.fillRect(0, 0, W, H);
+g.lineCap = "round"; g.lineJoin = "round";
+
+let seed = 20261211;
+const rnd = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296);
+
+// --- tools ----------------------------------------------------------------
+function smooth(pts, seg = 10) {
+  const P = [], ext = [pts[0], ...pts, pts[pts.length - 1]];
+  for (let i = 0; i < ext.length - 3; i++) {
+    const p0 = ext[i], p1 = ext[i + 1], p2 = ext[i + 2], p3 = ext[i + 3];
+    for (let j = 0; j < seg; j++) {
+      const u = j / seg, u2 = u * u, u3 = u2 * u;
+      P.push([
+        0.5 * (2 * p1[0] + (-p0[0] + p2[0]) * u + (2 * p0[0] - 5 * p1[0] + 4 * p2[0] - p3[0]) * u2 + (-p0[0] + 3 * p1[0] - 3 * p2[0] + p3[0]) * u3),
+        0.5 * (2 * p1[1] + (-p0[1] + p2[1]) * u + (2 * p0[1] - 5 * p1[1] + 4 * p2[1] - p3[1]) * u2 + (-p0[1] + 3 * p1[1] - 3 * p2[1] + p3[1]) * u3),
+      ]);
+    }
+  }
+  P.push(pts[pts.length - 1]);
+  return P;
+}
+// a G-pen stroke: widest in the middle, tapering to a hairline at both ends
+function pen(pts, w, o = {}) {
+  const color = o.color || INK, taper = o.taper ?? 0.16;
+  const P = pts.length > 2 ? smooth(pts, o.seg || 8) : [pts[0], pts[1]];
+  g.save(); g.strokeStyle = color; g.lineCap = "round"; g.lineJoin = "round";
+  for (let i = 0; i < P.length - 1; i++) {
+    const u = (i + 0.5) / (P.length - 1);
+    const k = taper + (1 - taper) * Math.pow(Math.sin(Math.PI * u), 0.42);
+    g.beginPath(); g.moveTo(P[i][0], P[i][1]); g.lineTo(P[i + 1][0], P[i + 1][1]);
+    g.lineWidth = Math.max(0.5, w * k); g.stroke();
+  }
+  g.restore();
+}
+function strokePath(path, w, color = INK) {
+  g.save(); g.strokeStyle = color; g.lineWidth = w; g.lineJoin = "round"; g.stroke(path); g.restore();
+}
+function poly(pts) {
+  const p = new Path2D();
+  p.moveTo(pts[0][0], pts[0][1]);
+  for (let i = 1; i < pts.length; i++) p.lineTo(pts[i][0], pts[i][1]);
+  p.closePath(); return p;
+}
+const toneCache = new Map();
+function tone(cov, color = INK, cell = 7) {
+  const key = `${cov.toFixed(3)}|${color}|${cell}`;
+  if (toneCache.has(key)) return toneCache.get(key);
+  const T = cell * 2;
+  const c = document.createElement("canvas"); c.width = c.height = T;
+  const x = c.getContext("2d");
+  const r = Math.sqrt(Math.min(cov, 0.83) * T * T / (2 * Math.PI));
+  x.fillStyle = color;
+  for (const [dx, dy] of [[0, 0], [T / 2, T / 2], [T, 0], [0, T], [T, T]]) {
+    x.beginPath(); x.arc(dx, dy, r, 0, Math.PI * 2); x.fill();
+  }
+  const pat = g.createPattern(c, "repeat");
+  toneCache.set(key, pat); return pat;
+}
+function fillTone(path, cov, color = INK, cell = 7) {
+  g.save(); g.clip(path);
+  if (cov > 0.84) { g.fillStyle = color; }
+  else { g.fillStyle = tone(cov, color, cell); }
+  g.fillRect(0, 0, W, H); g.restore();
+}
+function lines(deg, gap, w, alpha, color = INK) {
+  g.save(); g.globalAlpha = alpha; g.translate(W / 2, H / 2); g.rotate(deg * Math.PI / 180);
+  g.strokeStyle = color; g.lineWidth = w; g.lineCap = "round";
+  for (let y = -1150; y <= 1150; y += gap) {
+    const k = (rnd() - 0.5) * 3.2;
+    g.beginPath(); g.moveTo(-1150, y); g.quadraticCurveTo(0, y + k, 1150, y); g.stroke();
+  }
+  g.restore();
+}
+function hatch(path, deg, gap, w, alpha = 1, color = INK) {
+  g.save(); g.clip(path); g.globalAlpha = alpha; g.translate(W / 2, H / 2); g.rotate(deg * Math.PI / 180);
+  g.strokeStyle = color; g.lineWidth = w; g.lineCap = "round";
+  for (let y = -800; y <= 800; y += gap) {
+    const k = (rnd() - 0.5) * 2.2;
+    g.beginPath(); g.moveTo(-800, y); g.quadraticCurveTo(0, y + k, 800, y); g.stroke();
+  }
+  g.restore();
+}
+// focus lines: solid tapered wedges, apex near the subject, wide at the page edge
+function focus(cx, cy, r0, r1, n, base) {
+  g.save(); g.fillStyle = INK;
+  for (let i = 0; i < n; i++) {
+    const a = (i / n) * Math.PI * 2 + (rnd() - 0.5) * 0.008;
+    const sp = 0.0016 + rnd() * 0.0038;
+    const bw = base * (0.45 + rnd() * 1.35);
+    const x0 = cx + Math.cos(a) * r0, y0 = cy + Math.sin(a) * r0;
+    const ax = cx + Math.cos(a - sp) * r1, ay = cy + Math.sin(a - sp) * r1;
+    const bx = cx + Math.cos(a + sp) * r1, by = cy + Math.sin(a + sp) * r1;
+    g.beginPath(); g.moveTo(x0, y0);
+    g.lineTo(ax - Math.sin(a) * bw, ay + Math.cos(a) * bw);
+    g.lineTo(bx + Math.sin(a) * bw, by - Math.cos(a) * bw);
+    g.closePath(); g.fill();
+  }
+  g.restore();
+}
+function burst(cx, cy, r0, r1, n, color = PAPER) {
+  g.beginPath();
+  for (let i = 0; i < n; i++) {
+    const a = (i / n) * Math.PI * 2, r = (i % 2 ? r1 : r0) * (0.90 + rnd() * 0.18);
+    const x = cx + Math.cos(a) * r, y = cy + Math.sin(a) * r;
+    i ? g.lineTo(x, y) : g.moveTo(x, y);
+  }
+  g.closePath(); g.fillStyle = color; g.fill();
+}
+// the panel is the unit of time: clip, ink the contents, strike the border last
+function panel(pts, draw) {
+  const path = poly(pts);
+  g.save(); g.clip(path); draw(path); g.restore();
+  g.save(); g.strokeStyle = INK; g.lineWidth = 7; g.lineJoin = "miter"; g.miterLimit = 6;
+  g.stroke(path); g.restore();
+  return path;
+}
+function eye(cx, cy, ww, hh, gaze = -4) {
+  pen([[cx - ww / 2, cy + 2], [cx - ww * 0.15, cy - hh / 2], [cx + ww / 2, cy - 1]], 5.2);
+  g.save(); g.fillStyle = INK;
+  g.beginPath(); g.ellipse(cx + gaze, cy + 1, ww * 0.27, hh * 0.36, 0, 0, Math.PI * 2); g.fill();
+  g.fillStyle = PAPER; g.beginPath(); g.arc(cx + gaze - 3, cy - 2.5, 2.7, 0, Math.PI * 2); g.fill();
+  g.restore();
+  pen([[cx - ww / 2 + 3, cy + 5], [cx, cy + hh / 2 + 1], [cx + ww / 2 - 2, cy + 3]], 2.2);
+  pen([[cx + ww / 2 - 6, cy - 4], [cx + ww / 2 + 3, cy - 7]], 3.2); // lash
+}
+function sfx(text, x, y, size, rot) {
+  g.save(); g.translate(x, y); g.rotate(rot);
+  const F = `900 ${size}px "Yu Gothic","Yu Gothic UI","MS Gothic","Arial Black",sans-serif`;
+  g.font = F; g.textAlign = "center"; g.textBaseline = "middle"; g.lineJoin = "round";
+  g.strokeStyle = INK; g.lineWidth = size * 0.34; g.strokeText(text, 0, 0);
+  g.strokeStyle = PAPER; g.lineWidth = size * 0.27; g.strokeText(text, 0, 0);
+  g.fillStyle = INK; g.fillText(text, 0, 0);
+  g.restore();
+}
+function bird(x, y, s) {
+  pen([[x - s, y], [x - s * 0.45, y - s * 0.5], [x, y - s * 0.12]], 2.6);
+  pen([[x, y - s * 0.12], [x + s * 0.45, y - s * 0.52], [x + s, y - s * 0.05]], 2.6);
+}
+
+// --- page grammar: right -> left, top -> bottom ----------------------------
+const PA = [[18, 36], [820, 18], [820, 384], [18, 366]];   // close-up (read 2nd)
+const PB = [[838, 24], [1262, 18], [1262, 254], [838, 232]]; // city (read 1st)
+const PC = [[856, 266], [1262, 266], [1262, 702], [838, 702]]; // scarf + SFX (3rd)
+const PD = [[18, 426], [820, 396], [820, 702], [18, 702]];   // rooftop beat (4th)
+
+// --- panel 1: the city, tone sky, ink skyline ------------------------------
+panel(PB, () => {
+  g.fillStyle = tone(0.13); g.fillRect(0, 0, W, H);
+  g.fillStyle = PAPER;                       // a wind gap, light removes tone
+  g.beginPath(); g.moveTo(838, 208);
+  g.bezierCurveTo(930, 122, 1015, 190, 1090, 158);
+  g.bezierCurveTo(1160, 128, 1215, 158, 1262, 138);
+  g.lineTo(1262, 62);
+  g.bezierCurveTo(1170, 100, 1075, 52, 980, 88);
+  g.bezierCurveTo(900, 116, 862, 74, 838, 88);
+  g.closePath(); g.fill();
+  lines(70, 13, 1.4, 0.5);
+  const towers = [[842, 192, 30, 60], [874, 158, 20, 94], [898, 208, 32, 44],
+    [934, 138, 22, 114], [960, 176, 28, 76], [992, 150, 18, 102],
+    [1014, 198, 42, 54], [1060, 166, 24, 86], [1088, 126, 20, 126],
+    [1112, 182, 32, 70], [1150, 148, 24, 104], [1178, 196, 38, 56],
+    [1220, 168, 26, 84]];
+  g.save(); g.fillStyle = INK;
+  for (const [x, y, w, h] of towers) g.fillRect(x, 252 - h, w, h);
+  g.restore();
+  g.fillStyle = PAPER;
+  for (const [x, y, w, h] of towers) {
+    for (let wy = 252 - h + 10; wy < 244; wy += 15)
+      for (let wx = x + 5; wx < x + w - 6; wx += 11)
+        if (rnd() > 0.45) g.fillRect(wx, wy, 3, 4);
+  }
+  pen([[1098, 126], [1098, 98], [1104, 78]], 2.6);
+  pen([[914, 138], [914, 118], [920, 104]], 2.2);
+  pen([[1229, 168], [1229, 144]], 2.2);
+  bird(900, 82, 9); bird(932, 64, 7); bird(960, 80, 8);
+  g.strokeStyle = INK; g.lineWidth = 2; g.beginPath();
+  g.moveTo(838, 245); g.lineTo(1262, 251); g.stroke();
+});
+
+// --- panel 2: close-up, focus lines, G-pen face, spot scarf ----------------
+panel(PA, () => {
+  focus(452, 246, 224, 1000, 150, 9);
+  burst(452, 242, 232, 292, 46, PAPER);
+
+  // shoulders and the coat, cropped by the panel
+  pen([[286, 386], [330, 354], [372, 344]], 9);
+  pen([[644, 386], [600, 354], [560, 342]], 9);
+  hatch(poly([[300, 386], [330, 352], [356, 348], [330, 386]]), 62, 8, 1.5, 0.8);
+  hatch(poly([[624, 386], [596, 352], [566, 344], [596, 386]]), 62, 8, 1.5, 0.8);
+
+  // neck
+  const neck = poly([[418, 332], [498, 328], [508, 386], [404, 386]]);
+  g.fillStyle = PAPER; g.fill(neck);
+  hatch(poly([[418, 336], [448, 334], [448, 386], [408, 386]]), 42, 8, 1.6, 0.75);
+  pen([[418, 334], [410, 372], [406, 386]], 6.5);
+  pen([[498, 330], [504, 366], [508, 386]], 6.5);
+
+  // face
+  const face = new Path2D();
+  face.moveTo(322, 206);
+  face.bezierCurveTo(318, 268, 344, 318, 390, 342);
+  face.bezierCurveTo(428, 360, 470, 357, 500, 338);
+  face.bezierCurveTo(548, 312, 576, 268, 586, 214);
+  face.bezierCurveTo(590, 170, 560, 140, 500, 132);
+  face.bezierCurveTo(430, 124, 360, 140, 330, 172);
+  face.closePath();
+  g.fillStyle = PAPER; g.fill(face);
+
+  // hair: a solid spot-black mass with spiked silhouette
+  const hair = new Path2D();
+  const hp = [[300, 215], [321, 168], [306, 120], [352, 142], [338, 74], [392, 116],
+    [386, 44], [432, 100], [440, 26], [474, 92], [500, 34], [516, 104], [558, 52],
+    [556, 120], [604, 88], [592, 150], [638, 150], [610, 196], [642, 222], [600, 232],
+    [586, 198], [556, 170], [532, 205], [505, 168], [478, 205], [452, 172],
+    [425, 208], [398, 176], [374, 214], [348, 186], [330, 222]];
+  hair.moveTo(hp[0][0], hp[0][1]);
+  for (let i = 1; i < hp.length; i++) hair.lineTo(hp[i][0], hp[i][1]);
+  hair.closePath();
+  g.fillStyle = INK; g.fill(hair);
+
+  // the face contour is a thick outer line; interior lines stay thin
+  strokePath(face, 7.5);
+  // ear
+  pen([[588, 226], [602, 240], [596, 258], [584, 264]], 4.5);
+  pen([[590, 236], [596, 248], [588, 256]], 2.4);
+
+  // hair sheen: light is paper removed from the black, not a grey
+  pen([[350, 156], [364, 116], [373, 92]], 4.2, { color: PAPER, taper: 0.1 });
+  pen([[424, 152], [433, 100], [441, 62]], 4.6, { color: PAPER, taper: 0.1 });
+  pen([[512, 142], [524, 98], [535, 68]], 4.0, { color: PAPER, taper: 0.1 });
+  pen([[578, 164], [588, 194]], 3.0, { color: PAPER, taper: 0.1 });
+
+  // brows, eyes, nose, mouth: an even, unimpressed stare to the left
+  pen([[366, 198], [402, 191]], 6.5);
+  pen([[478, 191], [517, 198]], 6.5);
+  eye(396, 231, 44, 23, -5);
+  eye(507, 228, 42, 22, -5);
+  pen([[430, 250], [424, 274], [437, 279]], 4.4);
+  pen([[440, 303], [470, 299]], 4.2);
+  pen([[470, 299], [474, 305]], 2.4);
+  pen([[404, 309], [420, 306]], 2.6);
+
+  // jaw and cheek shadow, laid as parallel hatching
+  hatch(poly([[322, 214], [356, 208], [372, 262], [400, 314], [380, 346], [348, 330], [330, 282]]), 58, 7, 1.5, 0.8);
+  hatch(poly([[352, 196], [440, 192], [520, 198], [520, 222], [440, 208], [360, 224]]), 58, 7, 1.4, 0.65);
+
+  // the one spot colour: a scarf at the throat
+  const scarf = new Path2D();
+  scarf.moveTo(306, 350);
+  scarf.bezierCurveTo(380, 326, 500, 326, 596, 344);
+  scarf.lineTo(612, 388);
+  scarf.bezierCurveTo(500, 360, 390, 366, 300, 396);
+  scarf.closePath();
+  g.fillStyle = ACC; g.fill(scarf);
+  const scarfShade = new Path2D();
+  scarfShade.moveTo(318, 366);
+  scarfShade.bezierCurveTo(396, 346, 500, 350, 606, 364);
+  scarfShade.lineTo(612, 388);
+  scarfShade.bezierCurveTo(500, 360, 390, 366, 300, 396);
+  scarfShade.closePath();
+  g.save(); g.clip(scarf); g.fillStyle = tone(0.24); g.fill(scarfShade); g.restore();
+  pen([[306, 350], [380, 333], [470, 331], [548, 337], [596, 344]], 7);
+  pen([[300, 388], [390, 362], [500, 358], [612, 382]], 7);
+  pen([[352, 340], [366, 360], [356, 384]], 2.6);
+  pen([[446, 333], [456, 356], [448, 380]], 2.6);
+  pen([[536, 336], [548, 354], [544, 373]], 2.4);
+  pen([[392, 350], [404, 366]], 2.0, { color: PAPER, taper: 0.2 });
+  pen([[492, 348], [504, 362]], 2.0, { color: PAPER, taper: 0.2 });
+  // the tail flicks out of the panel's subject, still the same one spot colour
+  const flick = new Path2D();
+  flick.moveTo(330, 352);
+  flick.bezierCurveTo(300, 340, 292, 314, 272, 300);
+  flick.bezierCurveTo(300, 318, 320, 326, 348, 344);
+  flick.closePath();
+  g.fillStyle = ACC; g.fill(flick);
+  pen([[272, 300], [292, 316], [316, 330], [336, 344]], 4.2);
+  pen([[330, 352], [300, 340], [292, 316]], 3.4);
+  pen([[300, 326], [312, 336]], 2.0, { color: PAPER, taper: 0.2 });
+});
+
+// --- panel 3: the scarf, macro, and one hand-lettered slam ------------------
+panel(PC, () => {
+  lines(-6, 30, 2.4, 0.7);
+  lines(-6, 9, 1.1, 0.30);
+  // paper light behind the cloth
+  g.fillStyle = PAPER;
+  g.beginPath(); g.moveTo(846, 330); g.bezierCurveTo(960, 300, 1030, 380, 1120, 360);
+  g.bezierCurveTo(1180, 346, 1218, 382, 1262, 372); g.lineTo(1262, 430);
+  g.bezierCurveTo(1180, 442, 1120, 410, 1040, 424); g.bezierCurveTo(950, 440, 890, 382, 838, 408);
+  g.closePath(); g.fill();
+
+  const ribbon = new Path2D();
+  ribbon.moveTo(846, 336);
+  ribbon.bezierCurveTo(930, 250, 1000, 400, 1080, 372);
+  ribbon.bezierCurveTo(1150, 348, 1190, 470, 1258, 452);
+  ribbon.lineTo(1216, 548);
+  ribbon.bezierCurveTo(1170, 570, 1130, 478, 1056, 516);
+  ribbon.bezierCurveTo(980, 554, 930, 430, 842, 500);
+  ribbon.closePath();
+  g.fillStyle = ACC; g.fill(ribbon);
+
+  // shadow is ink dots printed on the flat colour
+  const shade = new Path2D();
+  shade.moveTo(846, 430);
+  shade.bezierCurveTo(930, 360, 1000, 500, 1080, 455);
+  shade.bezierCurveTo(1150, 430, 1195, 540, 1240, 510);
+  shade.lineTo(1216, 548);
+  shade.bezierCurveTo(1170, 570, 1130, 478, 1056, 516);
+  shade.bezierCurveTo(980, 554, 930, 430, 842, 500);
+  shade.closePath();
+  g.save(); g.clip(ribbon); g.fillStyle = tone(0.15); g.fill(shade); g.restore();
+  hatch(ribbon, 34, 15, 1.5, 0.45);
+
+  // the cloth ends inside the panel, its fringe blown to the right
+  for (let i = 0; i < 7; i++) {
+    const u = i / 6;
+    const sx = 1258 - 44 * u, sy = 452 + 96 * u;
+    const ex = sx + 22 + rnd() * 26, ey = sy + 2 + rnd() * 15;
+    pen([[sx, sy], [(sx + ex) / 2, (sy + ey) / 2 + 3], [ex, ey]], 2.8);
+  }
+  pen([[1258, 452], [1216, 548]], 4.0);
+
+  // cloth contours, folds, and paper highlights
+  pen([[846, 336], [900, 300], [960, 350], [1010, 395], [1060, 383], [1105, 370], [1150, 388], [1200, 440], [1258, 452]], 9);
+  pen([[1216, 548], [1160, 530], [1110, 490], [1060, 516], [1010, 540], [960, 500], [910, 445], [842, 500]], 9);
+  pen([[930, 352], [960, 412], [950, 466]], 4.2);
+  pen([[1040, 380], [1066, 440], [1050, 502]], 4.0);
+  pen([[1148, 398], [1176, 450], [1162, 520]], 4.0);
+  pen([[900, 396], [950, 430], [1000, 470]], 3.2);
+  pen([[1052, 410], [1100, 440], [1150, 470]], 3.0);
+  pen([[980, 470], [1020, 500], [1060, 520]], 2.8);
+  pen([[884, 352], [930, 380], [980, 396]], 4.4, { color: PAPER, taper: 0.15 });
+  pen([[1076, 392], [1122, 408]], 3.4, { color: PAPER, taper: 0.15 });
+  pen([[1180, 466], [1218, 478]], 3.2, { color: PAPER, taper: 0.15 });
+  pen([[1006, 404], [1024, 448]], 3.0, { color: PAPER, taper: 0.15 });
+  // a white star: light by removal, with an ink edge
+  const star = new Path2D();
+  star.moveTo(1176, 618); star.lineTo(1192, 632); star.lineTo(1176, 646);
+  star.lineTo(1160, 632); star.closePath();
+  g.fillStyle = PAPER; g.fill(star); strokePath(star, 3.2);
+
+  sfx("ザッ", 1090, 336, 122, -0.1);
+  // motion ticks off the cloth edge
+  for (let i = 0; i < 7; i++) {
+    const y = 560 + i * 16;
+    pen([[1262 - 26 - rnd() * 40, y], [1262 - 6, y - 10 - rnd() * 12]], 2.2);
+  }
+});
+
+// --- panel 4: the silent beat, back view, white-out field ------------------
+panel(PD, () => {
+  lines(72, 17, 1.5, 0.40);
+  lines(72, 62, 3.0, 0.22);
+  // low rooftops at the left, solid ink
+  g.fillStyle = INK;
+  g.fillRect(18, 596, 96, 106); g.fillRect(122, 620, 70, 82);
+  g.fillRect(198, 570, 54, 132);
+  g.fillStyle = PAPER;
+  for (let i = 0; i < 10; i++) g.fillRect(30 + rnd() * 210, 600 + rnd() * 70, 4, 5);
+  // paper white-out across the roof floor
+  g.fillStyle = PAPER;
+  g.beginPath(); g.moveTo(18, 612); g.bezierCurveTo(220, 588, 420, 630, 560, 608);
+  g.bezierCurveTo(700, 588, 780, 616, 820, 604); g.lineTo(820, 702); g.lineTo(18, 702);
+  g.closePath(); g.fill();
+
+  // torn white-out floor light
+  g.fillStyle = PAPER;
+  g.beginPath(); g.moveTo(300, 660); g.bezierCurveTo(430, 648, 560, 668, 690, 652);
+  g.bezierCurveTo(748, 644, 790, 656, 820, 650); g.lineTo(820, 702); g.lineTo(300, 702);
+  g.closePath(); g.fill();
+
+  // railing: a low ink bar at the roof edge, posts beneath
+  g.fillStyle = INK; g.fillRect(18, 678, 802, 8);
+  for (let x = 44; x < 812; x += 86) g.fillRect(x, 686, 6, 16);
+  pen([[18, 675], [820, 675]], 3.0);
+
+  // the figure, back view: paper rim first, then solid ink
+  g.save(); g.translate(0, 14);
+  const fig = new Path2D();
+  fig.arc(552, 496, 19, 0, Math.PI * 2);
+  fig.moveTo(532, 516);
+  fig.bezierCurveTo(512, 528, 508, 570, 514, 610);
+  fig.lineTo(548, 610); fig.lineTo(552, 572); fig.lineTo(560, 610); fig.lineTo(596, 610);
+  fig.bezierCurveTo(602, 566, 594, 526, 574, 516);
+  fig.closePath();
+  fig.moveTo(528, 610); fig.lineTo(522, 646); fig.lineTo(540, 646); fig.lineTo(546, 612);
+  fig.closePath();
+  fig.moveTo(570, 612); fig.lineTo(578, 646); fig.lineTo(596, 646); fig.lineTo(590, 610);
+  fig.closePath();
+  g.save(); g.strokeStyle = PAPER; g.lineWidth = 12; g.lineJoin = "round"; g.stroke(fig); g.restore();
+  g.fillStyle = INK; g.fill(fig);
+  pen([[534, 528], [520, 566], [514, 596]], 6);   // the far arm
+  // the spot colour escapes the figure as a scarf tail, at the neck, blown right
+  const tail = new Path2D();
+  tail.moveTo(558, 514);
+  tail.bezierCurveTo(590, 504, 622, 520, 650, 514);
+  tail.bezierCurveTo(638, 536, 600, 536, 582, 528);
+  tail.closePath();
+  g.fillStyle = ACC; g.fill(tail);
+  pen([[558, 514], [590, 506], [622, 516], [650, 514]], 3.2);
+  pen([[576, 526], [608, 526]], 2.4);
+  g.restore();
+  // a cast shadow, hatched on the floor, anchors the figure
+  hatch(poly([[520, 660], [610, 658], [700, 668], [560, 672], [516, 668]]), 12, 5, 1.6, 0.5);
+
+  bird(420, 452, 9); bird(452, 432, 7); bird(482, 450, 8);
+  // rain ticks bouncing off the rail
+  for (let i = 0; i < 12; i++) pen([[640 + i * 13, 670], [634 + i * 13, 678]], 1.6);
+});
+
+// --- paper grain, 10% multiply -------------------------------------------
+const grain = document.createElement("canvas"); grain.width = grain.height = 512;
+const gx = grain.getContext("2d");
+const id = gx.createImageData(512, 512);
+for (let i = 0; i < 512 * 512; i++) {
+  const v = 224 + Math.floor(rnd() * 31);
+  id.data[i * 4] = id.data[i * 4 + 1] = id.data[i * 4 + 2] = v;
+  id.data[i * 4 + 3] = 255;
+}
+gx.putImageData(id, 0, 0);
+g.save(); g.globalAlpha = 0.10; g.globalCompositeOperation = "multiply";
+g.drawImage(grain, 0, 0, W, H); g.restore();
+
+// --- the stage: orthographic camera over the printed sheet ----------------
+const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById("c"), antialias: false, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1);
+renderer.setSize(W, H, false);
+renderer.toneMapping = THREE.NoToneMapping;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+const tex = new THREE.CanvasTexture(page);
+tex.minFilter = tex.magFilter = THREE.LinearFilter;
+tex.generateMipmaps = false;
+tex.wrapS = tex.wrapT = THREE.ClampToEdgeWrapping;
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(PAPER);
+const camera = new THREE.OrthographicCamera(-6.4, 6.4, 3.6, -3.6, 0.1, 40);
+camera.position.set(0, 0, 10);
+
+const mat = new THREE.RawShaderMaterial({
+  depthTest: false, depthWrite: false,
+  uniforms: { uTex: { value: tex }, uRes: { value: new THREE.Vector2(W, H) } },
+  vertexShader: `
+    attribute vec3 position;
+    attribute vec2 uv;
+    varying vec2 vUv;
+    void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`,
+  fragmentShader: `
+    precision highp float;
+    uniform sampler2D uTex;
+    varying vec2 vUv;
+    float h(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+    void main() {
+      vec3 c = texture2D(uTex, vUv).rgb;
+      // a last breath of plate grain, kept off solid ink
+      float n = h(floor(vUv * 512.0));
+      c *= 1.0 - 0.035 * n;
+      gl_FragColor = vec4(c, 1.0);
+    }`,
+});
+const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), mat);
+quad.frustumCulled = false; quad.renderOrder = 10;
+scene.add(quad);
+
+let done = false;
+function report() {
+  if (done) return; done = true;
+  const url = renderer.domElement.toDataURL("image/png");
+  const div = document.createElement("div");
+  div.id = "frame"; div.textContent = url;
+  document.body.appendChild(div);
+  const d = g.getImageData(0, 0, W, H).data;
+  let sum = 0, clip = 0, dark = 0;
+  for (let i = 0; i < d.length; i += 4) {
+    const lum = (0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2]) / 255;
+    sum += lum;
+    if (d[i] > 250 && d[i + 1] > 250 && d[i + 2] > 250) clip += 1;
+    if (lum < 8 / 255) dark += 1;
+  }
+  const n = W * H;
+  document.title = `t=${t} mean:${(sum / n).toFixed(4)} clip:${(clip / n).toFixed(4)} dark:${(dark / n).toFixed(4)}`;
+}
+
+new GLTFLoader().load(set, (gltf) => {
+  scene.add(gltf.scene);
+  renderer.render(scene, camera);
+  report();
+}, undefined, () => {
+  renderer.render(scene, camera);
+  report();
+});
+</script></body></html>

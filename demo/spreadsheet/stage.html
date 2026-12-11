@@ -1,0 +1,491 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>html,body{margin:0;background:#000;overflow:hidden}canvas{display:block}</style>
+<script type="importmap">
+{ "imports": {
+  "three": "/three/build/three.module.js",
+  "three/addons/": "/three/examples/jsm/"
+} }
+</script>
+</head>
+<body><canvas id="c"></canvas>
+<script type="module">
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+
+const W = 1280, H = 720;
+const p = new URLSearchParams(location.search);
+const t = Number(p.get("t") || 0);        // seconds into the shot
+const set = p.get("set") || "/film/sets/hall.glb";
+
+// Harvest the frame as a data URL and measure it from the drawing buffer, not from
+// opinion: a headless Chrome with --dump-dom has no other channel back.
+function finish(renderer, t) {
+  const url = renderer.domElement.toDataURL("image/png");
+  const div = document.createElement("div");
+  div.id = "frame";
+  div.textContent = url;
+  document.body.appendChild(div);
+  const gl = renderer.getContext();
+  const bw = gl.drawingBufferWidth, bh = gl.drawingBufferHeight;
+  const buf = new Uint8Array(bw * bh * 4);
+  gl.readPixels(0, 0, bw, bh, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+  let sum = 0, clip = 0, dark = 0;
+  for (let i = 0; i < buf.length; i += 4) {
+    const lum = (0.2126 * buf[i] + 0.7152 * buf[i + 1] + 0.0722 * buf[i + 2]) / 255;
+    sum += lum;
+    if (buf[i] > 250 && buf[i + 1] > 250 && buf[i + 2] > 250) clip += 1;
+    if (lum < 8 / 255) dark += 1;
+  }
+  const n = bw * bh;
+  document.title = `t=${t} mean:${(sum / n).toFixed(4)} clip:${(clip / n).toFixed(4)} dark:${(dark / n).toFixed(4)}`;
+}
+
+if (set.includes("spreadsheet")) {
+  // ---------------------------------------------------------------------------
+  // Spreadsheet Film, frame 0.
+  // The whole style is a sheet seen through a window, so it is painted 1:1 on a
+  // 2D canvas and shown through an orthographic camera. Cells are the pixels:
+  // wide, gridded, each holding the faint value that fired its conditional fill.
+  // The shell is screen space and never scales; only the sheet camera would.
+  // ---------------------------------------------------------------------------
+  const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById("c"), antialias: false, preserveDrawingBuffer: true });
+  renderer.setPixelRatio(1);
+  renderer.setSize(W, H, false);
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  renderer.toneMapping = THREE.NoToneMapping;
+
+  const cv = document.createElement("canvas");
+  cv.width = W; cv.height = H;
+  const g = cv.getContext("2d");
+
+  const INK = "#17120a", PAPER = "#f6f4ee";
+  const SHELL = "#e5e2d9", SHELL_L = "#f1efe8", SHELL_D = "#d8d4c9";
+  const LINE = "#c7c3b6", MUTE = "#766f61";
+  const LIME = "#b8f25a", RED = "#e8382d", INDIGO = "#2a2f6c", AMBER = "#ffb21f";
+  const SANS = '"Segoe UI", "Inter", Arial, sans-serif';
+  const CJK = '"Microsoft YaHei", "Noto Sans SC", sans-serif';
+
+  // --- column widths are the model: a hidden column has width 0 and every x
+  // position is a prefix sum, so the sheet reflows around it. M is hidden.
+  const ROW = 16;
+  const CW = [48,44,50,42,48,46,44,52,46,44,48,46,0,48,46,44,48,46,44,46,50,44,46,50,44,48,46,44,46,48,48,44,46,50,46];
+  const PRE = [0];
+  for (let i = 0; i < CW.length; i++) PRE.push(PRE[i] + CW[i]);
+  const SX = 36, SY = 128, SW = W - SX, SH = 670 - SY;
+  const ROWS = 34, HID = 12;
+  const HC = 15, HR = 13;                      // hero: column P, row 14
+  const colX = (c) => SX + PRE[c];
+  const rowY = (r) => SY + r * ROW;
+  const heroCX = colX(HC) + CW[HC] / 2;
+  const heroCY = rowY(HR) + ROW / 2;
+
+  // --- background: the window sits on a warm desk-grey, then the sheet.
+  g.fillStyle = "#dcd9d0"; g.fillRect(0, 0, W, H);
+  g.fillStyle = PAPER; g.fillRect(SX, SY, SW, SH);
+
+  // --- unpainted grid: light grey on white.
+  g.strokeStyle = "#dedbd2"; g.lineWidth = 1;
+  for (let c = 0; c < CW.length && colX(c) < W; c++) {
+    if (CW[c] === 0) continue;
+    for (let r = 0; r < ROWS; r++) g.strokeRect(colX(c) + 0.5, rowY(r) + 0.5, CW[c], ROW);
+  }
+
+  // --- the picture is computed into cells. A map keyed "c,r" holds fill + value.
+  const fills = new Map();
+  const put = (c, r, color, val, kind) => {
+    if (c < 0 || c >= CW.length || r < 0 || r >= ROWS || CW[c] === 0) return;
+    fills.set(c + "," + r, { color, val, kind });
+  };
+
+  // The colour scale: bands radiate from the selected cell and paint the sky.
+  // Six indigo steps; outside them the sheet stays white (colour = a rule fired).
+  const BANDS = ["#eef0f8", "#d9ddef", "#c0c6e3", "#a1aad4", "#818cc3", "#636fad", "#485291"];
+  for (let c = 0; c < CW.length; c++) {
+    if (CW[c] === 0) continue;
+    for (let r = 0; r < ROWS; r++) {
+      const dx = colX(c) + CW[c] / 2 - heroCX;
+      const dy = rowY(r) + ROW / 2 - heroCY;
+      const b = Math.floor(Math.hypot(dx, dy) / 23);
+      if (b < BANDS.length) put(c, r, BANDS[b], 7 - b, "sky");
+    }
+  }
+
+  // The mountain: an ink silhouette whose shoulder values choose between two
+  // ink steps. The ridge rises to one row under the hero.
+  const RIDGE = [32,31,30,29,28,27,26,24,22,20,18,17,16,15,14,14,14,15,16,17,19,21,23,24,25,26,27,28,29,30];
+  for (let c = 0; c < RIDGE.length; c++) {
+    for (let r = RIDGE[c]; r < ROWS; r++) {
+      const v = (c * 5 + r * 3) % 2;
+      put(c, r, v ? INK : "#241d11", v, "rock");
+    }
+  }
+
+  // The climb: lime cells step up-right to the hero. The path crosses the hidden
+  // column, which has zero width, so one tread simply disappears.
+  const pathCells = new Set();
+  const step = (c, r) => {
+    if (c < 0 || c >= CW.length || CW[c] === 0) return;
+    fills.set(c + "," + r, { color: LIME, val: 1, kind: "path" });
+    pathCells.add(c + "," + r);
+  };
+  for (let i = 0; i < 9; i++) {
+    const r = 29 - 2 * i;
+    const c = Math.round(10 + i * 4 / 8);
+    step(c, r); step(c + 1, r); step(c + 1, r - 1);
+  }
+
+  // One rule failed: a red 0 at the foot of the mountain.
+  put(6, 25, RED, 0, "fail");
+  // The hero cell arrives from the formula. It is lime and it is selected.
+  put(HC, HR, LIME, 1, "hero");
+
+  // --- fill, then dark grid on painted cells (as if "all borders" were applied).
+  for (const [key, v] of fills) {
+    const [c, r] = key.split(",").map(Number);
+    g.fillStyle = v.color;
+    g.fillRect(colX(c), rowY(r), CW[c], ROW);
+  }
+  g.strokeStyle = "rgba(6,4,18,0.42)"; g.lineWidth = 1;
+  for (const key of fills.keys()) {
+    const [c, r] = key.split(",").map(Number);
+    g.strokeRect(colX(c) + 0.5, rowY(r) + 0.5, CW[c], ROW);
+  }
+
+  // --- faint values: close up a data table, far away an image.
+  function lum(hex) {
+    const n = parseInt(hex.slice(1), 16);
+    return (0.2126 * ((n >> 16) & 255) + 0.7152 * ((n >> 8) & 255) + 0.0722 * (n & 255)) / 255;
+  }
+  g.font = `9px ${SANS}`;
+  g.textAlign = "center"; g.textBaseline = "middle";
+  for (const [key, v] of fills) {
+    const [c, r] = key.split(",").map(Number);
+    if (v.kind === "hero") continue;
+    const dark = lum(v.color) < 0.45;
+    g.fillStyle = v.kind === "fail" ? "rgba(246,244,238,0.80)"
+      : dark ? "rgba(246,244,238,0.42)" : "rgba(23,18,10,0.27)";
+    g.fillText(String(v.val), colX(c) + CW[c] / 2, rowY(r) + ROW / 2 + 0.5);
+  }
+
+  // --- the hero: thick ink selection, marching ants, fill handle.
+  {
+    const x = colX(HC), y = rowY(HR), w = CW[HC], h = ROW;
+    g.textAlign = "center"; g.textBaseline = "middle";
+    g.fillStyle = "rgba(23,18,10,0.55)"; g.font = `9px ${SANS}`;
+    g.fillText("1", x + w / 2, y + h / 2 + 0.5);
+    g.strokeStyle = INK; g.lineWidth = 3;
+    g.strokeRect(x + 1.5, y + 1.5, w - 3, h - 3);
+    g.strokeStyle = PAPER; g.lineWidth = 1; g.setLineDash([3, 3]);
+    g.strokeRect(x + 4.5, y + 4.5, w - 9, h - 9);
+    g.setLineDash([]);
+    g.fillStyle = INK; g.fillRect(x + w - 2.5, y + h - 2.5, 7, 7);
+    g.fillStyle = PAPER; g.fillRect(x + w - 0.5, y + h - 0.5, 3, 3);
+  }
+
+  // --- reference box for the named range Climb, in the same amber as its name.
+  {
+    const x1 = colX(9), y1 = rowY(12), x2 = colX(18), y2 = rowY(30);
+    g.strokeStyle = AMBER; g.lineWidth = 1.5;
+    g.setLineDash([1, 0]); g.strokeRect(x1 + 1, y1 + 1, x2 - x1 - 2, y2 - y1 - 2);
+    g.fillStyle = AMBER;
+    g.fillRect(x1 + 4, y1 + 4, 9, 2); g.fillRect(x1 + 4, y1 + 4, 2, 9);
+    g.fillRect(x2 - 13, y1 + 4, 9, 2); g.fillRect(x2 - 6, y1 + 4, 2, 9);
+    g.fillRect(x1 + 4, y2 - 6, 9, 2); g.fillRect(x1 + 4, y2 - 13, 2, 9);
+    g.fillRect(x2 - 13, y2 - 6, 9, 2); g.fillRect(x2 - 6, y2 - 13, 2, 9);
+    g.fillStyle = AMBER; g.fillRect(x1 + 1, y1 - 14, 47, 14);
+    g.fillStyle = INK; g.font = `600 9.5px ${SANS}`; g.textAlign = "left"; g.textBaseline = "middle";
+    g.fillText("Climb", x1 + 7, y1 - 6.5);
+  }
+
+  // --- the hidden column: a zero-width seam and its named-range badge.
+  {
+    const hx = colX(HID);
+    g.strokeStyle = INDIGO; g.lineWidth = 1;
+    g.beginPath(); g.moveTo(hx - 1.5, SY); g.lineTo(hx - 1.5, 670);
+    g.moveTo(hx + 1.5, SY); g.lineTo(hx + 1.5, 670); g.stroke();
+    g.fillStyle = INDIGO; g.fillRect(hx - 27, SY + 2, 54, 14);
+    g.fillStyle = PAPER; g.font = `600 9.5px ${SANS}`; g.textAlign = "center"; g.textBaseline = "middle";
+    g.fillText("Hidden", hx, SY + 9.5);
+  }
+
+  // --- merged title: layout is a merged range with a cell border, never floating text.
+  {
+    const x = colX(0), y = rowY(0), w = colX(8) - x, h = ROW * 2;
+    g.strokeStyle = INK; g.lineWidth = 1.2; g.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
+    g.fillStyle = INK; g.font = `600 15px ${SANS}`;
+    g.textAlign = "left"; g.textBaseline = "alphabetic";
+    g.save(); g.translate(x + 12, y + h / 2 + 5.5);
+    // letterspaced title, drawn glyph by glyph so tracking is exact
+    let tx = 0;
+    for (const ch of "THE HIDDEN COLUMN") { g.fillText(ch, tx, 0); tx += g.measureText(ch).width + 2.4; }
+    g.restore();
+  }
+
+  // --- spreadsheet shell, screen space. It never moves or scales.
+  // title bar
+  g.fillStyle = SHELL; g.fillRect(0, 0, W, 30);
+  g.strokeStyle = "#c9c5b8"; g.lineWidth = 1;
+  g.beginPath(); g.moveTo(0, 29.5); g.lineTo(W, 29.5); g.stroke();
+  g.strokeStyle = "#6f6a5d"; g.lineWidth = 1.2;
+  g.strokeRect(12.5, 8.5, 13, 13);
+  g.beginPath(); g.moveTo(16.5, 8.5); g.lineTo(16.5, 21.5); g.moveTo(21.5, 8.5); g.lineTo(21.5, 21.5);
+  g.moveTo(12.5, 12.5); g.lineTo(25.5, 12.5); g.moveTo(12.5, 17.5); g.lineTo(25.5, 17.5); g.stroke();
+  g.fillStyle = LIME; g.fillRect(21.5, 17.5, 4, 4);
+  g.fillStyle = "#3f3a30"; g.font = `12.5px ${SANS}`; g.textAlign = "left"; g.textBaseline = "middle";
+  g.fillText("the_hidden_column.xls", 36, 15.5);
+  g.fillStyle = "#8b8576"; g.font = `12px ${SANS}`;
+  g.fillText("—  Sheet1", 36 + g.measureText("the_hidden_column.xls").width + 6.2, 15.5);
+  g.strokeStyle = "#6f6a5d"; g.lineWidth = 1.2; g.textAlign = "center";
+  g.beginPath(); g.moveTo(1226, 17); g.lineTo(1238, 17); g.stroke();
+  g.strokeRect(1252.5, 12.5, 9, 9);
+  g.beginPath(); g.moveTo(1268, 12); g.lineTo(1275, 19); g.moveTo(1275, 12); g.lineTo(1268, 19); g.stroke();
+
+  // toolbar
+  g.fillStyle = SHELL_L; g.fillRect(0, 30, W, 34);
+  g.strokeStyle = LINE; g.beginPath(); g.moveTo(0, 63.5); g.lineTo(W, 63.5); g.stroke();
+  g.textBaseline = "middle"; g.textAlign = "center"; g.fillStyle = "#514c40";
+  const ty = 47;
+  g.font = `700 13px ${SANS}`; g.fillText("B", 20, ty);
+  g.font = `italic 13px ${SANS}`; g.fillText("I", 48, ty);
+  g.font = `13px ${SANS}`; g.fillText("U", 76, ty);
+  g.strokeStyle = "#514c40"; g.lineWidth = 1.2;
+  g.beginPath(); g.moveTo(69, 53); g.lineTo(83, 53); g.stroke();
+  g.strokeStyle = "#c9c5b8"; g.lineWidth = 1;
+  g.beginPath(); g.moveTo(100, 38); g.lineTo(100, 57); g.stroke();
+  g.strokeStyle = "#514c40"; g.lineWidth = 1.2;
+  g.strokeRect(112.5, 40.5, 13, 13);
+  g.beginPath(); g.moveTo(118.5, 40.5); g.lineTo(118.5, 53.5); g.moveTo(112.5, 46.5); g.lineTo(125.5, 46.5); g.stroke();
+  g.beginPath(); g.moveTo(142, 52); g.lineTo(150, 44); g.lineTo(158, 52); g.lineTo(150, 57) ; g.closePath(); g.stroke();
+  g.fillStyle = "#514c40"; g.fillRect(156, 40, 3, 6);
+  g.font = `13px ${SANS}`; g.fillText("Σ", 180, ty); g.fillText("%", 208, ty);
+  g.strokeStyle = "#c9c5b8"; g.beginPath(); g.moveTo(228, 38); g.lineTo(228, 57); g.stroke();
+  g.strokeStyle = "#514c40"; g.lineWidth = 1.2;
+  for (const [n, l] of [[0, 14], [1, 10], [2, 14], [3, 8]]) {
+    g.beginPath(); g.moveTo(240 + (14 - l) / 2, 41 + n * 4); g.lineTo(240 + (14 + l) / 2, 41 + n * 4); g.stroke();
+  }
+  // two dropdown fields
+  g.strokeStyle = "#b3ae9f"; g.lineWidth = 1;
+  g.strokeRect(276.5, 36.5, 108, 20); g.strokeRect(392.5, 36.5, 46, 20);
+  g.fillStyle = "#fbfaf5"; g.fillRect(277, 37, 107, 19); g.fillRect(393, 37, 45, 19);
+  g.fillStyle = "#3f3a30"; g.font = `11.5px ${SANS}`; g.textAlign = "left";
+  g.fillText("Segoe UI", 283, 47); g.fillText("11", 399, 47);
+  g.fillStyle = "#6f6a5d"; g.beginPath(); g.moveTo(372, 44); g.lineTo(378, 44); g.lineTo(375, 48); g.closePath(); g.fill();
+  g.beginPath(); g.moveTo(425, 44); g.lineTo(431, 44); g.lineTo(428, 48); g.closePath(); g.fill();
+  g.strokeStyle = "#c9c5b8"; g.beginPath(); g.moveTo(456, 38); g.lineTo(456, 57); g.stroke();
+  g.fillStyle = "#514c40"; g.font = `12px ${SANS}`;
+  g.fillText("AA", 466, ty); g.fillText("≡", 492, ty); g.fillText("▦", 518, ty);
+  // conditional-format swatches: the five working hues, and nothing else
+  g.strokeStyle = "#b3ae9f"; g.lineWidth = 1;
+  g.strokeRect(548.5, 38.5, 60, 18);
+  [LIME, RED, INDIGO, AMBER, INK].forEach((c, i) => { g.fillStyle = c; g.fillRect(551 + i * 11.4, 41, 9, 13); });
+  g.strokeStyle = "#8f8a7c"; g.strokeRect(548.5, 38.5, 60, 18);
+
+  // formula row
+  g.fillStyle = "#f7f5ef"; g.fillRect(0, 64, W, 44);
+  g.strokeStyle = "#c9c5b8"; g.lineWidth = 1;
+  g.beginPath(); g.moveTo(0, 107.5); g.lineTo(W, 107.5); g.stroke();
+  g.fillStyle = "#fbfaf5"; g.strokeStyle = "#aaa494"; g.lineWidth = 1;
+  g.fillRect(8.5, 72.5, 82, 27); g.strokeRect(8.5, 72.5, 82, 27);
+  g.fillStyle = INK; g.font = `600 12.5px ${SANS}`; g.textAlign = "left"; g.textBaseline = "middle";
+  g.fillText("P14", 16, 86.5);
+  g.fillStyle = "#8b8576"; g.font = `italic 13px "Georgia", serif`; g.fillText("fx", 103, 87);
+  g.fillStyle = "#fbfaf5"; g.strokeStyle = "#aaa494"; g.lineWidth = 1;
+  g.fillRect(124.5, 72.5, W - 124.5 - 8, 27); g.strokeRect(124.5, 72.5, W - 124.5 - 8, 27);
+
+  {
+    const fy = 87;
+    let fx = 136;
+    g.textAlign = "left"; g.textBaseline = "middle";
+    const seg = (txt, color, underline) => {
+      g.font = `21px ${SANS}`; g.fillStyle = color;
+      g.fillText(txt, fx, fy);
+      const w = g.measureText(txt).width;
+      if (underline) {
+        g.strokeStyle = color; g.lineWidth = 1; g.setLineDash([1, 2]);
+        g.beginPath(); g.moveTo(fx, fy + 12); g.lineTo(fx + w, fy + 12); g.stroke();
+        g.setLineDash([]);
+      }
+      fx += w;
+    };
+    seg("=INDEX(", INK);
+    seg("Hidden", INDIGO, true);
+    seg(", MATCH(", INK);
+    seg('"answer"', RED);
+    seg(", ", INK);
+    seg("Climb", AMBER, true);
+    seg(", 0))", INK);
+    g.fillStyle = INK; g.fillRect(fx + 3, fy - 12, 2, 22);
+  }
+
+  // column header
+  g.fillStyle = "#e9e7df"; g.fillRect(SX, 108, SW, 20);
+  g.strokeStyle = "#c9c5b8"; g.lineWidth = 1;
+  g.beginPath(); g.moveTo(0, 127.5); g.lineTo(W, 127.5); g.stroke();
+  g.textAlign = "center"; g.textBaseline = "middle";
+  const colName = (i) => { let s = ""; i += 1; while (i > 0) { const m = (i - 1) % 26; s = String.fromCharCode(65 + m) + s; i = Math.floor((i - 1) / 26); } return s; };
+  for (let c = 0; c < CW.length && colX(c) < W; c++) {
+    if (CW[c] === 0) continue;
+    const sel = c === HC;
+    if (sel) { g.fillStyle = "#dff0b3"; g.fillRect(colX(c), 108, CW[c], 20); }
+    g.strokeStyle = "#cdc9bd"; g.lineWidth = 1;
+    g.beginPath(); g.moveTo(colX(c) + CW[c] - 0.5, 108); g.lineTo(colX(c) + CW[c] - 0.5, 128); g.stroke();
+    g.fillStyle = sel ? INK : "#5d584b"; g.font = `${sel ? "600 " : ""}10.5px ${SANS}`;
+    g.fillText(colName(c), colX(c) + CW[c] / 2, 118.5);
+  }
+  // hidden column marker in the header, in the indigo of its name
+  {
+    const hx = colX(HID);
+    g.strokeStyle = INDIGO; g.lineWidth = 1;
+    g.strokeRect(hx - 9.5, 110.5, 19, 15);
+    g.beginPath(); g.moveTo(hx - 2, 110.5); g.lineTo(hx - 2, 125.5); g.moveTo(hx + 2, 110.5); g.lineTo(hx + 2, 125.5); g.stroke();
+  }
+  // corner
+  g.fillStyle = "#e3e1d8"; g.fillRect(0, 108, SX, 20);
+  g.strokeStyle = "#c9c5b8"; g.strokeRect(0.5, 108.5, SX - 1, 19);
+
+  // row header
+  for (let r = 0; r < ROWS; r++) {
+    const sel = r === HR;
+    g.fillStyle = sel ? "#dff0b3" : "#e9e7df";
+    g.fillRect(0, rowY(r), SX, ROW);
+    g.strokeStyle = "#cdc9bd"; g.lineWidth = 1;
+    g.beginPath(); g.moveTo(0, rowY(r) + ROW - 0.5); g.lineTo(SX, rowY(r) + ROW - 0.5); g.stroke();
+    g.fillStyle = sel ? INK : "#5d584b"; g.font = `${sel ? "600 " : ""}10.5px ${SANS}`;
+    g.textAlign = "right"; g.textBaseline = "middle";
+    g.fillText(String(r + 1), SX - 8, rowY(r) + ROW / 2 + 0.5);
+  }
+  g.strokeStyle = "#c9c5b8"; g.beginPath(); g.moveTo(SX - 0.5, 108); g.lineTo(SX - 0.5, 670); g.stroke();
+  g.fillStyle = "#5d584b";
+  g.beginPath(); g.moveTo(10, 118); g.lineTo(20, 118); g.lineTo(10, 124); g.closePath(); g.fill();
+
+  // subtitle as a cell comment: pale yellow note, ink border, red corner.
+  {
+    const x = 42, y = 566, w = 500, h = 86;
+    g.fillStyle = "#fff5c4"; g.strokeStyle = INK; g.lineWidth = 1.4;
+    g.fillRect(x, y, w, h); g.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
+    g.fillStyle = RED;
+    g.beginPath(); g.moveTo(x + w - 18, y + 1); g.lineTo(x + w - 1, y + 1); g.lineTo(x + w - 1, y + 18); g.closePath(); g.fill();
+    g.fillStyle = INK; g.font = `34px ${CJK}`; g.textAlign = "left"; g.textBaseline = "alphabetic";
+    g.fillText("答案藏在一列看不见的格子里", x + 16, y + 44);
+    g.fillStyle = "#6f6855"; g.font = `15px ${SANS}`;
+    g.fillText("The answer hides in a column you cannot see.", x + 16, y + 70);
+  }
+
+  // sheet tabs
+  g.fillStyle = SHELL_D; g.fillRect(0, 670, W, 26);
+  g.strokeStyle = "#c9c5b8"; g.beginPath(); g.moveTo(0, 670.5); g.lineTo(W, 670.5); g.stroke();
+  {
+    const tabs = [["Sheet1", true], ["Frame", false], ["Notes", false]];
+    let tx = 36;
+    for (const [label, active] of tabs) {
+      const tw = 22 + g.measureText(label).width;
+      g.fillStyle = active ? PAPER : SHELL_D;
+      g.fillRect(tx, 672, tw, 24);
+      g.strokeStyle = active ? "#b9b4a6" : "#c9c5b8"; g.lineWidth = 1;
+      g.strokeRect(tx + 0.5, 672.5, tw - 1, 24);
+      g.fillStyle = active ? INK : MUTE; g.font = `${active ? "600 " : ""}11px ${SANS}`;
+      g.textAlign = "center"; g.textBaseline = "middle"; g.fillText(label, tx + tw / 2, 684);
+      tx += tw + 2;
+    }
+    g.fillStyle = "#5d584b"; g.font = `12px ${SANS}`;
+    g.fillText("‹", tx + 12, 684); g.fillText("›", tx + 30, 684); g.fillText("+", tx + 52, 684);
+  }
+
+  // status bar
+  g.fillStyle = SHELL; g.fillRect(0, 696, W, 24);
+  g.strokeStyle = "#c9c5b8"; g.beginPath(); g.moveTo(0, 696.5); g.lineTo(W, 696.5); g.stroke();
+  g.fillStyle = "#555044"; g.font = `11px ${SANS}`; g.textBaseline = "middle";
+  g.textAlign = "left"; g.fillText("Ready", 12, 708);
+  g.textAlign = "right";
+  g.fillText(`Count: ${pathCells.size}     Sum: ${pathCells.size}     100%`, W - 12, 708);
+
+  // --- draw the canvas through an orthographic camera, 1:1.
+  const tex = new THREE.CanvasTexture(cv);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.minFilter = THREE.NearestFilter;
+  tex.magFilter = THREE.NearestFilter;
+  tex.generateMipmaps = false;
+  const scene = new THREE.Scene();
+  const quad = new THREE.Mesh(
+    new THREE.PlaneGeometry(2, 2),
+    new THREE.MeshBasicMaterial({ map: tex, toneMapped: false, depthTest: false })
+  );
+  quad.frustumCulled = false;
+  scene.add(quad);
+  const cam = new THREE.OrthographicCamera(-1, 1, 1, -1, -1, 1);
+  renderer.render(scene, cam);
+  finish(renderer, t);
+} else {
+
+const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById("c"), antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1);
+renderer.setSize(W, H, false);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.05;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x05060a);
+scene.fog = new THREE.FogExp2(0x05060a, 0.035);
+
+// A metal with no environment reflects nothing and renders black. This one line is
+// the difference between "brass ring" and "black ring".
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environmentIntensity = 0.35;
+
+const camera = new THREE.PerspectiveCamera(32, W / H, 0.1, 200);
+
+// A slow dolly: the shot is the move, not the object.
+const z = 13.0 - t * 0.55;
+const y = 2.2 + t * 0.06;
+camera.position.set(Math.sin(t * 0.05) * 0.6, y, z);
+camera.lookAt(0, 2.9, 0);
+
+// Cold ambient fill, one warm key from behind the monolith, one cool rim from camera-left.
+scene.add(new THREE.HemisphereLight(0x3b4a63, 0x141018, 0.9));
+
+const key = new THREE.DirectionalLight(0xffb070, 1.9);
+key.position.set(2.5, 7.5, -5.5);
+key.castShadow = true;
+key.shadow.mapSize.set(1024, 1024);
+key.shadow.camera.near = 1;
+key.shadow.camera.far = 40;
+key.shadow.camera.left = -12; key.shadow.camera.right = 12;
+key.shadow.camera.top = 12; key.shadow.camera.bottom = -12;
+key.shadow.bias = -0.0012;
+scene.add(key);
+
+const rim = new THREE.DirectionalLight(0x6fa8ff, 1.1);
+rim.position.set(-6, 4, 6);
+scene.add(rim);
+
+const bounce = new THREE.PointLight(0xff7a3c, 5, 18, 2);
+bounce.position.set(0, 1.4, 3.2);
+scene.add(bounce);
+
+new GLTFLoader().load(set, (gltf) => {
+  const stage = gltf.scene;
+  // Sculta exports Z-up, three.js is Y-up. Without this the floor stands up as a wall
+  // and fills the frame with one flat surface - a bug no error message reports.
+  stage.rotation.x = 0; // Sculta exports glTF Y-up: the set is already oriented.
+  stage.traverse((o) => {
+    if (!o.isMesh) return;
+    o.castShadow = true;
+    o.receiveShadow = true;
+    o.material.envMapIntensity = 1.0;
+  });
+  scene.add(stage);
+  renderer.render(scene, camera);
+  finish(renderer, t);
+}, undefined, (err) => {
+  document.title = "LOAD FAILED: " + err.message;
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${err.message}</pre>`);
+});
+
+}
+</script></body></html>

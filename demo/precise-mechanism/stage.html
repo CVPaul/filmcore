@@ -1,0 +1,318 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>html,body{margin:0;background:#F3F0EA;overflow:hidden}canvas{display:block}</style>
+<script type="importmap">
+{ "imports": {
+  "three": "/three/build/three.module.js",
+  "three/addons/": "/three/examples/jsm/"
+} }
+</script>
+</head>
+<body><canvas id="c"></canvas>
+<script type="module">
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+
+// ---------------------------------------------------------------------------
+// Color-Coded Mechanism, frame 0. A real mechanism plate: true tooth ratios,
+// one flat dye per subsystem, exploded by system along +Z. Soft cel shading and
+// own-colour outlines are done here; nothing samples an environment map.
+// Text, leaders and the figure line are drawn on a 2D canvas over the render.
+// ---------------------------------------------------------------------------
+const W = 1280, H = 720;
+const p = new URLSearchParams(location.search);
+const t = Number(p.get("t") || 0);
+const set = p.get("set") || "/film/sets/demo-precise-mechanism.glb";
+
+window.addEventListener("error", (e) => {
+  document.title = "JS ERROR: " + String((e.error && e.error.stack) || e.message || e.error).slice(0, 400).replace(/[\r\n]+/g, " | ");
+  document.body.insertAdjacentHTML("beforeend", `<pre>${e.message}</pre>`);
+});
+
+const GROUND = "#F3F0EA";
+const INK = "#25282D";
+const NEUTRAL = "#DDD8CF";
+const ENERGY = "#E6B94F";
+const DRIVE = "#79B09F";
+const CONTROL = "#8A97D4";
+const ACCENT = "#E8472A";
+
+const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById("c"), antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1);
+renderer.setSize(W, H, false);
+renderer.toneMapping = THREE.NoToneMapping;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.setClearColor(new THREE.Color(GROUND), 1);
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(31, W / H, 0.1, 120);
+camera.position.set(0.9, 8.2, 16.8);
+camera.lookAt(0.1, 2.55, 0);
+
+// --- soft cel: flat lit colour, 0.80 shade turned slightly cool, 0.68 away ---
+const celUniforms = {
+  uColor: { value: new THREE.Color(NEUTRAL) },
+  uKey: { value: new THREE.Vector3(-0.50, 0.82, 0.62).normalize() },
+  uFill: { value: new THREE.Vector3(0.70, 0.25, -0.55).normalize() },
+};
+const celVert = `
+varying vec3 vN;
+void main(){
+  vN = normalize(mat3(modelMatrix) * normal);
+  gl_Position = projectionMatrix * viewMatrix * modelMatrix * vec4(position, 1.0);
+}`;
+const celFrag = `
+uniform vec3 uColor; uniform vec3 uKey; uniform vec3 uFill;
+varying vec3 vN;
+void main(){
+  vec3 N = normalize(vN);
+  float lit = dot(N, uKey) + 0.26 * dot(N, uFill);
+  vec3 shade = mix(uColor * 0.80, vec3(0.60, 0.66, 0.76) * 0.80, 0.16);
+  vec3 dark  = mix(uColor * 0.68, vec3(0.52, 0.58, 0.70) * 0.70, 0.22);
+  vec3 c = lit > 0.52 ? uColor : (lit > 0.08 ? shade : dark);
+  gl_FragColor = vec4(c, 1.0);
+  #include <colorspace_fragment>
+}`;
+function celMat(hex) {
+  const m = new THREE.ShaderMaterial({
+    uniforms: { uColor: { value: new THREE.Color(hex) }, uKey: celUniforms.uKey, uFill: celUniforms.uFill },
+    vertexShader: celVert, fragmentShader: celFrag,
+  });
+  m.name = "cel";
+  return m;
+}
+const MATS = {
+  energy: celMat(ENERGY), transmission: celMat(DRIVE), control: celMat(CONTROL),
+  accent: celMat(ACCENT), neutral: celMat(NEUTRAL), dark: celMat("#A9A49A"),
+};
+const outlineHex = { energy: ENERGY, transmission: DRIVE, control: CONTROL, accent: ACCENT, neutral: NEUTRAL, dark: "#A9A49A" };
+
+// --- own-colour outline: inverted hull, 1.3 px, colour x0.52 mixed with ink ---
+const hullVert = `
+uniform vec2 uRes; uniform float uPx;
+void main(){
+  vec4 clip = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  vec3 n = normalize(normalMatrix * normal);
+  clip.xy += n.xy * (uPx * 2.0 / uRes) * clip.w;
+  gl_Position = clip;
+}`;
+const hullFrag = `uniform vec3 uColor; void main(){ gl_FragColor = vec4(uColor, 1.0); }`;
+function outlineMats(hex) {
+  const c = new THREE.Color(hex).multiplyScalar(0.52).lerp(new THREE.Color(INK), 0.28);
+  const hull = new THREE.ShaderMaterial({
+    uniforms: { uColor: { value: c }, uRes: { value: new THREE.Vector2(W, H) }, uPx: { value: 1.3 } },
+    vertexShader: hullVert, fragmentShader: hullFrag, side: THREE.BackSide,
+  });
+  const crease = new THREE.LineBasicMaterial({ color: c, transparent: true, opacity: 0.9 });
+  return { hull, crease };
+}
+
+// --- one soft contact shadow under the plate, 20% ink ---
+{
+  const cv = document.createElement("canvas");
+  cv.width = cv.height = 256;
+  const g = cv.getContext("2d");
+  const grad = g.createRadialGradient(128, 128, 20, 128, 128, 128);
+  grad.addColorStop(0, "rgba(37,40,45,0.30)");
+  grad.addColorStop(0.55, "rgba(37,40,45,0.17)");
+  grad.addColorStop(1, "rgba(37,40,45,0)");
+  g.fillStyle = grad; g.fillRect(0, 0, 256, 256);
+  const tex = new THREE.CanvasTexture(cv);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const plane = new THREE.Mesh(
+    new THREE.PlaneGeometry(17.5, 9.0),
+    new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, toneMapped: false })
+  );
+  plane.rotation.x = -Math.PI / 2;
+  plane.position.set(-0.6, 0.004, 0.2);
+  plane.renderOrder = -1;
+  scene.add(plane);
+}
+
+const root = new THREE.Group();
+const anchors = {};
+const meshes = [];
+
+new GLTFLoader().load(set, (gltf) => {
+  try {
+  const stage = gltf.scene;
+  const found = [];
+  stage.traverse((o) => { if (o.isMesh) found.push(o); });
+  for (const o of found) {
+    const key = (o.material && o.material.name || o.name || "").toLowerCase();
+    const sys = Object.keys(MATS).find((k) => key.includes(k)) || "neutral";
+    o.material = MATS[sys];
+    o.userData.sys = sys;
+    meshes.push(o);
+    // Record named anchors before adding outline children with duplicate names.
+    if (!anchors[o.name]) {
+      o.updateWorldMatrix(true, false);
+      anchors[o.name] = o.getWorldPosition(new THREE.Vector3());
+    }
+    const geo = o.geometry;
+    const { hull, crease } = outlineMats(outlineHex[sys]);
+    const h = new THREE.Mesh(geo, hull);
+    h.renderOrder = (o.renderOrder || 0) + 1;
+    const e = new THREE.LineSegments(new THREE.EdgesGeometry(geo, 34), crease);
+    e.renderOrder = h.renderOrder;
+    o.add(h, e);
+  }
+  root.add(stage);
+  scene.add(root);
+  render();
+  } catch (err) {
+    document.title = "BUILD FAILED: " + String((err && err.stack) || err).slice(0, 1500).replace(/[\r\n]+/g, " | ");
+  }
+}, undefined, (err) => {
+  document.title = "LOAD FAILED: " + String((err && err.stack) || err).slice(0, 400).replace(/[\r\n]+/g, " | ");
+});
+
+const V = (x, y, z) => new THREE.Vector3(x, z, -y); // Sculta Z-up -> three Y-up
+// Sculta bakes part transforms into shared geometry, so a node's world position is
+// not its part position. Anchors come from the authored coordinates instead.
+function anchor(name, fallback) {
+  return V(fallback[0], fallback[1], fallback[2]);
+}
+function project(v) {
+  const q = v.clone().project(camera);
+  return { x: (q.x * 0.5 + 0.5) * W, y: (-q.y * 0.5 + 0.5) * H, z: q.z };
+}
+
+// True numbers from the model: 24T driver at 1.000 rev/s.
+const SPEED = 1.0;
+const OUT = (24 / 32) * SPEED;           // 0.750 rev/s
+const STROKES = OUT * 2;                 // one full stroke per half turn
+const EXPLODE = 5.00 - 1.35;             // regulator pinion lifted off the train plane
+
+function render() {
+  camera.updateMatrixWorld();
+  renderer.render(scene, camera);
+
+  const out = document.createElement("canvas");
+  out.width = W; out.height = H;
+  const g = out.getContext("2d");
+  g.drawImage(renderer.domElement, 0, 0, W, H);
+  drawOverlay(g);
+  const url = out.toDataURL("image/png");
+  const div = document.createElement("div");
+  div.id = "frame";
+  div.textContent = url;
+  document.body.appendChild(div);
+
+  // stats on the composited frame (overlay included)
+  const d = g.getImageData(0, 0, W, H).data;
+  let sum = 0, clip = 0, dark = 0;
+  for (let i = 0; i < d.length; i += 4) {
+    const lum = (0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2]) / 255;
+    sum += lum;
+    if (d[i] > 250 && d[i + 1] > 250 && d[i + 2] > 250) clip++;
+    if (lum < 8 / 255) dark++;
+  }
+  const n = W * H;
+  document.title = `t=${t} mean:${(sum / n).toFixed(4)} clip:${(clip / n).toFixed(4)} dark:${(dark / n).toFixed(4)}`;
+}
+
+// ---------------------------------------------------------------------------
+// Overlay: ink leaders anchored to projected 3D points, one primary label,
+// two secondary labels, a figure line and a four-swatch legend.
+// ---------------------------------------------------------------------------
+const SANS = '"Segoe UI","Inter",system-ui,sans-serif';
+const MONO = '"Cascadia Mono",Consolas,"IBM Plex Mono",monospace';
+
+function text(g, s, x, y, { size = 22, weight = 400, color = INK, font = SANS, track = 0, align = "left" } = {}) {
+  g.save();
+  g.font = `${weight} ${size}px ${font}`;
+  if (g.letterSpacing !== undefined) g.letterSpacing = `${track}px`;
+  g.fillStyle = color;
+  g.textAlign = align;
+  g.textBaseline = "alphabetic";
+  g.fillText(s, x, y);
+  g.restore();
+}
+function dot(g, pt, r, color) {
+  g.beginPath(); g.arc(pt.x, pt.y, r, 0, Math.PI * 2); g.fillStyle = color; g.fill();
+}
+// A technical leader: dot on the part, vertical rise, horizontal shoulder.
+function leader(g, a, lx, ly, color, bend = 26) {
+  g.save();
+  g.strokeStyle = INK; g.globalAlpha = 0.62; g.lineWidth = 1.15;
+  g.beginPath();
+  g.moveTo(a.x, a.y);
+  const sy = a.y > ly ? ly + 30 : ly - 30;
+  g.lineTo(a.x, sy);
+  g.lineTo(lx, sy);
+  g.stroke();
+  g.globalAlpha = 1;
+  dot(g, a, 3.1, INK);
+  dot(g, a, 1.5, GROUND);
+  dot(g, { x: lx, y: sy }, 3.4, color);
+  g.restore();
+  return sy;
+}
+
+function drawOverlay(g) {
+  const A = anchor("gear_a", [-5.70, -1.35, 1.52]);
+  const B = anchor("gear_b", [-2.15, -0.60, 1.52]);
+  const CH = anchor("crosshead", [5.05, -1.345, 1.71]);
+  const GV = anchor("gov_hub", [3.90, 1.45, 6.15]);
+  const GB = anchor("gov_boss", [3.90, 1.45, 0.65]);
+  const pA = project(A);
+  const pB = project(B);
+  const pCH = project(CH);
+  const pGV = project(GV);
+  const pGB = project(GB);
+
+  // exploded-axis ghost line: the regulator is lifted clear of its bearing
+  g.save();
+  g.setLineDash([3, 5]);
+  g.strokeStyle = "rgba(37,40,45,0.42)";
+  g.lineWidth = 1;
+  g.beginPath(); g.moveTo(pGB.x, pGB.y); g.lineTo(pGV.x, pGV.y); g.stroke();
+  g.restore();
+
+  // headline
+  text(g, "TORQUE TRAIN", 64, 96, { size: 56, weight: 600, color: INK, track: -1.4 });
+  text(g, "COLOR-CODED MECHANISM  ·  PLATE 01", 66, 124, { size: 13, weight: 500, color: "#6E7278", font: MONO, track: 2.6 });
+  g.fillStyle = "rgba(37,40,45,0.16)";
+  g.fillRect(64, 142, 372, 1);
+
+  // primary: the part being explained, accent only
+  const lx1 = 930, ly1 = 356;
+  leader(g, pCH, lx1, ly1, ACCENT);
+  text(g, "CROSSHEAD", lx1, 356, { size: 30, weight: 600, color: INK, track: -0.3 });
+  text(g, `follows the crank pin · ${STROKES.toFixed(2)} strokes/s`, lx1 + 1, 380, { size: 17, weight: 400, color: "#5D6167" });
+
+  // secondary: already-read systems, mid grey, small system dot
+  leader(g, pA, 118, 348, ENERGY);
+  text(g, "DRIVER · 24 T", 118, 348, { size: 22, weight: 600, color: "#6E7278" });
+  text(g, `${SPEED.toFixed(3)} rev/s`, 119, 372, { size: 14, weight: 400, color: "#8A8E93", font: MONO, track: 0.8 });
+
+  leader(g, pB, 418, 334, DRIVE);
+  text(g, "COMPOUND · 14 T", 418, 334, { size: 22, weight: 600, color: "#6E7278" });
+  text(g, `${(SPEED * 24 / 14).toFixed(3)} rev/s`, 419, 358, { size: 14, weight: 400, color: "#8A8E93", font: MONO, track: 0.8 });
+
+  leader(g, pGV, 1002, 214, CONTROL);
+  text(g, "REGULATOR · 10 T", 1002, 214, { size: 22, weight: 600, color: "#6E7278" });
+  text(g, `exploded +Z · ${EXPLODE.toFixed(2)} m`, 1003, 238, { size: 14, weight: 400, color: "#8A8E93", font: MONO, track: 0.8 });
+
+  // figure line, bottom left
+  text(g, `FIG. 01  ·  MODULE ${(0.15).toFixed(2)}  ·  24T → 14T → 32T  ·  ω 1.000 : ${OUT.toFixed(3)} REV/S`, 64, 676,
+    { size: 13, weight: 400, color: "#6E7278", font: MONO, track: 1.6 });
+
+  // legend, bottom right: colour is the structure
+  const uz = { energy: ENERGY, transmission: DRIVE, control: CONTROL, neutral: NEUTRAL };
+  const names = { energy: "ENERGY", transmission: "TRANSMISSION", control: "CONTROL", neutral: "FRAME" };
+  let x0 = 856;
+  g.save();
+  g.strokeStyle = "rgba(37,40,45,0.16)"; g.lineWidth = 1;
+  g.beginPath(); g.moveTo(856, 646); g.lineTo(1216, 646); g.stroke();
+  g.restore();
+  for (const k of ["energy", "transmission", "control", "neutral"]) {
+    g.fillStyle = uz[k];
+    g.fillRect(x0, 660, 12, 12);
+    g.strokeStyle = "rgba(37,40,45,0.28)"; g.lineWidth = 0.8; g.strokeRect(x0 + 0.5, 660.5, 11, 11);
+    text(g, names[k], x0 + 18, 671, { size: 10, weight: 500, color: "#6E7278", font: MONO, track: 1.4 });
+    x0 += k === "transmission" ? 112 : 84;
+  }
+}
+</script></body></html>

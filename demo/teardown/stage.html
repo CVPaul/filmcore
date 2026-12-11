@@ -1,0 +1,499 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>
+html,body{margin:0;background:#000;overflow:hidden}canvas{display:block}
+#out{position:fixed;left:0;top:0}
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "/three/build/three.module.js",
+  "three/addons/": "/three/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<canvas id="out" width="1280" height="720"></canvas>
+<script type="module">
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+import { RectAreaLightUniformsLib } from "three/addons/lights/RectAreaLightUniformsLib.js";
+
+const W = 1280, H = 720, S = 2;
+window.addEventListener("error", (e) => {
+  document.title = "JS ERROR: " + (e.message || e.error);
+});
+const p = new URLSearchParams(location.search);
+const t = Number(p.get("t") || 0);
+const set = p.get("set") || "/film/sets/demo-teardown.glb";
+
+// ---------------------------------------------------------------------------
+// Exploded product teardown, frame 0. Three things live in different places:
+//   the product  -> Sculta meshes, PBR, one studio light rig (this file)
+//   the board    -> a canvas painted from the component layout, on a flat plane
+//                   over the board (Sculta GLBs carry no UVs)
+//   the numbers  -> leader lines and dimensions projected from 3D every frame,
+//                   drawn on the 2D composite canvas so they stay crisp
+// Everything that reads as measurement is anchored to a 3D point, not to the
+// screen: the camera is the only frame of reference.
+// ---------------------------------------------------------------------------
+const INK = "#f1efe9";
+const ACCENT = "#ff6b3d";
+const MONO = '"JetBrains Mono", Consolas, "Courier New", monospace';
+const SANS = '"Segoe UI", Inter, "Helvetica Neue", Arial, sans-serif';
+const ink = (a) => `rgba(241,239,233,${a})`;
+
+// --- layer heights, read from the pipe's construction ----------------------
+const L0_TOP = 9, L1_TOP = 48, L2_BOT = 68, L2_TOP = 69.6;
+const L3_BOT = 89.6, L3_TOP = 91.3, L4_BOT = 111.3, L4_TOP = 116.3, LENS_TOP = 117.1;
+const toV = (x, y, z) => new THREE.Vector3(x, z, -y); // Sculta x,y,z -> three x,y,z
+
+// ---------------------------------------------------------------------------
+const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1);
+renderer.setSize(W * S, H * S, false);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.02;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+const scene = new THREE.Scene();
+
+// seamless graphite sweep: a screen-space radial gradient, no horizon line
+{
+  const c = document.createElement("canvas"); c.width = W; c.height = H;
+  const g = c.getContext("2d");
+  const grd = g.createRadialGradient(640, 318, 30, 640, 318, 860);
+  grd.addColorStop(0, "#3a3d42"); grd.addColorStop(0.45, "#232529");
+  grd.addColorStop(1, "#0b0c0e");
+  g.fillStyle = grd; g.fillRect(0, 0, W, H);
+  const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace;
+  scene.background = tex;
+}
+
+// A metal with no environment reflects nothing and renders black.
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environmentIntensity = 0.35;
+
+const camera = new THREE.PerspectiveCamera(30, W / H, 1, 2000);
+camera.position.set(190, 178, -262);
+camera.lookAt(0, 60, 0);
+camera.updateMatrixWorld();
+
+// --- studio rig -------------------------------------------------------------
+RectAreaLightUniformsLib.init();
+scene.add(new THREE.HemisphereLight(0x93a8c8, 0x0a0b0d, 0.55));
+
+const key = new THREE.DirectionalLight(0xffd7b4, 2.8);       // warm, above front
+key.position.set(120, 250, -150);
+key.target.position.set(0, 45, 0);
+key.castShadow = true;
+key.shadow.mapSize.set(2048, 2048);
+key.shadow.camera.left = -105; key.shadow.camera.right = 105;
+key.shadow.camera.top = 115; key.shadow.camera.bottom = -95;
+key.shadow.camera.near = 60; key.shadow.camera.far = 520;
+key.shadow.bias = -0.0006; key.shadow.normalBias = 0.35;
+key.shadow.radius = 5;
+scene.add(key, key.target);
+
+const top = new THREE.DirectionalLight(0xffffff, 0.7);       // broad, soft top
+top.position.set(-60, 300, 20);
+scene.add(top);
+
+const boardFill = new THREE.DirectionalLight(0xfff0dc, 0.75); // reads the board, no shadow
+boardFill.position.set(30, 280, -60);
+scene.add(boardFill);
+
+const rim = new THREE.RectAreaLight(0x86b4ff, 6.0, 170, 110); // cool rectangular rim, behind
+rim.position.set(-70, 135, 235);
+rim.lookAt(0, 55, 0);
+scene.add(rim);
+
+const kick = new THREE.DirectionalLight(0x9fc4ff, 1.0);      // edge separation
+kick.position.set(-130, 70, 120);
+scene.add(kick);
+
+const fill = new THREE.DirectionalLight(0xffe2c8, 0.5);      // low warm fill
+fill.position.set(170, 45, -120);
+scene.add(fill);
+
+// invisible floor: metal needs a reflection, the object needs a contact shadow
+{
+  const floor = new THREE.Mesh(
+    new THREE.PlaneGeometry(1400, 1400),
+    new THREE.ShadowMaterial({ color: 0x000000, opacity: 0.42 })
+  );
+  floor.rotation.x = -Math.PI / 2;
+  floor.position.y = -0.7;
+  floor.receiveShadow = true;
+  scene.add(floor);
+  // extra soft pool, because one shadow map gives a hard edge at this scale
+  const c = document.createElement("canvas"); c.width = 256; c.height = 256;
+  const g = c.getContext("2d");
+  const rg = g.createRadialGradient(128, 128, 4, 128, 128, 126);
+  rg.addColorStop(0, "rgba(0,0,0,0.65)"); rg.addColorStop(0.5, "rgba(0,0,0,0.28)");
+  rg.addColorStop(1, "rgba(0,0,0,0)");
+  g.fillStyle = rg; g.fillRect(0, 0, 256, 256);
+  const blob = new THREE.Mesh(
+    new THREE.PlaneGeometry(168, 96),
+    new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(c), transparent: true, depthWrite: false, opacity: 0.85 })
+  );
+  blob.rotation.x = -Math.PI / 2;
+  blob.position.set(0, -0.5, 2);
+  scene.add(blob);
+}
+
+// ---------------------------------------------------------------------------
+// The board, painted from its layout at 20 px/mm, laid on a plane (no UVs in GLB)
+// ---------------------------------------------------------------------------
+function mulberry32(a) {
+  return function () {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    let r = Math.imul(a ^ (a >>> 15), 1 | a);
+    r = (r + Math.imul(r ^ (r >>> 7), 61 | r)) ^ r;
+    return ((r ^ (r >>> 14)) >>> 0) / 4294967296;
+  };
+}
+function paintBoard() {
+  const BW = 1840, BH = 960, MM = 20;
+  const c = document.createElement("canvas"); c.width = BW; c.height = BH;
+  const g = c.getContext("2d");
+  const X = (x) => (x + 46) * MM;
+  const Y = (y) => (24 - y) * MM;
+  const rnd = mulberry32(20261211);
+
+  g.fillStyle = "#0d1e1c"; g.fillRect(0, 0, BW, BH);
+  // copper pour under the mask
+  g.fillStyle = "#173129";
+  g.beginPath(); g.roundRect(26, 26, BW - 52, BH - 52, 18); g.fill();
+  g.strokeStyle = "rgba(70,120,100,0.10)"; g.lineWidth = 1;
+  for (let i = -BH; i < BW; i += 18) {
+    g.beginPath(); g.moveTo(i, 0); g.lineTo(i + BH, BH); g.stroke();
+  }
+  // mask mottling
+  for (let i = 0; i < 260; i++) {
+    g.fillStyle = `rgba(${10 + rnd() * 20},${34 + rnd() * 26},${30 + rnd() * 20},0.06)`;
+    g.beginPath(); g.ellipse(rnd() * BW, rnd() * BH, 20 + rnd() * 150, 12 + rnd() * 90, rnd() * 3, 0, 7); g.fill();
+  }
+
+  const trace = (x1, y1, x2, y2, w, col) => {
+    const dx = x2 - x1, dy = y2 - y1, s = Math.sign(dx) || 1;
+    const bx = x1 + dx * 0.34, diag = Math.sign(dy || 1) * Math.min(Math.abs(dy), Math.abs(dx) * 0.62);
+    g.strokeStyle = col; g.lineWidth = w; g.lineCap = "round"; g.lineJoin = "round";
+    g.beginPath(); g.moveTo(x1, y1); g.lineTo(bx, y1); g.lineTo(bx + s * Math.abs(diag), y2 - (dy - diag) * 0.0); g.lineTo(x2, y2); g.stroke();
+  };
+  const via = (x, y, r = 4) => {
+    g.fillStyle = "#b99355"; g.beginPath(); g.arc(x, y, r, 0, 7); g.fill();
+    g.fillStyle = "#0b1615"; g.beginPath(); g.arc(x, y, r * 0.42, 0, 7); g.fill();
+  };
+  const pad = (x, y, w, h) => {
+    g.fillStyle = "#d6ab63"; g.beginPath(); g.roundRect(x - w / 2, y - h / 2, w, h, Math.min(w, h) * 0.22); g.fill();
+    g.strokeStyle = "rgba(255,232,180,0.35)"; g.lineWidth = 1; g.stroke();
+  };
+  const TP = "rgba(205,166,104,0.40)";   // trace under mask
+  const TP2 = "rgba(130,200,170,0.16)";  // inner-layer ghost
+
+  // buses: MCU to the USB, the FPC and the RF block
+  const m = [X(20), Y(-4)], u = [X(41.5), Y(12)], f = [X(-10), Y(-17)], r = [X(6), Y(-16)];
+  for (let i = 0; i < 9; i++) {
+    trace(m[0] + 70, m[1] - 52 + i * 7, u[0] - 90 + i * 7, u[1] + 46, 2.6, TP);
+    via(u[0] - 90 + i * 7, u[1] + 46, 3.4);
+  }
+  for (let i = 0; i < 6; i++) {
+    trace(m[0] + i * 7 - 24, m[1] + 70, f[0] + 40 + i * 7, f[1] - 42, 2.4, TP);
+    via(f[0] + 40 + i * 7, f[1] - 42, 3.2);
+  }
+  for (let i = 0; i < 5; i++) trace(m[0] + 70, m[1] - 30 + i * 8, r[0] - 60, r[1] + 30 + i * 8, 2.2, TP2);
+
+  // meandering single traces, deterministic
+  const anchors = [m, u, f, r, [X(-30), Y(10)], [X(2), Y(16)], [X(-26), Y(-15)], [X(16), Y(-8)], [X(18), Y(15)], [X(18), Y(-15)]];
+  for (let i = 0; i < 54; i++) {
+    const a = anchors[Math.floor(rnd() * anchors.length)];
+    const b = anchors[Math.floor(rnd() * anchors.length)];
+    if (a === b) continue;
+    trace(a[0] + (rnd() - 0.5) * 180, a[1] + (rnd() - 0.5) * 160,
+          b[0] + (rnd() - 0.5) * 220, b[1] + (rnd() - 0.5) * 200, 1.8 + rnd() * 1.6, rnd() < 0.2 ? TP2 : TP);
+    if (rnd() < 0.45) via(a[0] + (rnd() - 0.5) * 300, a[1] + (rnd() - 0.5) * 260, 2.8);
+  }
+  for (let i = 0; i < 90; i++) via(rnd() * BW, rnd() * BH, 2.2 + rnd() * 1.8);
+
+  // --- QFN-56, 7 x 7 mm, 0.4 mm pitch ------------------------------------
+  const qx = m[0], qy = m[1], qs = 7 * MM / 2;
+  for (let i = 0; i < 14; i++) {
+    const o = (i - 6.5) * 0.4 * MM;
+    pad(qx + o, qy - qs - 7, 6, 14); pad(qx + o, qy + qs + 7, 6, 14);
+    pad(qx - qs - 7, qy + o, 14, 6); pad(qx + qs + 7, qy + o, 14, 6);
+  }
+  g.strokeStyle = "rgba(220,214,196,0.72)"; g.lineWidth = 2;
+  g.strokeRect(qx - qs, qy - qs, qs * 2, qs * 2);
+  g.fillStyle = ACCENT; g.beginPath(); g.arc(qx - qs - 18, qy - qs - 18, 7, 0, 7); g.fill();
+  g.font = `16px ${MONO}`; g.fillStyle = ink(0.78); g.fillText("U1", qx - qs, qy + qs + 42);
+  g.font = `14px ${MONO}`; g.fillStyle = ink(0.5); g.fillText("RP-X 7x7", qx - qs + 30, qy + qs + 42);
+
+  // --- USB-C 16P at the board edge ---------------------------------------
+  const us = X(41.5), uy = Y(12);
+  g.strokeStyle = "rgba(220,214,196,0.7)"; g.lineWidth = 2;
+  g.strokeRect(us - 74, uy - 84, 148, 168);
+  for (let i = 0; i < 16; i++) pad(us + 82, uy - 60 + i * 8, 16, 4.4);
+  g.font = `16px ${MONO}`; g.fillStyle = ink(0.78); g.fillText("J1", us - 70, uy - 94);
+  g.font = `13px ${MONO}`; g.fillStyle = ink(0.45); g.fillText("USB-C 16P", us - 70, uy + 100);
+
+  // --- flash, crystal, RF can, FPC, switches, cans -----------------------
+  const part = (x, y, wmm, hmm, ref, spec) => {
+    g.strokeStyle = "rgba(220,214,196,0.7)"; g.lineWidth = 2;
+    g.strokeRect(x - wmm * MM / 2, y - hmm * MM / 2, wmm * MM, hmm * MM);
+    g.font = `15px ${MONO}`; g.fillStyle = ink(0.75);
+    g.fillText(ref, x - wmm * MM / 2, y - hmm * MM / 2 - 7);
+    if (spec) { g.font = `12px ${MONO}`; g.fillStyle = ink(0.4); g.fillText(spec, x - wmm * MM / 2, y + hmm * MM / 2 + 16); }
+  };
+  const fl = [X(-30), Y(10)]; part(fl[0], fl[1], 6, 5, "U2", "SOIC-8");
+  for (let i = 0; i < 4; i++) { pad(fl[0] - 52, fl[1] - 30 + i * 20, 26, 10); pad(fl[0] + 52, fl[1] - 30 + i * 20, 26, 10); }
+  const xt = [X(2), Y(16)]; part(xt[0], xt[1], 3.2, 2.5, "Y1", "32 MHz");
+  for (const dx of [-32, 32]) for (const dy of [-14, 14]) pad(xt[0] + dx, xt[1] + dy, 16, 9);
+  const rf = [X(6), Y(-16)]; part(rf[0], rf[1], 5.2, 5.2, "L1", "2.4 GHz");
+  for (const dx of [-46, 46]) for (const dy of [-46, 46]) pad(rf[0] + dx, rf[1] + dy, 22, 22);
+  const fp = [X(-10), Y(-17)]; part(fp[0], fp[1], 16, 4.2, "J2", "0.5 mm FPC");
+  for (let i = 0; i < 14; i++) pad(fp[0] - 130 + i * 20, fp[1] + 36, 9, 20);
+  [[30, 15], [30, -15]].forEach((s, k) => {
+    const sx = X(s[0]), sy = Y(s[1]); part(sx, sy, 6, 6, "SW" + (k + 1), "");
+    for (const dx of [-46, 46]) for (const dy of [-46, 46]) pad(sx + dx, sy + dy, 26, 20);
+  });
+  [[-26, -15], [-20, -15], [-26, -9], [16, -15], [21, -15], [26, -15]].forEach((s, k) => {
+    const cx = X(s[0]), cy = Y(s[1]);
+    g.strokeStyle = "rgba(220,214,196,0.72)"; g.lineWidth = 2;
+    g.beginPath(); g.arc(cx, cy, 44, 0, 7); g.stroke();
+    pad(cx - 44, cy, 24, 26); pad(cx + 44, cy, 24, 26);
+    g.font = `13px ${MONO}`; g.fillStyle = ink(0.5); g.fillText("C" + (k + 1), cx - 10, cy + 62);
+  });
+  // scatter of 0402/0603 passives, the texture of a real layout
+  for (let i = 0; i < 46; i++) {
+    const px = qx + (rnd() - 0.5) * 560, py = qy + (rnd() - 0.5) * 420;
+    const horiz = rnd() < 0.5;
+    pad(px - (horiz ? 14 : 0), py - (horiz ? 0 : 14), horiz ? 12 : 9, horiz ? 9 : 12);
+    pad(px + (horiz ? 14 : 0), py + (horiz ? 0 : 14), horiz ? 12 : 9, horiz ? 9 : 12);
+    g.fillStyle = "rgba(220,214,196,0.32)";
+    g.fillRect(px - (horiz ? 8 : 5), py - (horiz ? 5 : 8), horiz ? 16 : 10, horiz ? 10 : 16);
+  }
+
+  // the display sits above this keep-out; silk only, the module is 3D
+  {
+    const dx = X(0), dy = Y(4);
+    g.setLineDash([7, 6]);
+    g.strokeStyle = "rgba(220,214,196,0.42)"; g.lineWidth = 2;
+    g.strokeRect(dx - 15 * MM, dy - 11 * MM, 30 * MM, 22 * MM);
+    g.setLineDash([]);
+    g.font = `13px ${MONO}`; g.fillStyle = ink(0.44); g.fillText("LCD 30 × 22", dx - 14 * MM, dy - 11 * MM - 8);
+  }
+
+  // --- mounting holes, edge, silkscreen ----------------------------------
+  for (const hx of [-40, 40]) for (const hy of [-20, 20]) {
+    const cx = X(hx), cy = Y(hy);
+    g.fillStyle = "#d6ab63"; g.beginPath(); g.arc(cx, cy, 54, 0, 7); g.fill();
+    g.fillStyle = "#07100f"; g.beginPath(); g.arc(cx, cy, 34, 0, 7); g.fill();
+    g.strokeStyle = "rgba(220,214,196,0.55)"; g.lineWidth = 2;
+    g.beginPath(); g.arc(cx, cy, 60, 0, 7); g.stroke();
+  }
+  g.strokeStyle = "rgba(220,214,196,0.5)"; g.lineWidth = 3;
+  g.beginPath(); g.roundRect(14, 14, BW - 28, BH - 28, 22); g.stroke();
+  g.font = `600 22px ${MONO}`; g.fillStyle = ink(0.62);
+  g.fillText("FC-96  REV C", 78, BH - 54);
+  g.font = `16px ${MONO}`; g.fillStyle = ink(0.42);
+  g.fillText("4L 1.6 mm  ·  2026-12", 78, BH - 26);
+  g.fillStyle = ACCENT; g.fillRect(BW - 190, BH - 48, 112, 3);
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+  return tex;
+}
+
+// ---------------------------------------------------------------------------
+const loader = new GLTFLoader();
+const PROTO = new Set(["boss_geo", "can", "cap_geo", "cell_geo", "screw", "sleeve_geo", "stem", "sw"]);
+loader.load(set, (gltf) => {
+  const stage = gltf.scene;
+  stage.traverse((o) => {
+    if (!o.isMesh) return;
+    // `inst` keeps its prototype in the GLB at the origin (a stray cell lying
+    // inside the bottom shell). Hide the prototype, keep the placed copies.
+    if (PROTO.has(o.name)) { o.visible = false; return; }
+    // Layers are lit as separate objects in a studio: the cover and the display
+    // do not drop a slab shadow over the board they are meant to reveal.
+    o.castShadow = !/(bezel|lens|disp|lcd|ribbon|driver)/i.test(o.name);
+    o.receiveShadow = true;
+    const name = (o.material?.name || "").toLowerCase();
+    const m = o.material;
+    if (m) {
+      m.envMapIntensity = name.includes("board") ? 0.4 : 0.8;
+      if (name.includes("shell") || name.includes("boss") || name.includes("metal") || name.includes("nickel")) {
+        m.clearcoat = 0.2; m.clearcoatRoughness = 0.4;
+      }
+      if (name.includes("glass")) { m.clearcoat = 1; m.clearcoatRoughness = 0.04; m.envMapIntensity = 1.5; }
+      if (name.includes("board") || name.includes("epoxy") || name.includes("plastic")) {
+        m.clearcoat = 0.25; m.clearcoatRoughness = 0.5;
+      }
+      m.needsUpdate = true;
+    }
+  });
+  scene.add(stage);
+
+  // the painted top side of the board
+  {
+    const tex = paintBoard();
+    const mat = new THREE.MeshPhysicalMaterial({
+      map: tex, bumpMap: tex, bumpScale: 0.12, roughness: 0.78, metalness: 0.0,
+      clearcoat: 0.08, clearcoatRoughness: 0.6, envMapIntensity: 0.3,
+    });
+    const plane = new THREE.Mesh(new THREE.PlaneGeometry(91.8, 47.8), mat);
+    plane.rotation.x = -Math.PI / 2;
+    plane.position.set(0, L2_TOP + 0.015, 0);
+    plane.receiveShadow = true;
+    scene.add(plane);
+  }
+
+  renderer.render(scene, camera);
+  compose();
+}, undefined, (err) => {
+  document.title = "LOAD FAILED: " + err.message;
+});
+
+// ---------------------------------------------------------------------------
+// 2D composite: downsample 2x PBR, then project the engineering layer from 3D
+// ---------------------------------------------------------------------------
+function compose() {
+  const out = document.getElementById("out");
+  const ctx = out.getContext("2d");
+  ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(renderer.domElement, 0, 0, W, H);
+
+  // vignette
+  {
+    const g = ctx.createRadialGradient(640, 342, 190, 640, 342, 800);
+    g.addColorStop(0, "rgba(0,0,0,0)");
+    g.addColorStop(0.62, "rgba(0,0,0,0.16)");
+    g.addColorStop(1, "rgba(0,0,0,0.62)");
+    ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  }
+  // fine grain keeps the gradient from banding and the render from feeling vector-clean
+  {
+    const img = ctx.getImageData(0, 0, W, H), d = img.data;
+    let n = 1234567;
+    for (let i = 0; i < d.length; i += 4) {
+      n = (Math.imul(n, 1664525) + 1013904223) | 0;
+      const v = ((n >>> 24) / 255 - 0.5) * 5;
+      d[i] = Math.max(0, Math.min(255, d[i] + v));
+      d[i + 1] = Math.max(0, Math.min(255, d[i + 1] + v));
+      d[i + 2] = Math.max(0, Math.min(255, d[i + 2] + v));
+    }
+    ctx.putImageData(img, 0, 0);
+  }
+
+  const project = (v) => {
+    const q = v.clone().project(camera);
+    return { x: (q.x + 1) / 2 * W, y: (1 - q.y) / 2 * H };
+  };
+
+  // ---- dimensions, in the scene's own perspective ------------------------
+  ctx.lineCap = "round"; ctx.lineJoin = "round";
+  function dimension(a3, b3, off, label) {
+    const a = project(a3), b = project(b3);
+    const pa = { x: a.x + off.x, y: a.y + off.y }, pb = { x: b.x + off.x, y: b.y + off.y };
+    ctx.strokeStyle = "rgba(255,107,61,0.78)"; ctx.lineWidth = 1.2;
+    // extension lines
+    ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(pa.x, pa.y);
+    ctx.moveTo(b.x, b.y); ctx.lineTo(pb.x, pb.y); ctx.stroke();
+    // dimension line
+    ctx.strokeStyle = ACCENT; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.moveTo(pa.x, pa.y); ctx.lineTo(pb.x, pb.y); ctx.stroke();
+    // ticks, perpendicular to the line
+    const dx = pb.x - pa.x, dy = pb.y - pa.y, L = Math.hypot(dx, dy) || 1;
+    const nx = -dy / L * 5, ny = dx / L * 5;
+    for (const q of [pa, pb]) {
+      ctx.beginPath(); ctx.moveTo(q.x - nx, q.y - ny); ctx.lineTo(q.x + nx, q.y + ny); ctx.stroke();
+    }
+    // text plate, follows the line, never upside down
+    let ang = Math.atan2(dy, dx);
+    if (ang > Math.PI / 2) ang -= Math.PI;
+    if (ang < -Math.PI / 2) ang += Math.PI;
+    const mx = (pa.x + pb.x) / 2, my = (pa.y + pb.y) / 2;
+    ctx.save(); ctx.translate(mx, my); ctx.rotate(ang);
+    ctx.font = `13px ${MONO}`;
+    const tw = ctx.measureText(label).width;
+    ctx.fillStyle = "rgba(9,10,11,0.82)";
+    ctx.beginPath(); ctx.roundRect(-tw / 2 - 6, -9, tw + 12, 18, 2); ctx.fill();
+    ctx.fillStyle = INK; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    ctx.fillText(label, 0, 0.5);
+    ctx.restore();
+    ctx.textAlign = "left"; ctx.textBaseline = "alphabetic";
+  }
+  // the exploded gap: cell pack top to board bottom, on the left of the stack
+  dimension(toV(52, 20, L1_TOP), toV(52, 20, L2_BOT), { x: -95, y: 0 }, "20.0 mm");
+  // board width, on its front edge, drawn in perspective
+  dimension(toV(46, 26, L2_TOP + 0.05), toV(-46, 26, L2_TOP + 0.05), { x: 0, y: 24 }, "92.0 mm");
+
+  // ---- leaders and labels ------------------------------------------------
+  const labels = [
+    { n: "01", name: "BOTTOM SHELL", spec: "6063-T5  ·  1.8 mm wall", a: toV(-44, 20, L0_TOP), side: "R", y: 500 },
+    { n: "02", name: "CELL  ×2", spec: "18650  ·  18.4 × 65.0 mm", a: toV(-30, 10.2, L1_TOP), side: "R", y: 405 },
+    { n: "03", name: "MAIN PCB", spec: "4-LAYER  ·  1.6 mm", a: toV(-40, 20, L2_TOP), side: "R", y: 315 },
+    { n: "04", name: "MCU", spec: "QFN-56  ·  7.0 × 7.0 mm", a: toV(20, -4, 70.45), side: "L", y: 258 },
+    { n: "05", name: "USB-C", spec: "16P  ·  8.4 mm", a: toV(45, 12, 72.6), side: "L", y: 375 },
+    { n: "06", name: "DISPLAY", spec: "128 × 64  ·  0.96 in", a: toV(-14, 12, L3_TOP), side: "R", y: 230 },
+    { n: "07", name: "TOP COVER", spec: "96 × 52 mm  ·  2 × M2", a: toV(40, 18, L4_TOP), side: "L", y: 140 },
+  ];
+  ctx.font = `15px ${MONO}`;
+  ctx.textBaseline = "alphabetic";
+  for (const L of labels) {
+    const a = project(L.a);
+    const left = L.side === "L";
+    const endX = left ? 348 : 948;
+    const y = L.y;
+    // leader: dot -> diagonal -> short horizontal into the text block
+    ctx.strokeStyle = "rgba(241,239,233,0.5)"; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(endX, y - 9);
+    ctx.lineTo(endX + (left ? -14 : 14), y - 9); ctx.stroke();
+    ctx.fillStyle = INK; ctx.beginPath(); ctx.arc(a.x, a.y, 2.3, 0, 7); ctx.fill();
+    ctx.strokeStyle = "rgba(9,10,11,0.6)"; ctx.lineWidth = 0.8;
+    ctx.beginPath(); ctx.arc(a.x, a.y, 4.6, 0, 7); ctx.stroke();
+
+    const x = left ? 44 : 956;
+    ctx.textAlign = "left";
+    ctx.font = `600 14px ${MONO}`; ctx.fillStyle = ACCENT; ctx.fillText(L.n, x, y - 1);
+    ctx.font = `600 25px ${SANS}`; ctx.fillStyle = INK; ctx.fillText(L.name, x + 34, y);
+    ctx.font = `15px ${MONO}`; ctx.fillStyle = ink(0.58); ctx.fillText(L.spec, x + 34, y + 22);
+  }
+
+  // ---- marginal notes ----------------------------------------------------
+  ctx.textAlign = "left";
+  ctx.font = `600 13px ${MONO}`; ctx.fillStyle = ACCENT;
+  ctx.fillText("●", 44, 62);
+  ctx.fillStyle = ink(0.62);
+  ctx.fillText("EXPLODED ASSEMBLY  —  PITCH 20.0 mm", 60, 62);
+
+  ctx.font = `12px ${MONO}`; ctx.fillStyle = ink(0.4);
+  ctx.fillText("MODEL  ·  PACKAGE DIMENSIONS FROM PUBLISHED DATASHEETS  ·  NO VENDOR CAD", 44, 690);
+  ctx.textAlign = "right"; ctx.fillStyle = ink(0.32);
+  ctx.fillText("FRAME 0000  ·  t=0.0 s", W - 44, 690);
+  ctx.textAlign = "left";
+
+  // frame out
+  const div = document.createElement("div");
+  div.id = "frame";
+  div.textContent = out.toDataURL("image/png");
+  document.body.appendChild(div);
+
+  const gl = out.getContext("2d");
+  const buf = gl.getImageData(0, 0, W, H).data;
+  let sum = 0, clip = 0, dark = 0;
+  for (let i = 0; i < buf.length; i += 4) {
+    const lum = (0.2126 * buf[i] + 0.7152 * buf[i + 1] + 0.0722 * buf[i + 2]) / 255;
+    sum += lum;
+    if (buf[i] > 250 && buf[i + 1] > 250 && buf[i + 2] > 250) clip++;
+    if (lum < 8 / 255) dark++;
+  }
+  const n = W * H;
+  document.title = `t=${t} mean:${(sum / n).toFixed(4)} clip:${(clip / n).toFixed(4)} dark:${(dark / n).toFixed(4)}`;
+}
+</script></body></html>

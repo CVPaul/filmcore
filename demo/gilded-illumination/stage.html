@@ -1,0 +1,582 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>html,body{margin:0;background:#000;overflow:hidden}canvas{display:block}</style>
+<script type="importmap">
+{ "imports": {
+  "three": "/three/build/three.module.js",
+  "three/addons/": "/three/examples/jsm/"
+} }
+</script>
+</head>
+<body><canvas id="c"></canvas>
+<script type="module">
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+
+const W = 1280, H = 720;
+const p = new URLSearchParams(location.search);
+const t = Number(p.get("t") || 0);        // seconds into the shot
+const set = p.get("set") || "/film/sets/hall.glb";
+
+if (set.includes("gilded-illumination")) {
+// ============================================================================
+// Gilded illumination, frame 0. A gilded miniature is a flat painted surface:
+// mineral pigment in ink outlines, white-lead strokes and dots, and real gold
+// leaf in squares. So the picture is painted stroke by stroke on a 2D canvas and
+// laid on the panel the pipe exports. Nothing here is a 3D room.
+// ============================================================================
+const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById("c"), antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1);
+renderer.setSize(W, H, false);
+renderer.shadowMap.enabled = false;
+renderer.toneMapping = THREE.NoToneMapping;   // pigment colours must stay as mixed
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color("#111a40");
+
+const camera = new THREE.OrthographicCamera(-8, 8, 4.5, -4.5, 0.1, 50);
+camera.position.set(0, 0, 10);
+camera.lookAt(0, 0, 0);
+
+const cv = document.createElement("canvas");
+cv.width = W; cv.height = H;
+paintArt(cv.getContext("2d"));
+
+const tex = new THREE.CanvasTexture(cv);
+tex.colorSpace = THREE.SRGBColorSpace;
+tex.anisotropy = 4;
+const artMat = new THREE.MeshBasicMaterial({ map: tex, side: THREE.DoubleSide });
+// Sculta's boxes carry no UVs (the texture samples one texel), so the painting
+// gets its own UV'd plane laid just in front of the exported panel.
+const art = new THREE.Mesh(new THREE.PlaneGeometry(16, 9), artMat);
+art.position.z = 0.3;
+art.frustumCulled = false;
+scene.add(art);
+
+new GLTFLoader().load(set, (gltf) => {
+  scene.add(gltf.scene);
+  renderer.render(scene, camera);
+  const url = renderer.domElement.toDataURL("image/png");
+  const div = document.createElement("div");
+  div.id = "frame";
+  div.textContent = url;
+  document.body.appendChild(div);
+  const gl = renderer.getContext();
+  const bw = gl.drawingBufferWidth, bh = gl.drawingBufferHeight;
+  const buf = new Uint8Array(bw * bh * 4);
+  gl.readPixels(0, 0, bw, bh, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+  let sum = 0, clip = 0, dark = 0;
+  for (let i = 0; i < buf.length; i += 4) {
+    const lum = (0.2126 * buf[i] + 0.7152 * buf[i + 1] + 0.0722 * buf[i + 2]) / 255;
+    sum += lum;
+    if (buf[i] > 250 && buf[i + 1] > 250 && buf[i + 2] > 250) clip += 1;
+    if (lum < 8 / 255) dark += 1;
+  }
+  const n = bw * bh;
+  document.title = `t=${t} mean:${(sum / n).toFixed(4)} clip:${(clip / n).toFixed(4)} dark:${(dark / n).toFixed(4)}`;
+}, undefined, (err) => {
+  document.title = "LOAD FAILED: " + err.message;
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${err.message}</pre>`);
+});
+
+function paintArt(ctx) {
+  let seed = 0x5f3a1d;
+  const rnd = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296);
+  const rr = (a, b) => a + (b - a) * rnd();
+  const INK = "#19120c";
+  const WLC = "#f4ecd8";
+  const SUN = [1034, 138];
+
+  const shade = (hex, k = 0.66) => {
+    const v = parseInt(hex.slice(1), 16);
+    return `rgb(${Math.round(((v >> 16) & 255) * k)},${Math.round(((v >> 8) & 255) * k)},${Math.round((v & 255) * k)})`;
+  };
+
+  // Light lives inside the picture: the sun, and a band it throws across the leaf.
+  function goldLit(x, y) {
+    const dx = x - SUN[0], dy = y - SUN[1];
+    const radial = Math.max(0, 1 - Math.hypot(dx, dy) / 300);
+    let band = 0;
+    const along = dx * -0.86 + dy * 0.51;
+    if (along > 0) {
+      const off = Math.hypot(dx - along * -0.86, dy - along * 0.51);
+      band = Math.max(0, 1 - off / 44) * 0.82;
+    }
+    return Math.min(1, Math.max(radial, band));
+  }
+
+  // Flat pigment: one flat fill, a darker band inside the outline, a firm ink line.
+  function shape(draw, fill, dark, rim = 14, lw = 3.2) {
+    draw(); ctx.fillStyle = fill; ctx.fill();
+    ctx.save(); draw(); ctx.clip();
+    draw(); ctx.lineWidth = rim; ctx.strokeStyle = dark; ctx.globalAlpha = 0.72;
+    ctx.lineJoin = "round"; ctx.stroke(); ctx.globalAlpha = 1;
+    ctx.restore();
+    if (lw) { draw(); ctx.lineWidth = lw; ctx.strokeStyle = INK; ctx.lineJoin = "round"; ctx.stroke(); }
+  }
+
+  // Gold leaf: squares with their own tone, seams, bright overlap ridges, cracks,
+  // red bole specks, punched light — and light only inside the leaf, per square.
+  const S = 13;
+  function gold(draw, bbox, lw = 3) {
+    draw(); ctx.fillStyle = "#5c4312"; ctx.fill();
+    ctx.save(); draw(); ctx.clip();
+    const x0 = Math.max(0, Math.floor((bbox ? bbox[0] : 0) / S) * S);
+    const y0 = Math.max(0, Math.floor((bbox ? bbox[1] : 0) / S) * S);
+    const x1 = Math.min(W, bbox ? bbox[2] : W);
+    const y1 = Math.min(H, bbox ? bbox[3] : H);
+    for (let y = y0; y < y1; y += S) {
+      for (let x = x0; x < x1; x += S) {
+        const q = 0.35 + rnd() * 0.65;
+        ctx.fillStyle = `rgb(${Math.round(138 + 60 * q)},${Math.round(98 + 40 * q)},${Math.round(28 + 22 * q)})`;
+        ctx.fillRect(x + 0.6, y + 0.6, S - 1.2, S - 1.2);
+        if (rnd() < 0.42) {
+          ctx.fillStyle = "rgba(255,226,156,0.16)";
+          ctx.fillRect(x + 0.6, y + 0.6, S - 1.2, 1.1);
+        }
+        if (rnd() < 0.10) {
+          ctx.strokeStyle = "rgba(58,40,8,0.55)"; ctx.lineWidth = 0.9;
+          ctx.beginPath(); ctx.moveTo(x + rr(1, 5), y + rr(1, S - 1));
+          ctx.lineTo(x + rr(S - 5, S - 1), y + rr(1, S - 1)); ctx.stroke();
+        }
+        if (rnd() < 0.05) {
+          ctx.fillStyle = "rgba(146,48,28,0.8)";
+          ctx.fillRect(x + rr(2, 8), y + rr(2, 8), 2.2, 2.2);
+        }
+        const l = goldLit(x + S / 2, y + S / 2);
+        if (l > 0.03) {
+          ctx.fillStyle = `rgba(255,222,142,${(l * 0.80).toFixed(3)})`;
+          ctx.fillRect(x + 0.7, y + 0.7, S - 1.4, S - 1.4);
+        }
+        if (l > 0.70 && rnd() < 0.34) {
+          const sx = x + S / 2, sy = y + S / 2;
+          ctx.strokeStyle = "rgba(255,244,200,0.95)"; ctx.lineWidth = 1.3;
+          ctx.beginPath(); ctx.moveTo(sx - 5, sy); ctx.lineTo(sx + 5, sy);
+          ctx.moveTo(sx, sy - 5); ctx.lineTo(sx, sy + 5); ctx.stroke();
+        }
+      }
+    }
+    draw(); ctx.strokeStyle = "rgba(74,52,12,0.75)"; ctx.lineWidth = 5; ctx.stroke();
+    ctx.restore();
+    if (lw) { draw(); ctx.strokeStyle = INK; ctx.lineWidth = lw; ctx.lineJoin = "round"; ctx.stroke(); }
+  }
+
+  function wlLine(x1, y1, x2, y2, w = 2.6) {
+    ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2);
+    ctx.strokeStyle = WLC; ctx.lineWidth = w; ctx.lineCap = "round"; ctx.stroke();
+  }
+  function wlDots(x, y, r = 2.4, n = 3, gap = 6) {
+    for (let i = 0; i < n; i++) {
+      ctx.beginPath(); ctx.arc(x + i * gap, y - i * gap * 0.45, Math.max(1.2, r - i * 0.5), 0, 7);
+      ctx.fillStyle = WLC; ctx.fill();
+    }
+  }
+
+  // ---- ground: deep ultramarine, granular like ground lapis
+  ctx.fillStyle = "#141f4a"; ctx.fillRect(0, 0, W, H);
+  for (let i = 0; i < 5200; i++) {
+    ctx.fillStyle = rnd() < 0.5 ? "rgba(58,86,160,0.42)" : "rgba(8,14,34,0.40)";
+    ctx.fillRect(rr(0, W), rr(0, H), 2, 2);
+  }
+
+  // ---- stars: gold leaf on the blue ground
+  function starPath(cx, cy, R) {
+    ctx.beginPath();
+    for (let i = 0; i < 16; i++) {
+      const a = i / 16 * Math.PI * 2 - Math.PI / 2;
+      const rad = i % 2 ? R * 0.36 : R;
+      const px = cx + Math.cos(a) * rad, py = cy + Math.sin(a) * rad;
+      i ? ctx.lineTo(px, py) : ctx.moveTo(px, py);
+    }
+    ctx.closePath();
+  }
+  for (let i = 0; i < 34; i++) {
+    const sx = rr(44, W - 44), sy = rr(44, 322);
+    if (Math.hypot(sx - SUN[0], sy - SUN[1]) < 135) continue;
+    const R = rr(3.6, 8.2);
+    gold(() => starPath(sx, sy, R), [sx - R - 3, sy - R - 3, sx + R + 3, sy + R + 3], 1.9);
+    if (rnd() < 0.4) wlDots(sx + R + 6, sy + 3, 1.4, 2, 3.4);
+  }
+
+  // ---- scalloped clouds
+  function cloud(cx, cy, w, h) {
+    const n = Math.max(4, Math.round(w / 34));
+    const step = w / n;
+    const draw = () => {
+      ctx.beginPath();
+      ctx.moveTo(cx - w / 2, cy + h * 0.36);
+      ctx.quadraticCurveTo(cx - w / 2 - h * 0.12, cy, cx - w / 2 + step * 0.22, cy - h * 0.05);
+      for (let i = 0; i < n; i++) {
+        const x0 = cx - w / 2 + i * step;
+        ctx.quadraticCurveTo(x0 + step * 0.5, cy - h * (0.78 + 0.24 * Math.sin(i * 1.7)), x0 + step, cy - h * 0.05);
+      }
+      ctx.quadraticCurveTo(cx + w / 2 + h * 0.1, cy + h * 0.12, cx + w / 2 - step * 0.12, cy + h * 0.4);
+      ctx.quadraticCurveTo(cx, cy + h * 0.64, cx - w / 2, cy + h * 0.36);
+      ctx.closePath();
+    };
+    shape(draw, "#8397bd", "#5a6c92", 10, 2.9);
+    for (let i = 0; i < n; i += 2) {
+      const x0 = cx - w / 2 + (i + 0.5) * step;
+      const yt = cy - h * (0.52 + 0.17 * Math.sin(i * 1.7));
+      wlLine(x0 - step * 0.13, yt + 3, x0 + step * 0.10, yt + 0.5, 1.9);
+    }
+  }
+  cloud(196, 262, 310, 44);
+  cloud(828, 322, 208, 34);
+  cloud(498, 206, 150, 26);
+
+  // ---- the sun: gold leaf, rays, punched rim
+  gold(() => {
+    ctx.beginPath();
+    for (let i = 0; i < 16; i++) {
+      const a = i / 16 * Math.PI * 2 + Math.PI / 16;
+      const r0 = 58, r1 = i % 2 ? 92 : 118, aw = 0.055;
+      ctx.moveTo(SUN[0] + Math.cos(a - aw) * r0, SUN[1] + Math.sin(a - aw) * r0);
+      ctx.lineTo(SUN[0] + Math.cos(a) * r1, SUN[1] + Math.sin(a) * r1);
+      ctx.lineTo(SUN[0] + Math.cos(a + aw) * r0, SUN[1] + Math.sin(a + aw) * r0);
+      ctx.closePath();
+    }
+  }, [SUN[0] - 124, SUN[1] - 124, SUN[0] + 124, SUN[1] + 124], 3);
+  gold(() => { ctx.beginPath(); ctx.arc(SUN[0], SUN[1], 54, 0, 7); },
+       [SUN[0] - 58, SUN[1] - 58, SUN[0] + 58, SUN[1] + 58], 3);
+  for (let i = 0; i < 24; i++) {
+    const a = i / 24 * Math.PI * 2;
+    ctx.beginPath(); ctx.arc(SUN[0] + Math.cos(a) * 43, SUN[1] + Math.sin(a) * 43, 1.5, 0, 7);
+    ctx.fillStyle = "rgba(46,30,8,0.8)"; ctx.fill();
+    ctx.beginPath(); ctx.arc(SUN[0] + Math.cos(a) * 43 + 1, SUN[1] + Math.sin(a) * 43 - 1, 0.8, 0, 7);
+    ctx.fillStyle = "rgba(255,240,190,0.9)"; ctx.fill();
+  }
+
+  // ---- stepped, leaning rock spires: far range, then nearer
+  function spire(cx, baseY, w, h, lean, fill, dark) {
+    const n = 4 + Math.floor(rnd() * 3);
+    const draw = () => {
+      ctx.beginPath();
+      ctx.moveTo(cx - w / 2, baseY);
+      for (let k = 1; k <= n; k++) {
+        const f = k / n, y = baseY - h * f, half = w / 2 * (1 - 0.80 * f), sx = cx + lean * f;
+        ctx.lineTo(sx - half * 1.06, y);
+        ctx.lineTo(sx - half * 0.74, y);
+      }
+      const tx = cx + lean, ty = baseY - h;
+      ctx.lineTo(tx - 3, ty - 1);
+      ctx.lineTo(tx + 4, ty - 2);
+      for (let k = n; k >= 1; k--) {
+        const f = k / n, y = baseY - h * f + 0.5, half = w / 2 * (1 - 0.80 * f), sx = cx + lean * f;
+        ctx.lineTo(sx + half * 0.74, y);
+        ctx.lineTo(sx + half * 1.06, y);
+      }
+      ctx.lineTo(cx + w / 2, baseY);
+      ctx.closePath();
+    };
+    shape(draw, fill, dark, 12, 3.0);
+    for (let m = 0; m < 2; m++) {
+      const f = rr(0.15, 0.6), y = baseY - h * f, half = w / 2 * (1 - 0.78 * f), sx = cx + lean * f;
+      wlLine(sx + half * 0.42, y - 2, sx + half * 0.70, y - 5, 2.3);
+    }
+    if (rnd() < 0.8) wlDots(cx + rr(-w * 0.22, w * 0.16), baseY - h * rr(0.15, 0.42), 2.6);
+    if (rnd() < 0.45) wlDots(cx + rr(-w * 0.30, w * 0.05), baseY - h * rr(0.35, 0.55), 2.0, 2, 5);
+  }
+  const far = ["#6f7ca4", "#7583ab", "#6b78a0"], farD = "#48547a";
+  spire(108, 430, 244, 190, -22, far[0], farD);
+  spire(300, 434, 202, 150, 11, far[1], farD);
+  spire(470, 428, 284, 236, -14, far[2], farD);
+  spire(700, 432, 220, 162, 18, far[1], farD);
+  spire(892, 430, 252, 206, -10, far[0], farD);
+  spire(1112, 434, 232, 176, 13, far[2], farD);
+  const mid = ["#495a78", "#44546f", "#4d5f7c"], midD = "#2b3a50";
+  spire(196, 482, 224, 150, -13, mid[0], midD);
+  spire(492, 486, 264, 204, 17, mid[1], midD);
+  spire(762, 484, 222, 142, -14, mid[2], midD);
+  spire(1014, 486, 264, 194, 10, mid[1], midD);
+  spire(1216, 490, 202, 132, -9, mid[0], midD);
+
+  // ---- land
+  const ground = () => {
+    ctx.beginPath();
+    ctx.moveTo(0, 556);
+    ctx.bezierCurveTo(180, 518, 320, 548, 480, 536);
+    ctx.bezierCurveTo(680, 522, 820, 556, 1000, 540);
+    ctx.bezierCurveTo(1140, 530, 1232, 550, 1280, 542);
+    ctx.lineTo(1280, H); ctx.lineTo(0, H); ctx.closePath();
+  };
+  shape(ground, "#284456", "#152a38", 16, 3.2);
+  for (let i = 0; i < 90; i++) {
+    ctx.fillStyle = rnd() < 0.5 ? "rgba(70,110,96,0.45)" : "rgba(18,42,52,0.4)";
+    ctx.fillRect(rr(20, W - 20), rr(560, H - 10), 2, 2);
+  }
+
+  // ---- river, pale blue with white lead waves
+  const river = () => {
+    ctx.beginPath();
+    ctx.moveTo(0, 496);
+    ctx.bezierCurveTo(130, 488, 248, 514, 372, 542);
+    ctx.lineTo(302, 592);
+    ctx.bezierCurveTo(190, 564, 78, 558, 0, 566);
+    ctx.closePath();
+  };
+  shape(river, "#6f93b4", "#47698b", 10, 2.9);
+  for (let i = 0; i < 11; i++) {
+    const x = rr(28, 310), y = rr(506, 578);
+    ctx.beginPath(); ctx.moveTo(x, y); ctx.quadraticCurveTo(x + 12, y - 5, x + 26, y);
+    ctx.strokeStyle = WLC; ctx.lineWidth = 1.9; ctx.stroke();
+  }
+  for (let i = 0; i < 8; i++) wlDots(rr(40, 280), rr(510, 578), 1.6, 2, 3.6);
+
+  // ---- winding path
+  const path = () => {
+    ctx.beginPath();
+    ctx.moveTo(556, H); ctx.lineTo(712, H);
+    ctx.lineTo(700, 628); ctx.lineTo(676, 560);
+    ctx.lineTo(648, 560); ctx.lineTo(634, 628);
+    ctx.closePath();
+  };
+  shape(path, "#c1a05e", "#8a6a35", 10, 3.0);
+  for (let i = 0; i < 7; i++) {
+    const y = 704 - i * 22;
+    const cx = 634 + (704 - y) / 136 * 28;
+    wlLine(cx - 11, y, cx + 11, y - 4, 2.0);
+  }
+  for (let i = 0; i < 5; i++) {
+    ctx.beginPath(); ctx.arc(rr(630, 690), rr(600, 700), 2.4, 0, 7);
+    ctx.fillStyle = "rgba(110,86,44,0.8)"; ctx.fill();
+  }
+
+  // ---- a small keep on the mid hill
+  function keep(cx, baseY, s) {
+    shape(() => { ctx.beginPath(); ctx.rect(cx - 20 * s, baseY - 52 * s, 40 * s, 52 * s); },
+          "#33507f", "#21335a", 8, 2.8);
+    for (let i = 0; i < 3; i++) {
+      shape(() => { ctx.beginPath(); ctx.rect(cx - 20 * s + i * 14 * s, baseY - 62 * s, 8 * s, 12 * s); },
+            "#33507f", "#21335a", 5, 2.4);
+    }
+    gold(() => {
+      ctx.beginPath();
+      ctx.moveTo(cx - 25 * s, baseY - 62 * s); ctx.lineTo(cx, baseY - 98 * s); ctx.lineTo(cx + 25 * s, baseY - 62 * s);
+      ctx.closePath();
+    }, [cx - 28 * s, baseY - 100 * s, cx + 28 * s, baseY - 58 * s], 2.8);
+    shape(() => {
+      ctx.beginPath(); ctx.moveTo(cx - 6 * s, baseY); ctx.lineTo(cx - 6 * s, baseY - 20 * s);
+      ctx.arc(cx, baseY - 20 * s, 6 * s, Math.PI, 0); ctx.lineTo(cx + 6 * s, baseY); ctx.closePath();
+    }, "#22355c", "#16243f", 4, 2.2);
+    wlLine(cx + 15 * s, baseY - 48 * s, cx + 15 * s, baseY - 6 * s, 2.0);
+  }
+  keep(948, 452, 1.0);
+
+  // ---- trees: flat leaf, gold fruit, white triads
+  function tree(x, baseY, s, leaf) {
+    shape(() => {
+      ctx.beginPath(); ctx.moveTo(x - 3 * s, baseY); ctx.lineTo(x - 1.7 * s, baseY - 42 * s);
+      ctx.lineTo(x + 1.7 * s, baseY - 42 * s); ctx.lineTo(x + 3 * s, baseY); ctx.closePath();
+    }, "#7a5a2f", "#4e381c", 6, 2.5);
+    const cy = baseY - 64 * s, R = 28 * s;
+    const pts = [];
+    for (let i = 0; i < 14; i++) {
+      const a = i / 14 * Math.PI * 2;
+      const rad = R * (0.88 + 0.13 * Math.cos(a * 3) + 0.05 * Math.sin(a * 5));
+      pts.push([x + Math.cos(a) * rad, cy + Math.sin(a) * rad * 0.92]);
+    }
+    const canopy = () => {
+      ctx.beginPath();
+      ctx.moveTo((pts[0][0] + pts[13][0]) / 2, (pts[0][1] + pts[13][1]) / 2);
+      for (let i = 0; i < 14; i++) {
+        const a = pts[i], b = pts[(i + 1) % 14];
+        ctx.quadraticCurveTo(a[0], a[1], (a[0] + b[0]) / 2, (a[1] + b[1]) / 2);
+      }
+      ctx.closePath();
+    };
+    shape(canopy, leaf, shade(leaf, 0.6), 13, 3.0);
+    wlLine(x + R * 0.36, cy - R * 0.66, x + R * 0.84, cy - R * 0.14, 2.4);
+    for (let i = 0; i < 5; i++) {
+      const fx = x + rr(-R * 0.55, R * 0.55), fy = cy + rr(-R * 0.55, R * 0.45);
+      gold(() => { ctx.beginPath(); ctx.arc(fx, fy, 2.0 * s + 1.0, 0, 7); },
+           [fx - 7, fy - 7, fx + 7, fy + 7], 1.5);
+    }
+    wlDots(x - R * 0.30, cy - R * 0.5, 2.1);
+  }
+  tree(170, 578, 1.45, "#3c5c46");
+  tree(330, 600, 0.95, "#44684f");
+  tree(1075, 606, 1.15, "#3c5c46");
+  tree(1218, 566, 0.80, "#44684f");
+
+  // ---- continuous narration: the same traveler, twice, at two distances
+  function pilgrim(x, footY, s, cloak, hood) {
+    const u = 118 * s;
+    const headY = footY - u * 0.845;
+    const headR = u * 0.098;
+    gold(() => { ctx.beginPath(); ctx.arc(x - s, headY, u * 0.185, 0, 7); },
+         [x - u * 0.22, headY - u * 0.22, x + u * 0.22, headY + u * 0.22], 2.4);
+    ctx.beginPath(); ctx.arc(x - s, headY, u * 0.155, -Math.PI * 0.62, Math.PI * 0.12);
+    ctx.strokeStyle = WLC; ctx.lineWidth = 1.5 + 1.1 * s; ctx.stroke();
+    const robe = () => {
+      ctx.beginPath();
+      ctx.moveTo(x - u * 0.20, footY);
+      ctx.quadraticCurveTo(x - u * 0.14, footY - u * 0.42, x - u * 0.105, footY - u * 0.66);
+      ctx.lineTo(x + u * 0.075, footY - u * 0.68);
+      ctx.quadraticCurveTo(x + u * 0.12, footY - u * 0.44, x + u * 0.235, footY);
+      ctx.closePath();
+    };
+    shape(robe, cloak, shade(cloak, 0.62), 11 * s + 4, 3.0);
+    ctx.save(); robe(); ctx.clip();
+    ctx.fillStyle = "#8a6a24"; ctx.fillRect(x - u * 0.15, footY - u * 0.40, u * 0.32, u * 0.045);
+    ctx.restore();
+    wlLine(x + u * 0.09, footY - u * 0.62, x + u * 0.20, footY - u * 0.05, 1.6 + 1.6 * s);
+    for (let k = 0; k < 4; k++) {
+      ctx.beginPath(); ctx.arc(x - u * 0.13 + k * u * 0.10, footY - u * 0.05, 1.6 + 1.9 * s, 0, 7);
+      ctx.fillStyle = WLC; ctx.fill();
+    }
+    shape(() => { ctx.beginPath(); ctx.ellipse(x, headY + u * 0.005, headR * 1.42, headR * 1.5, 0, 0, 7); },
+          hood, shade(hood, 0.6), 9 * s + 3, 2.8);
+    shape(() => { ctx.beginPath(); ctx.ellipse(x + u * 0.035, headY + u * 0.018, headR * 0.72, headR * 0.9, 0, 0, 7); },
+          "#e8c39a", "#bd9166", 5 * s + 2, 2.2);
+    ctx.beginPath(); ctx.arc(x + u * 0.070, headY + u * 0.005, 1.2 + 0.9 * s, 0, 7);
+    ctx.fillStyle = INK; ctx.fill();
+    ctx.beginPath(); ctx.moveTo(x + u * 0.26, footY); ctx.lineTo(x + u * 0.235, headY - u * 0.16);
+    ctx.strokeStyle = "#5a3d1e"; ctx.lineWidth = 2.0 + 2.6 * s; ctx.lineCap = "round"; ctx.stroke();
+    ctx.beginPath(); ctx.arc(x + u * 0.19, headY - u * 0.18, u * 0.05, -Math.PI * 0.9, Math.PI * 0.4);
+    ctx.stroke();
+    ctx.fillStyle = "#4a3320";
+    ctx.fillRect(x - u * 0.11, footY - u * 0.035, u * 0.10, u * 0.035);
+    ctx.fillRect(x + u * 0.07, footY - u * 0.035, u * 0.10, u * 0.035);
+    wlLine(x + u * 0.02, headY - u * 0.13, x + u * 0.075, headY - u * 0.10, 1.6 + 1.2 * s);
+  }
+  pilgrim(676, 570, 0.48, "#2f4f8c", "#b8352a");
+  pilgrim(560, 686, 1.00, "#b53a26", "#2f4f8c");
+
+  // ---- foreground: grass strokes and flowers in white lead and bole red
+  for (let i = 0; i < 26; i++) {
+    const x = rr(30, W - 30), y = rr(620, H - 20);
+    if (rnd() < 0.55) {
+      wlLine(x, y, x + rr(-7, 7), y - rr(5, 15), 1.4);
+    } else {
+      for (let k = 0; k < 3; k++) {
+        ctx.beginPath(); ctx.arc(x + (k - 1) * 5, y - (k === 1 ? 5 : 0), 1.8, 0, 7);
+        ctx.fillStyle = k === 1 ? "#c0472c" : WLC; ctx.fill();
+      }
+    }
+  }
+
+  // ---- border: gold leaf band, punched diaper, red bole, ink and vermilion
+  const band = 24;
+  gold(() => ctx.rect(0, 0, W, band), [0, 0, W, band], 3);
+  gold(() => ctx.rect(0, H - band, W, band), [0, H - band, W, band], 3);
+  gold(() => ctx.rect(0, band, band, H - 2 * band), [0, band, band, H - band], 3);
+  gold(() => ctx.rect(W - band, band, band, H - 2 * band), [W - band, band, W, H - band], 3);
+  ctx.strokeStyle = INK; ctx.lineWidth = 3;
+  ctx.strokeRect(band - 1.5, band - 1.5, W - 2 * band + 3, H - 2 * band + 3);
+  ctx.strokeStyle = "#b53a26"; ctx.lineWidth = 3;
+  ctx.strokeRect(band + 4.5, band + 4.5, W - 2 * band - 9, H - 2 * band - 9);
+  for (let x = 12; x < W; x += 10) {
+    for (const y of [12, H - 12]) {
+      ctx.beginPath(); ctx.arc(x, y, 1.5, 0, 7); ctx.fillStyle = "rgba(46,30,8,0.85)"; ctx.fill();
+      ctx.beginPath(); ctx.arc(x + 1, y - 1, 0.8, 0, 7); ctx.fillStyle = "rgba(255,240,190,0.9)"; ctx.fill();
+    }
+  }
+  for (let y = band + 6; y < H - band; y += 10) {
+    for (const x of [12, W - 12]) {
+      ctx.beginPath(); ctx.arc(x, y, 1.5, 0, 7); ctx.fillStyle = "rgba(46,30,8,0.85)"; ctx.fill();
+      ctx.beginPath(); ctx.arc(x + 1, y - 1, 0.8, 0, 7); ctx.fillStyle = "rgba(255,240,190,0.9)"; ctx.fill();
+    }
+  }
+  for (let x = 60; x < W - 40; x += 96) {
+    for (const y of [12, H - 12]) {
+      ctx.fillStyle = "rgba(150,52,30,0.9)"; ctx.fillRect(x, y - 2, 4, 4);
+    }
+  }
+}
+
+} else {
+// ============================================================================
+// Default stage: perspective set, RoomEnvironment, warm key. Everything below is
+// the original harness, unchanged.
+// ============================================================================
+const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById("c"), antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1);
+renderer.setSize(W, H, false);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.05;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x05060a);
+scene.fog = new THREE.FogExp2(0x05060a, 0.035);
+
+// A metal with no environment reflects nothing and renders black. This one line is
+// the difference between "brass ring" and "black ring".
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environmentIntensity = 0.35;
+
+const camera = new THREE.PerspectiveCamera(32, W / H, 0.1, 200);
+
+// A slow dolly: the shot is the move, not the object.
+const z = 13.0 - t * 0.55;
+const y = 2.2 + t * 0.06;
+camera.position.set(Math.sin(t * 0.05) * 0.6, y, z);
+camera.lookAt(0, 2.9, 0);
+
+// Cold ambient fill, one warm key from behind the monolith, one cool rim from camera-left.
+scene.add(new THREE.HemisphereLight(0x3b4a63, 0x141018, 0.9));
+
+const key = new THREE.DirectionalLight(0xffb070, 1.9);
+key.position.set(2.5, 7.5, -5.5);
+key.castShadow = true;
+key.shadow.mapSize.set(1024, 1024);
+key.shadow.camera.near = 1;
+key.shadow.camera.far = 40;
+key.shadow.camera.left = -12; key.shadow.camera.right = 12;
+key.shadow.camera.top = 12; key.shadow.camera.bottom = -12;
+key.shadow.bias = -0.0012;
+scene.add(key);
+
+const rim = new THREE.DirectionalLight(0x6fa8ff, 1.1);
+rim.position.set(-6, 4, 6);
+scene.add(rim);
+
+const bounce = new THREE.PointLight(0xff7a3c, 5, 18, 2);
+bounce.position.set(0, 1.4, 3.2);
+scene.add(bounce);
+
+new GLTFLoader().load(set, (gltf) => {
+  const stage = gltf.scene;
+  // Sculta exports glTF Y-up: the set is already oriented.
+  stage.traverse((o) => {
+    if (!o.isMesh) return;
+    o.castShadow = true;
+    o.receiveShadow = true;
+    o.material.envMapIntensity = 1.0;
+  });
+  scene.add(stage);
+  renderer.render(scene, camera);
+  // Harvest the frame as a data URL: screenshots race the compositor, the canvas does not.
+  const url = renderer.domElement.toDataURL("image/png");
+  const div = document.createElement("div");
+  div.id = "frame";
+  div.textContent = url;
+  document.body.appendChild(div);
+  // Measure the frame from the drawing buffer, not from opinion: exposure errors are
+  // invisible in code and obvious in pixels. Reported through the title because a
+  // headless Chrome with --dump-dom has no other channel back.
+  const gl = renderer.getContext();
+  const bw = gl.drawingBufferWidth, bh = gl.drawingBufferHeight;
+  const buf = new Uint8Array(bw * bh * 4);
+  gl.readPixels(0, 0, bw, bh, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+  let sum = 0, clip = 0, dark = 0;
+  for (let i = 0; i < buf.length; i += 4) {
+    const lum = (0.2126 * buf[i] + 0.7152 * buf[i + 1] + 0.0722 * buf[i + 2]) / 255;
+    sum += lum;
+    if (buf[i] > 250 && buf[i + 1] > 250 && buf[i + 2] > 250) clip += 1;
+    if (lum < 8 / 255) dark += 1;
+  }
+  const n = bw * bh;
+  document.title = `t=${t} mean:${(sum / n).toFixed(4)} clip:${(clip / n).toFixed(4)} dark:${(dark / n).toFixed(4)}`;
+}, undefined, (err) => {
+  document.title = "LOAD FAILED: " + err.message;
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${err.message}</pre>`);
+});
+}
+</script></body></html>

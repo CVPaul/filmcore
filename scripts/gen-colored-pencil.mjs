@@ -83,9 +83,9 @@ for (let i = 0; i < 12; i++) seeds.push([rr(-3.4, 4.6), 4.045, rr(-1.95, -0.55)]
 L.push(`inst(sphere(0.07) | scale(1.0, 0.22, 0.68) | ${mat("seed", "#E8D3A8")}, at=${N(seeds)}, name="seeds")`);
 
 // The one buried structure: a terracotta field drain, its mouth cut open at the face.
-L.push(`drain = pipe(0.78, 0.55, 5.2) | rot(90, 0, 0) | move(-2.2, 1.4, -3.5) | ${mat("drain", "#DCB990")}`);
-L.push(`drain_rim = torus(0.70, 0.075) | rot(90, 0, 0) | move(-2.2, 4.03, -3.5) | ${mat("drain_rim", "#DCB990")}`);
-L.push(`drain_mouth = cyl(0.54, 0.05, axis=y) | move(-2.2, 3.98, -3.5) | ${mat("drain_mouth", "#3A2515")}`);
+L.push(`drain = pipe(0.95, 0.68, 5.2) | rot(90, 0, 0) | move(-2.2, 1.4, -3.5) | ${mat("drain", "#DCB990")}`);
+L.push(`drain_rim = torus(0.86, 0.085) | rot(90, 0, 0) | move(-2.2, 4.03, -3.5) | ${mat("drain_rim", "#DCB990")}`);
+L.push(`drain_mouth = cyl(0.66, 0.05, axis=y) | move(-2.2, 3.98, -3.5) | ${mat("drain_mouth", "#3A2515")}`);
 
 // Roots: taproot plus branches, laid just proud of the cut face so the section
 // reveals them. Fine white roots are the white-pencil-over-dark-soil motif.
@@ -93,13 +93,10 @@ L.push(`root0 = tube([(${TX},3.0,0.1),(${TX + 0.02},3.5,-0.5),(${TX - 0.1},3.9,-
 L.push(`root1 = tube([(${TX - 0.1},3.95,-1.6),(4.4,4.02,-2.2),(3.6,4.03,-2.0)], r=0.055) | ${mat("root", "#7A5533")}`);
 L.push(`root2 = tube([(${TX - 0.1},3.97,-2.2),(6.2,4.02,-2.8),(6.9,4.02,-2.4)], r=0.050) | ${mat("root", "#7A5533")}`);
 L.push(`root3 = tube([(3.6,4.02,-2.2),(2.4,4.03,-3.0),(0.6,4.03,-3.35),(-0.8,4.04,-3.55)], r=0.040) | ${mat("root", "#7A5533")}`);
-L.push(`hair0 = tube([(${TX + 0.1},4.04,-3.9),(4.9,4.05,-4.25),(4.4,4.05,-4.15)], r=0.020) | ${mat("hair", "#FCFAF0")}`);
-L.push(`hair1 = tube([(${TX + 0.15},4.04,-4.1),(6.25,4.05,-4.35),(6.7,4.05,-4.2)], r=0.018) | ${mat("hair", "#FCFAF0")}`);
-L.push(`hair2 = tube([(3.0,4.04,-2.6),(2.3,4.05,-3.15),(1.8,4.05,-3.05)], r=0.016) | ${mat("hair", "#FCFAF0")}`);
+L.push(`hair0 = tube([(${TX + 0.2},4.04,-0.75),(4.7,4.05,-1.15),(4.15,4.05,-1.5)], r=0.034) | ${mat("hair", "#FCFAF0")}`);
+L.push(`hair1 = tube([(${TX - 0.1},4.04,-1.05),(5.9,4.05,-1.35),(5.45,4.05,-1.8)], r=0.030) | ${mat("hair", "#FCFAF0")}`);
+L.push(`hair2 = tube([(-4.9,4.04,-0.95),(-5.5,4.05,-1.3),(-6.0,4.05,-1.15)], r=0.028) | ${mat("hair", "#FCFAF0")}`);
 
-// Far hills, faded by fog into the paper (aerial perspective).
-L.push(`hill_a = sphere(1) | scale(10.0, 4.8, 1.25) | move(-8.0, -20.0, 0.10) | ${mat("hill_a", "#7F9A5A")}`);
-L.push(`hill_b = sphere(1) | scale(12.0, 5.2, 1.45) | move(9.0, -28.0, 0.05) | ${mat("hill_b", "#93A39E")}`);
 
 writeFileSync("film/sets/demo-colored-pencil.pipe", L.join("\n") + "\n");
 console.log(`${L.length} lines -> film/sets/demo-colored-pencil.pipe`);

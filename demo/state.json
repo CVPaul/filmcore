@@ -199,7 +199,599 @@
       "seconds": 181,
       "violations": [],
       "at": "2026-12-11T12:36:57.401Z"
+    },
+    "colored-pencil": {
+      "status": "ok",
+      "taskId": "2b7e040d",
+      "costUsd": 4.3179384,
+      "seconds": 406,
+      "violations": [],
+      "at": "2026-12-11T12:43:43.748Z"
+    },
+    "one-line": {
+      "status": "ok",
+      "taskId": "4644aa7b",
+      "costUsd": 3.4971319999999992,
+      "seconds": 381,
+      "violations": [],
+      "at": "2026-12-11T12:50:04.982Z"
+    },
+    "sketchnote": {
+      "status": "ok",
+      "taskId": "436e3718",
+      "costUsd": 1.6639879999999998,
+      "seconds": 241,
+      "violations": [],
+      "at": "2026-12-11T12:54:05.821Z"
+    },
+    "stick-explainer": {
+      "status": "ok",
+      "taskId": "eaf77aca",
+      "costUsd": 2.5520119999999995,
+      "seconds": 266,
+      "violations": [],
+      "at": "2026-12-11T12:58:31.705Z"
+    },
+    "ipad-sketch": {
+      "status": "ok",
+      "taskId": "cd388d95",
+      "costUsd": 2.4663456000000004,
+      "seconds": 271,
+      "violations": [],
+      "at": "2026-12-11T13:03:02.543Z"
+    },
+    "marker-paper": {
+      "status": "ok",
+      "taskId": "5c112b8d",
+      "costUsd": 1.3678040000000005,
+      "seconds": 181,
+      "violations": [],
+      "at": "2026-12-11T13:06:03.118Z"
+    },
+    "ink-wash": {
+      "status": "ok",
+      "taskId": "8e081c24",
+      "costUsd": 2.324783200000001,
+      "seconds": 236,
+      "violations": [],
+      "at": "2026-12-11T13:09:58.941Z"
+    },
+    "shadow-puppet": {
+      "status": "ok",
+      "taskId": "3455e2cf",
+      "costUsd": 1.5901296000000003,
+      "seconds": 201,
+      "violations": [],
+      "at": "2026-12-11T13:13:19.690Z"
+    },
+    "papercut-red": {
+      "status": "ok",
+      "taskId": "9df07daa",
+      "costUsd": 5.762634400000001,
+      "seconds": 326,
+      "violations": [],
+      "at": "2026-12-11T13:18:45.855Z"
+    },
+    "paper-lantern": {
+      "status": "ok",
+      "taskId": "5c9fd350",
+      "costUsd": 4.0626944,
+      "seconds": 472,
+      "violations": [],
+      "at": "2026-12-11T13:26:37.496Z"
+    },
+    "stained-glass": {
+      "status": "ok",
+      "taskId": "f2d8ac83",
+      "costUsd": 3.1734087999999994,
+      "seconds": 341,
+      "violations": [],
+      "at": "2026-12-11T13:32:18.733Z"
+    },
+    "gilded-illumination": {
+      "status": "ok",
+      "taskId": "32f83bcc",
+      "costUsd": 1.6126648000000001,
+      "seconds": 196,
+      "violations": [],
+      "at": "2026-12-11T13:35:34.414Z"
+    },
+    "risograph": {
+      "status": "ok",
+      "taskId": "560b85e9",
+      "costUsd": 2.1452815999999992,
+      "seconds": 201,
+      "violations": [],
+      "at": "2026-12-11T13:38:55.099Z"
+    },
+    "halftone-dossier": {
+      "status": "ok",
+      "taskId": "2039d2ee",
+      "costUsd": 4.308000799999999,
+      "seconds": 356,
+      "violations": [],
+      "at": "2026-12-11T13:44:51.317Z"
+    },
+    "engraving": {
+      "status": "ok",
+      "taskId": "96dd1b1f",
+      "costUsd": 3.4845775999999997,
+      "seconds": 226,
+      "violations": [],
+      "at": "2026-12-11T13:48:37.040Z"
+    },
+    "silkscreen-poster": {
+      "status": "ok",
+      "taskId": "0f72ccdb",
+      "costUsd": 3.046472,
+      "seconds": 201,
+      "violations": [],
+      "at": "2026-12-11T13:51:57.686Z"
+    },
+    "printed-long-take": {
+      "status": "ok",
+      "taskId": "53584a96",
+      "costUsd": 1.5465415999999996,
+      "seconds": 186,
+      "violations": [],
+      "at": "2026-12-11T13:55:03.448Z"
+    },
+    "pop-art": {
+      "status": "ok",
+      "taskId": "7701592e",
+      "costUsd": 2.15494,
+      "seconds": 251,
+      "violations": [],
+      "at": "2026-12-11T13:59:14.313Z"
+    },
+    "vintage-collage": {
+      "status": "ok",
+      "taskId": "b911dfa7",
+      "costUsd": 1.8391103999999996,
+      "seconds": 150,
+      "violations": [],
+      "at": "2026-12-11T14:01:44.782Z"
+    },
+    "swiss-motion": {
+      "status": "ok",
+      "taskId": "c6b596a0",
+      "costUsd": 1.9540855999999995,
+      "seconds": 191,
+      "violations": [],
+      "at": "2026-12-11T14:04:55.479Z"
+    },
+    "spy-titles": {
+      "status": "ok",
+      "taskId": "baf9a3f4",
+      "costUsd": 1.4280807999999996,
+      "seconds": 191,
+      "violations": [],
+      "at": "2026-12-11T14:08:06.085Z"
+    },
+    "art-deco": {
+      "status": "ok",
+      "taskId": "47579d68",
+      "costUsd": 2.6262744000000002,
+      "seconds": 211,
+      "violations": [],
+      "at": "2026-12-11T14:11:36.801Z"
+    },
+    "pictogram-motion": {
+      "status": "ok",
+      "taskId": "791fe74d",
+      "costUsd": 0.8293056,
+      "seconds": 105,
+      "violations": [],
+      "at": "2026-12-11T14:13:22.231Z"
+    },
+    "flat-space-explainer": {
+      "status": "ok",
+      "taskId": "a9793764",
+      "costUsd": 0.89524,
+      "seconds": 115,
+      "violations": [],
+      "at": "2026-12-11T14:15:17.674Z"
+    },
+    "text-flash-cuts": {
+      "status": "ok",
+      "taskId": "79406e23",
+      "costUsd": 1.2799464000000003,
+      "seconds": 150,
+      "violations": [],
+      "at": "2026-12-11T14:17:48.144Z"
+    },
+    "silhouette-rhythm": {
+      "status": "ok",
+      "taskId": "ea3af3f8",
+      "costUsd": 0.9847048000000002,
+      "seconds": 120,
+      "violations": [],
+      "at": "2026-12-11T14:19:48.609Z"
+    },
+    "iso-infographic": {
+      "status": "ok",
+      "taskId": "696703b2",
+      "costUsd": 3.2595408000000003,
+      "seconds": 226,
+      "violations": [],
+      "at": "2026-12-11T14:23:34.388Z"
+    },
+    "teardown": {
+      "status": "ok",
+      "taskId": "910105d1",
+      "costUsd": 4.543545599999999,
+      "seconds": 421,
+      "violations": [],
+      "at": "2026-12-11T14:30:35.755Z"
+    },
+    "hardcore-info": {
+      "status": "ok",
+      "taskId": "77050ec6",
+      "costUsd": 1.9925544,
+      "seconds": 206,
+      "violations": [],
+      "at": "2026-12-11T14:34:01.485Z"
+    },
+    "precise-mechanism": {
+      "status": "ok",
+      "taskId": "858efa23",
+      "costUsd": 2.4285984000000003,
+      "seconds": 291,
+      "violations": [],
+      "at": "2026-12-11T14:38:52.545Z"
+    },
+    "instruction-manual": {
+      "status": "ok",
+      "taskId": "1ff4be0a",
+      "costUsd": 1.6435328,
+      "seconds": 206,
+      "violations": [],
+      "at": "2026-12-11T14:42:18.295Z"
+    },
+    "pen-plotter": {
+      "status": "ok",
+      "taskId": "e619488b",
+      "costUsd": 4.131284800000001,
+      "seconds": 382,
+      "violations": [],
+      "at": "2026-12-11T14:48:39.843Z"
+    },
+    "assembly-line-diagram": {
+      "status": "ok",
+      "taskId": "cad04c6d",
+      "costUsd": 3.0239903999999997,
+      "seconds": 346,
+      "violations": [],
+      "at": "2026-12-11T14:54:26.236Z"
+    },
+    "rubber-hose": {
+      "status": "ok",
+      "taskId": "d7d7d930",
+      "costUsd": 3.4789456,
+      "seconds": 241,
+      "violations": [],
+      "at": "2026-12-11T14:58:27.086Z"
+    },
+    "scifi-toon": {
+      "status": "ok",
+      "taskId": "3b4db56e",
+      "costUsd": 2.4758432,
+      "seconds": 241,
+      "violations": [],
+      "at": "2026-12-11T15:02:28.004Z"
+    },
+    "midcentury-toon": {
+      "status": "ok",
+      "taskId": "39cc6ab6",
+      "costUsd": 1.6556447999999997,
+      "seconds": 161,
+      "violations": [],
+      "at": "2026-12-11T15:05:08.568Z"
+    },
+    "comic-history": {
+      "status": "ok",
+      "taskId": "cbd46e22",
+      "costUsd": 1.4239088,
+      "seconds": 156,
+      "violations": [],
+      "at": "2026-12-11T15:07:44.076Z"
+    },
+    "manga-panels": {
+      "status": "ok",
+      "taskId": "f4447064",
+      "costUsd": 1.4635696000000005,
+      "seconds": 181,
+      "violations": [],
+      "at": "2026-12-11T15:10:44.913Z"
+    },
+    "hd-2d": {
+      "status": "ok",
+      "taskId": "14d9f6bf",
+      "costUsd": 2.3868744,
+      "seconds": 226,
+      "violations": [],
+      "at": "2026-12-11T15:14:30.726Z"
+    },
+    "microgame": {
+      "status": "ok",
+      "taskId": "77d7a50b",
+      "costUsd": 1.0941016000000001,
+      "seconds": 141,
+      "violations": [],
+      "at": "2026-12-11T15:16:51.251Z"
+    },
+    "game-show": {
+      "status": "ok",
+      "taskId": "e4c62e84",
+      "costUsd": 1.3564056,
+      "seconds": 146,
+      "violations": [],
+      "at": "2026-12-11T15:19:16.788Z"
+    },
+    "ascii-crt": {
+      "status": "ok",
+      "taskId": "e0fa54da",
+      "costUsd": 3.2592088,
+      "seconds": 226,
+      "violations": [],
+      "at": "2026-12-11T15:23:02.625Z"
+    },
+    "backrooms": {
+      "status": "ok",
+      "taskId": "458c3044",
+      "costUsd": 2.1576063999999997,
+      "seconds": 236,
+      "violations": [],
+      "at": "2026-12-11T15:26:58.472Z"
+    },
+    "scratch-film": {
+      "status": "ok",
+      "taskId": "fdd9fe62",
+      "costUsd": 1.6674320000000005,
+      "seconds": 176,
+      "violations": [],
+      "at": "2026-12-11T15:29:54.160Z"
+    },
+    "double-exposure": {
+      "status": "ok",
+      "taskId": "d8cad25d",
+      "costUsd": 2.4863607999999995,
+      "seconds": 246,
+      "violations": [],
+      "at": "2026-12-11T15:34:00.187Z"
+    },
+    "dark-keynote": {
+      "status": "ok",
+      "taskId": "8590e124",
+      "costUsd": 1.521076,
+      "seconds": 166,
+      "violations": [],
+      "at": "2026-12-11T15:36:45.840Z"
+    },
+    "living-screencast": {
+      "status": "ok",
+      "taskId": "11975a0d",
+      "costUsd": 1.5195880000000002,
+      "seconds": 151,
+      "violations": [],
+      "at": "2026-12-11T15:39:16.509Z"
+    },
+    "desktop-flythrough": {
+      "status": "ok",
+      "taskId": "54519f72",
+      "costUsd": 3.102976000000001,
+      "seconds": 286,
+      "violations": [],
+      "at": "2026-12-11T15:44:02.601Z"
+    },
+    "spreadsheet": {
+      "status": "ok",
+      "taskId": "f4c28553",
+      "costUsd": 2.7883496,
+      "seconds": 201,
+      "violations": [],
+      "at": "2026-12-11T15:47:23.530Z"
+    },
+    "one-bit-dither": {
+      "status": "ok",
+      "taskId": "ec565275",
+      "costUsd": 1.2883392,
+      "seconds": 161,
+      "violations": [],
+      "at": "2026-12-11T15:50:04.184Z"
+    },
+    "circuit-board": {
+      "status": "ok",
+      "taskId": "d138819b",
+      "costUsd": 1.9964696,
+      "seconds": 296,
+      "violations": [],
+      "at": "2026-12-11T15:55:00.353Z"
+    },
+    "firefly-pointillism": {
+      "status": "ok",
+      "taskId": "1373b713",
+      "costUsd": 0.8568304,
+      "seconds": 100,
+      "violations": [],
+      "at": "2026-12-11T15:56:40.719Z"
+    },
+    "flow-field": {
+      "status": "ok",
+      "taskId": "e8fab632",
+      "costUsd": 2.6116496000000002,
+      "seconds": 256,
+      "violations": [],
+      "at": "2026-12-11T16:00:56.661Z"
+    },
+    "oscilloscope-math": {
+      "status": "ok",
+      "taskId": "24730279",
+      "costUsd": 1.6376664000000003,
+      "seconds": 201,
+      "violations": [],
+      "at": "2026-12-11T16:04:17.462Z"
+    },
+    "brick-toy": {
+      "status": "ok",
+      "taskId": "32ce01d1",
+      "costUsd": 2.3823007999999994,
+      "seconds": 291,
+      "violations": [],
+      "at": "2026-12-11T16:09:08.735Z"
+    },
+    "paper-popup": {
+      "status": "ok",
+      "taskId": "004a4c97",
+      "costUsd": 2.21176,
+      "seconds": 276,
+      "violations": [],
+      "at": "2026-12-11T16:13:44.870Z"
+    },
+    "tilt-shift": {
+      "status": "ok",
+      "taskId": "f799ce8a",
+      "costUsd": 1.7482344000000003,
+      "seconds": 221,
+      "violations": [],
+      "at": "2026-12-11T16:17:25.789Z"
+    },
+    "glass-product": {
+      "status": "ok",
+      "taskId": "a725ffd3",
+      "costUsd": 1.3017944,
+      "seconds": 176,
+      "violations": [],
+      "at": "2026-12-11T16:20:21.528Z"
+    },
+    "memphis-diorama": {
+      "status": "ok",
+      "taskId": "5adf59a4",
+      "costUsd": 3.0812760000000003,
+      "seconds": 261,
+      "violations": [],
+      "at": "2026-12-11T16:24:42.612Z"
+    },
+    "isometric-picture-book": {
+      "status": "ok",
+      "taskId": "b4cfe0f4",
+      "costUsd": 2.4246056,
+      "seconds": 326,
+      "violations": [],
+      "at": "2026-12-11T16:30:09.115Z"
+    },
+    "crayon-world": {
+      "status": "ok",
+      "taskId": "bc0c523e",
+      "costUsd": 3.1966232000000008,
+      "seconds": 367,
+      "violations": [],
+      "at": "2026-12-11T16:36:15.694Z"
+    },
+    "satellite-briefing": {
+      "status": "ok",
+      "taskId": "e9ca2959",
+      "costUsd": 2.9170384,
+      "seconds": 326,
+      "violations": [],
+      "at": "2026-12-11T16:41:42.031Z"
+    },
+    "briefing-board": {
+      "status": "ok",
+      "taskId": "cf511430",
+      "costUsd": 2.1334679999999997,
+      "seconds": 226,
+      "violations": [],
+      "at": "2026-12-11T16:45:27.957Z"
+    },
+    "lidar-survey": {
+      "status": "ok",
+      "taskId": "24e7c234",
+      "costUsd": 3.0038128000000004,
+      "seconds": 206,
+      "violations": [],
+      "at": "2026-12-11T16:48:53.717Z"
+    },
+    "archive-lighttable": {
+      "status": "ok",
+      "taskId": "52090b22",
+      "costUsd": 1.5952279999999999,
+      "seconds": 156,
+      "violations": [],
+      "at": "2026-12-11T17:42:57.195Z"
+    },
+    "security-xray": {
+      "status": "ok",
+      "taskId": "03e158b7",
+      "costUsd": 2.9218664000000003,
+      "seconds": 271,
+      "violations": [],
+      "at": "2026-12-11T16:55:40.336Z"
+    },
+    "dark-documentary": {
+      "status": "ok",
+      "taskId": "dcf53562",
+      "costUsd": 2.8648624000000003,
+      "seconds": 357,
+      "violations": [],
+      "at": "2026-12-11T17:01:36.844Z"
+    },
+    "thermal-camera": {
+      "status": "ok",
+      "taskId": "27f9d52f",
+      "costUsd": 2.8779175999999995,
+      "seconds": 251,
+      "violations": [],
+      "at": "2026-12-11T17:05:47.867Z"
+    },
+    "dataviz": {
+      "status": "ok",
+      "taskId": "f1cd124b",
+      "costUsd": 1.5579424000000002,
+      "seconds": 201,
+      "violations": [],
+      "at": "2026-12-11T17:09:08.713Z"
+    },
+    "white-model": {
+      "status": "ok",
+      "taskId": "7a759973",
+      "costUsd": 2.2944912,
+      "seconds": 216,
+      "violations": [],
+      "at": "2026-12-11T17:12:44.715Z"
+    },
+    "data-physical": {
+      "status": "ok",
+      "taskId": "419ec1b3",
+      "costUsd": 1.0309824,
+      "seconds": 151,
+      "violations": [],
+      "at": "2026-12-11T17:15:15.359Z"
+    },
+    "transit-map": {
+      "status": "ok",
+      "taskId": "00447c02",
+      "costUsd": 4.371159999999999,
+      "seconds": 402,
+      "violations": [],
+      "at": "2026-12-11T17:21:57.113Z"
+    },
+    "map-explainer": {
+      "status": "ok",
+      "taskId": "cc06f567",
+      "costUsd": 8.743116000000002,
+      "seconds": 678,
+      "violations": [],
+      "at": "2026-12-11T17:33:15.078Z"
+    },
+    "pip-simulation": {
+      "status": "ok",
+      "taskId": "ae3e91aa",
+      "costUsd": 4.9846232,
+      "seconds": 397,
+      "violations": [],
+      "at": "2026-12-11T17:39:51.936Z"
     }
   },
-  "spent": 70.69704479999999
+  "spent": 255.62394079999993
 }

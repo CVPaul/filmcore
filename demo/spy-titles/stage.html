@@ -1,0 +1,376 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>html,body{margin:0;background:#000;overflow:hidden}canvas{display:block}</style>
+<script type="importmap">
+{ "imports": {
+  "three": "/three/build/three.module.js",
+  "three/addons/": "/three/examples/jsm/"
+} }
+</script>
+</head>
+<body><canvas id="c"></canvas>
+<script type="module">
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+
+const W = 1280, H = 720;
+const p = new URLSearchParams(location.search);
+const t = Number(p.get("t") || 0);        // seconds into the shot
+const set = p.get("set") || "/film/sets/hall.glb";
+
+const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById("c"), antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1);
+renderer.setSize(W, H, false);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.05;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+// This set is cut paper, not a lit 3D set. Like the other 2D styles, its frame is
+// drawn at 1:1 into a canvas and shown through an orthographic camera; the GLB is
+// only the paper substrate. Every other set keeps the perspective stage below.
+if (/spy-titles/.test(set)) {
+  spyTitles();
+} else {
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x05060a);
+scene.fog = new THREE.FogExp2(0x05060a, 0.035);
+
+// A metal with no environment reflects nothing and renders black. This one line is
+// the difference between "brass ring" and "black ring".
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environmentIntensity = 0.35;
+
+const camera = new THREE.PerspectiveCamera(32, W / H, 0.1, 200);
+
+// A slow dolly: the shot is the move, not the object.
+const z = 13.0 - t * 0.55;
+const y = 2.2 + t * 0.06;
+camera.position.set(Math.sin(t * 0.05) * 0.6, y, z);
+camera.lookAt(0, 2.9, 0);
+
+// Cold ambient fill, one warm key from behind the monolith, one cool rim from camera-left.
+scene.add(new THREE.HemisphereLight(0x3b4a63, 0x141018, 0.9));
+
+const key = new THREE.DirectionalLight(0xffb070, 1.9);
+key.position.set(2.5, 7.5, -5.5);
+key.castShadow = true;
+key.shadow.mapSize.set(1024, 1024);
+key.shadow.camera.near = 1;
+key.shadow.camera.far = 40;
+key.shadow.camera.left = -12; key.shadow.camera.right = 12;
+key.shadow.camera.top = 12; key.shadow.camera.bottom = -12;
+key.shadow.bias = -0.0012;
+scene.add(key);
+
+const rim = new THREE.DirectionalLight(0x6fa8ff, 1.1);
+rim.position.set(-6, 4, 6);
+scene.add(rim);
+
+const bounce = new THREE.PointLight(0xff7a3c, 5, 18, 2);
+bounce.position.set(0, 1.4, 3.2);
+scene.add(bounce);
+
+new GLTFLoader().load(set, (gltf) => {
+  const stage = gltf.scene;
+  // Sculta exports Z-up, three.js is Y-up. Without this the floor stands up as a wall
+  // and fills the frame with one flat surface - a bug no error message reports.
+  stage.rotation.x = 0; // Sculta exports glTF Y-up: the set is already oriented.
+  stage.traverse((o) => {
+    if (!o.isMesh) return;
+    o.castShadow = true;
+    o.receiveShadow = true;
+    o.material.envMapIntensity = 1.0;
+  });
+  scene.add(stage);
+  renderer.render(scene, camera);
+  // Harvest the frame as a data URL: screenshots race the compositor, the canvas does not.
+  const url = renderer.domElement.toDataURL("image/png");
+  const div = document.createElement("div");
+  div.id = "frame";
+  div.textContent = url;
+  document.body.appendChild(div);
+  // Measure the frame from the drawing buffer, not from opinion: exposure errors are
+  // invisible in code and obvious in pixels. Reported through the title because a
+  // headless Chrome with --dump-dom has no other channel back.
+  const gl = renderer.getContext();
+  const bw = gl.drawingBufferWidth, bh = gl.drawingBufferHeight;
+  const buf = new Uint8Array(bw * bh * 4);
+  gl.readPixels(0, 0, bw, bh, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+  let sum = 0, clip = 0, dark = 0;
+  for (let i = 0; i < buf.length; i += 4) {
+    const lum = (0.2126 * buf[i] + 0.7152 * buf[i + 1] + 0.0722 * buf[i + 2]) / 255;
+    sum += lum;
+    if (buf[i] > 250 && buf[i + 1] > 250 && buf[i + 2] > 250) clip += 1;
+    if (lum < 8 / 255) dark += 1;
+  }
+  const n = bw * bh;
+  document.title = `t=${t} mean:${(sum / n).toFixed(4)} clip:${(clip / n).toFixed(4)} dark:${(dark / n).toFixed(4)}`;
+}, undefined, (err) => {
+  document.title = "LOAD FAILED: " + err.message;
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${err.message}</pre>`);
+});
+
+}
+
+function spyTitles() {
+  const CREAM = "#efe4c9", INK = "#1b1714", RED = "#d23a22", MUST = "#e2a52a";
+  const PAPER1 = "#ddcfae", PAPER2 = "#d5c4a0", PAPER3 = "#c9b78f";
+  let seed = 0x5eed1e;
+  const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
+
+  const cv = document.createElement("canvas");
+  cv.width = W; cv.height = H;
+  const g = cv.getContext("2d");
+  g.lineJoin = "round";
+
+  const trace = (pts) => {
+    g.beginPath();
+    for (let i = 0; i < pts.length; i++) i ? g.lineTo(pts[i][0], pts[i][1]) : g.moveTo(pts[i][0], pts[i][1]);
+    g.closePath();
+  };
+  // Scissor edge: resample the outline every ~9 px and push it along the normal with
+  // low-frequency noise, plus the occasional 2 px notch. Cut once, then never again:
+  // a moving cutout keeps the same edge.
+  function cut(pts, amp = 1.7, step = 9) {
+    const out = [];
+    const ph = [rnd() * 6.283, rnd() * 6.283, rnd() * 6.283];
+    let s = 0;
+    for (let i = 0; i < pts.length; i++) {
+      const a = pts[i], b = pts[(i + 1) % pts.length];
+      const dx = b[0] - a[0], dy = b[1] - a[1], L = Math.hypot(dx, dy) || 1;
+      const n = Math.max(1, Math.round(L / step));
+      const nx = -dy / L, ny = dx / L;
+      for (let k = 0; k < n; k++) {
+        const u = k / n, q = s + L * u;
+        let d = (Math.sin(q * 0.061 + ph[0]) * 0.5 + Math.sin(q * 0.019 + ph[1]) * 0.34 + Math.sin(q * 0.23 + ph[2]) * 0.16) * amp;
+        if (rnd() < 0.013) d += (rnd() < 0.5 ? -1 : 1) * (1.6 + rnd() * 1.6);
+        out.push([a[0] + dx * u + nx * d, a[1] + dy * u + ny * d]);
+      }
+      s += L;
+    }
+    return out;
+  }
+  function paper(pts, fill, o = {}) {
+    const p = cut(pts, o.amp ?? 1.7, o.step ?? 9);
+    g.save();
+    if (o.shadow !== false) {
+      g.shadowColor = "rgba(38,25,15,0.30)";
+      g.shadowBlur = o.blur ?? 5;
+      g.shadowOffsetX = o.sx ?? 3;
+      g.shadowOffsetY = o.sy ?? 4;
+    }
+    g.fillStyle = fill; trace(p); g.fill(); g.restore();
+    if (o.gap !== false) {
+      g.save(); g.strokeStyle = o.ground || CREAM; g.lineWidth = o.gap ?? 5;
+      trace(p); g.stroke(); g.restore();
+    }
+    return p;
+  }
+  const hole = (pts, amp = 1.1) => { g.save(); g.fillStyle = CREAM; trace(cut(pts, amp, 8)); g.fill(); g.restore(); };
+  const rect = (x, y, w, h) => [[x, y], [x + w, y], [x + w, y + h], [x, y + h]];
+  const limb = (x1, y1, x2, y2, w1, w2) => {
+    const dx = x2 - x1, dy = y2 - y1, L = Math.hypot(dx, dy) || 1;
+    const nx = -dy / L, ny = dx / L;
+    return [[x1 + nx * w1 / 2, y1 + ny * w1 / 2], [x2 + nx * w2 / 2, y2 + ny * w2 / 2],
+            [x2 - nx * w2 / 2, y2 - ny * w2 / 2], [x1 - nx * w1 / 2, y1 - ny * w1 / 2]];
+  };
+
+  g.fillStyle = CREAM; g.fillRect(0, 0, W, H);
+
+  // ---- background city: props sit in a darker paper than the ground, never in black
+  const bld = [
+    { x: -50, w: 300, top: 286, col: PAPER2, win: 1 },
+    { x: 205, w: 255, top: 348, col: PAPER1, win: 1 },
+    { x: 520, w: 215, top: 380, col: PAPER2, win: 0 },
+    { x: 720, w: 250, top: 314, col: PAPER1, win: 1 },
+    { x: 1060, w: 285, top: 342, col: PAPER2, win: 1 },
+  ];
+  for (const b of bld) {
+    paper([[b.x, 720], [b.x, b.top + 8], [b.x + b.w * 0.5, b.top], [b.x + b.w, b.top + 6], [b.x + b.w, 720]], b.col, { amp: 2.0, gap: 4 });
+    if (b.win) for (let wy = b.top + 36; wy < 528; wy += 48)
+      for (let wx = b.x + 26; wx < b.x + b.w - 26; wx += 46) {
+        if (rnd() < 0.3) continue;
+        hole(rect(wx, wy, 15, 24), 0.9);
+      }
+  }
+  // water tower and aerial, the only vertical props
+  paper([[552, 384], [560, 344], [650, 344], [658, 384]], PAPER3, { amp: 1.4, gap: 3 });
+  paper([[560, 344], [605, 328], [650, 344]], PAPER3, { amp: 1.2, gap: 3 });
+  paper(limb(566, 384, 558, 424, 9, 7), PAPER3, { amp: 1.0, gap: 2, shadow: false });
+  paper(limb(642, 384, 650, 424, 9, 7), PAPER3, { amp: 1.0, gap: 2, shadow: false });
+  paper(limb(560, 408, 648, 408, 6, 6), PAPER3, { amp: 0.8, gap: 2, shadow: false });
+  paper(limb(875, 314, 872, 236, 3, 2), PAPER3, { amp: 0.8, gap: 2, shadow: false });
+
+  // ---- giant cut type as architecture. Two letter fragments, "N" and "A".
+  paper([[112, 42], [176, 36], [390, 646], [328, 654]], INK, { amp: 2.2 });   // N diagonal
+  paper([[18, 46], [120, 38], [136, 648], [36, 656]], INK, { amp: 2.2 });     // N stem L
+  paper([[300, 86], [392, 78], [404, 648], [314, 656]], INK, { amp: 2.2 });   // N stem R
+  for (const w of [[46, 130, 22, 36], [46, 210, 22, 36], [74, 300, 20, 32], [48, 410, 22, 36],
+                   [326, 150, 22, 34], [346, 260, 20, 32], [326, 450, 22, 36]]) hole(rect(...w), 1.1);
+
+  paper([[822, 668], [990, 70], [1040, 70], [1208, 668], [1125, 668], [1015, 130], [905, 668]], INK, { amp: 2.2 });
+  paper([[940, 420], [1090, 402], [1096, 444], [946, 462]], INK, { amp: 1.8 });
+  for (const w of [[950, 300, 20, 32], [1060, 300, 20, 32], [890, 520, 22, 36], [1118, 520, 22, 36]]) hole(rect(...w), 1.1);
+
+  // ---- roof ledge in front of the letters
+  paper([[-20, 720], [-20, 568], [110, 562], [240, 570], [352, 558], [470, 566], [592, 556],
+         [716, 564], [846, 556], [982, 566], [1108, 554], [1230, 562], [1300, 556], [1300, 720]], INK, { amp: 1.8, gap: 4 });
+
+  // ---- silhouette runner: pieces merge into one outline, with thin joint slits
+  const RX = 470, RY = 566;
+  function drawFigure(f, color, accent) {
+    f.save(); f.translate(RX, RY); f.fillStyle = color;
+    const sh = (pts) => {
+      f.beginPath();
+      pts.forEach(([x, y], i) => i ? f.lineTo(x, y) : f.moveTo(x, y));
+      f.closePath(); f.fill();
+    };
+    sh(limb(-10, -160, -54, -102, 26, 19));           // far thigh
+    sh(limb(-54, -102, -84, -46, 19, 12));            // far shin
+    sh([[-84, -50], [-110, -58], [-98, -36], [-80, -34]]);
+    sh(limb(-14, -242, -46, -210, 18, 13));           // far arm back
+    sh(limb(-46, -210, -60, -180, 13, 9));
+    sh([[-60, -186], [-72, -174], [-54, -172], [-50, -180]]);
+    sh([[26, -248], [6, -256], [-24, -250], [-30, -216], [-34, -180], [-52, -170],
+        [-44, -154], [-70, -146], [-54, -132], [-82, -120], [-46, -124], [-26, -158], [12, -158], [20, -204]]);
+    sh(limb(4, -162, 38, -96, 28, 20));               // near thigh
+    sh(limb(38, -96, 58, -24, 20, 13));               // near shin
+    sh([[50, -26], [86, -30], [92, -10], [52, 0], [44, -8]]);
+    sh([[-34, -286], [-18, -300], [-8, -316], [18, -320], [26, -306], [50, -292], [56, -286],
+        [30, -282], [30, -274], [35, -268], [27, -262], [29, -253], [20, -247], [2, -248], [-8, -258], [-30, -280]]);
+    sh(limb(14, -242, 52, -226, 20, 12));             // near arm reaching
+    sh(limb(52, -226, 88, -206, 12, 9));
+    sh([[86, -214], [104, -210], [92, -198], [82, -202]]);
+    if (accent) {
+      f.fillStyle = accent;
+      sh([[12, -252], [16, -240], [8, -234], [-16, -238], [-44, -232], [-66, -224],
+          [-76, -210], [-62, -208], [-50, -218], [-34, -224], [-8, -226], [4, -230]]);   // tie streams back
+    }
+    f.restore();
+  }
+  const offB = document.createElement("canvas"); offB.width = W; offB.height = H;
+  drawFigure(offB.getContext("2d"), INK, RED);
+  const offC = document.createElement("canvas"); offC.width = W; offC.height = H;
+  drawFigure(offC.getContext("2d"), CREAM, CREAM);
+  g.save(); g.globalAlpha = 0.32; g.filter = "blur(4px)"; g.drawImage(offB, 3, 4); g.restore();
+  g.save();
+  for (let i = 0; i < 20; i++) {                       // cream cut gap around the whole figure
+    const a = i / 20 * Math.PI * 2;
+    g.drawImage(offC, Math.cos(a) * 2.4, Math.sin(a) * 2.4);
+  }
+  g.restore();
+  g.drawImage(offB, 0, 0);
+  g.save(); g.strokeStyle = CREAM; g.lineWidth = 2.2; g.lineCap = "round"; g.translate(RX, RY);
+  for (const [x, y, dx, dy] of [[4, -244, 8, 2], [52, -226, 2, 10], [2, -160, 10, 2], [38, -96, 3, 9], [-54, -102, 3, 8]]) {
+    g.beginPath(); g.moveTo(x, y); g.lineTo(x + dx, y + dy); g.stroke();
+  }
+  g.restore();
+
+  // ---- the object of the chase: a brass key, on an ink keyline, the brightest thing
+  const KX = 1015, KY = 250;
+  g.save(); g.strokeStyle = INK; g.lineWidth = 2.4; g.lineCap = "round";
+  g.beginPath(); g.moveTo(1015, 132); g.lineTo(1013, 228); g.stroke(); g.restore();
+  const keyPieces = () => {
+    g.beginPath(); g.arc(KX, KY, 19, 0, 6.283);            // bow
+    g.rect(KX - 5, KY + 14, 10, 62);                        // shaft
+    g.rect(KX + 5, KY + 50, 21, 8);                         // tooth
+    g.rect(KX + 5, KY + 63, 15, 8);
+    g.fill();
+  };
+  g.save(); g.shadowColor = "rgba(38,25,15,0.35)"; g.shadowBlur = 5; g.shadowOffsetX = 3; g.shadowOffsetY = 4;
+  g.fillStyle = INK; g.strokeStyle = INK; g.lineWidth = 9; g.lineJoin = "round"; keyPieces(); g.stroke(); g.restore();
+  g.save();
+  g.fillStyle = MUST; keyPieces();
+  g.fillStyle = CREAM; g.beginPath(); g.arc(KX, KY, 8, 0, 6.283); g.fill();
+  g.restore();
+  g.save(); g.fillStyle = CREAM;                          // cut-paper glint
+  g.beginPath(); g.arc(KX - 1, KY - 1, 13, Math.PI * 0.9, Math.PI * 1.35); g.lineWidth = 3;
+  g.strokeStyle = CREAM; g.stroke(); g.restore();
+
+  // ---- one credit, cut into the roof, plus a subtitle strip
+  const cutText = (str, x, y, size, track, color) => {
+    g.save(); g.translate(x, y); g.fillStyle = color;
+    g.font = `700 ${size}px Impact, "Arial Narrow", sans-serif`;
+    g.textBaseline = "alphabetic"; let cx = 0;
+    for (const ch of str) {
+      const w = g.measureText(ch).width;
+      g.save(); g.translate(cx + w / 2, (rnd() * 2 - 1) * 1.4);
+      g.rotate((rnd() * 2 - 1) * 0.8 * Math.PI / 180); g.fillText(ch, -w / 2, 0); g.restore();
+      cx += w + track;
+    }
+    g.restore();
+  };
+  cutText("A FILM BY R. VOSS", 690, 690, 25, 4, CREAM);
+
+  paper([[30, 668], [452, 660], [456, 706], [26, 712]], CREAM, { amp: 1.4, gap: false });
+  g.save(); g.fillStyle = RED; g.beginPath(); g.arc(60, 687, 6, 0, 6.283); g.fill();
+  g.beginPath(); g.moveTo(57, 691); g.lineTo(63, 691); g.lineTo(60, 701); g.closePath(); g.fill(); g.restore();
+  g.save(); g.fillStyle = INK; g.font = '600 33px "Segoe UI", Arial, sans-serif';
+  g.fillText("Stay in the letters.", 80, 699); g.restore();
+
+  // ---- paper: mottling, fibres, squeegee streaks, ink-void speckle, grain
+  const tx = document.createElement("canvas"); tx.width = W; tx.height = H;
+  const q = tx.getContext("2d");
+  q.fillStyle = "#ffffff"; q.fillRect(0, 0, W, H);
+  for (let i = 0; i < 850; i++) {
+    q.fillStyle = `rgba(${110 + (rnd() * 40 | 0)},${90 + (rnd() * 30 | 0)},${60 + (rnd() * 30 | 0)},${0.012 + rnd() * 0.02})`;
+    q.beginPath(); q.arc(rnd() * W, rnd() * H, 10 + rnd() * 90, 0, 6.283); q.fill();
+  }
+  q.strokeStyle = "rgba(90,70,45,0.05)"; q.lineWidth = 0.7;
+  for (let i = 0; i < 650; i++) {
+    const x = rnd() * W, y = rnd() * H, a = rnd() * 6.283, l = 3 + rnd() * 18;
+    q.beginPath(); q.moveTo(x, y); q.lineTo(x + Math.cos(a) * l, y + Math.sin(a) * l); q.stroke();
+  }
+  g.save(); g.globalCompositeOperation = "multiply"; g.globalAlpha = 0.55; g.drawImage(tx, 0, 0); g.restore();
+  g.save(); g.globalAlpha = 0.045; g.strokeStyle = "#6b5333"; g.lineWidth = 1;
+  for (let i = 0; i < 9; i++) {
+    const y = 40 + rnd() * 640;
+    g.beginPath(); g.moveTo(0, y); g.bezierCurveTo(W * 0.3, y - 10, W * 0.6, y + 12, W, y - 3); g.stroke();
+  }
+  g.restore();
+  g.save(); g.fillStyle = "#fff6df"; g.globalAlpha = 0.10;
+  for (let i = 0; i < 520; i++) g.fillRect(rnd() * W, rnd() * H, 1 + (rnd() < 0.2 ? 1 : 0), 1);
+  g.restore();
+  g.save(); g.globalAlpha = 0.035; g.fillStyle = "#1b1714";
+  for (let i = 0; i < 4200; i++) g.fillRect(rnd() * W, rnd() * H, 1, 1);
+  g.restore();
+
+  // 2D canvas -> exact 1:1 texture, orthographic, no tone mapping: the hex stays the hex
+  renderer.toneMapping = THREE.NoToneMapping;
+  renderer.setClearColor(0xefe4c9, 1);
+  const scene = new THREE.Scene();
+  const tex = new THREE.CanvasTexture(cv);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.minFilter = tex.magFilter = THREE.NearestFilter;
+  tex.generateMipmaps = false;
+  const plane = new THREE.Mesh(new THREE.PlaneGeometry(W, H), new THREE.MeshBasicMaterial({ map: tex, toneMapped: false }));
+  scene.add(plane);
+  const cam = new THREE.OrthographicCamera(-W / 2, W / 2, H / 2, -H / 2, 0.1, 10);
+  cam.position.z = 1;
+  renderer.render(scene, cam);
+
+  const url = renderer.domElement.toDataURL("image/png");
+  const div = document.createElement("div");
+  div.id = "frame";
+  div.textContent = url;
+  document.body.appendChild(div);
+  const gl = renderer.getContext();
+  const dw = gl.drawingBufferWidth, dh = gl.drawingBufferHeight;
+  const buf = new Uint8Array(dw * dh * 4);
+  gl.readPixels(0, 0, dw, dh, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+  let sum = 0, clip = 0, dark = 0;
+  for (let i = 0; i < buf.length; i += 4) {
+    const lum = (0.2126 * buf[i] + 0.7152 * buf[i + 1] + 0.0722 * buf[i + 2]) / 255;
+    sum += lum;
+    if (buf[i] > 250 && buf[i + 1] > 250 && buf[i + 2] > 250) clip += 1;
+    if (lum < 8 / 255) dark += 1;
+  }
+  const n = dw * dh;
+  document.title = `t=${t} mean:${(sum / n).toFixed(4)} clip:${(clip / n).toFixed(4)} dark:${(dark / n).toFixed(4)}`;
+}
+</script></body></html>

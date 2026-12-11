@@ -1,0 +1,633 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>html,body{margin:0;background:#000;overflow:hidden}canvas{display:block}</style>
+<script type="importmap">
+{ "imports": {
+  "three": "/three/build/three.module.js",
+  "three/addons/": "/three/examples/jsm/"
+} }
+</script>
+</head>
+<body><canvas id="c"></canvas>
+<script type="module">
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
+import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
+import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js";
+import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
+
+const W = 1280, H = 720;
+const p = new URLSearchParams(location.search);
+const t = Number(p.get("t") || 0);
+const set = p.get("set") || "/film/sets/hall.glb";
+
+if (set.includes("stained-glass")) {
+  // ==========================================================================
+  // Stained glass, frame 0. A dark stone hall, one lancet window, the sun behind
+  // it. The glass is a flat sheet, so its craft is painted in Canvas 2D: cut
+  // pieces, lead cames, brown grisaille, scraped highlights. The room is real
+  // Sculta geometry and the beam is a real shadow-casting light.
+  // ==========================================================================
+  const CW = 660, CH = 1040;
+  const cv = document.createElement("canvas");
+  cv.width = CW; cv.height = CH;
+  const g = cv.getContext("2d");
+
+  let seed = 0x9e3779b9;
+  const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
+  const rr = (a, b) => a + (b - a) * rnd();
+  const HEX = (h) => { const v = parseInt(h.slice(1), 16); return [(v >> 16) & 255, (v >> 8) & 255, v & 255]; };
+  const css = (h, drift = 0, lift = 0, alpha = 1) => {
+    const c = HEX(h), k = 1 + drift + lift;
+    return `rgba(${Math.min(255, Math.max(0, c[0] * k)) | 0},${Math.min(255, Math.max(0, c[1] * k)) | 0},${Math.min(255, Math.max(0, c[2] * k)) | 0},${alpha})`;
+  };
+  const poly = (pts) => {
+    g.beginPath(); g.moveTo(pts[0][0], pts[0][1]);
+    for (let i = 1; i < pts.length; i++) g.lineTo(pts[i][0], pts[i][1]);
+    g.closePath();
+  };
+  const lead = (pts, w = 3.4, a = 0.97) => {
+    g.save(); poly(pts); g.strokeStyle = `rgba(15,10,7,${a})`; g.lineWidth = w;
+    g.lineJoin = "round"; g.lineCap = "round"; g.stroke(); g.restore();
+  };
+  const centroid = (pts) => {
+    let x = 0, y = 0; for (const q of pts) { x += q[0]; y += q[1]; }
+    return { x: x / pts.length, y: y / pts.length };
+  };
+
+  // One cut piece: hue drift, thickness cloud, streaks, stipple, aged edge, lead.
+  function piece(pts, hex, opt = {}) {
+    const c = centroid(pts), w = opt.w ?? rr(2.9, 4.4);
+    g.save(); poly(pts);
+    g.fillStyle = css(hex, rr(-0.075, 0.075));
+    g.fill(); g.clip();
+    const ang = rr(0, 6.283), L = rr(45, 130);
+    const gr = g.createLinearGradient(c.x - Math.cos(ang) * L, c.y - Math.sin(ang) * L, c.x + Math.cos(ang) * L, c.y + Math.sin(ang) * L);
+    gr.addColorStop(0, "rgba(0,0,0,0.17)");
+    gr.addColorStop(0.34, "rgba(255,255,255,0.055)");
+    gr.addColorStop(0.72, "rgba(0,0,0,0.035)");
+    gr.addColorStop(1, "rgba(0,0,0,0.23)");
+    g.fillStyle = gr; g.fillRect(c.x - 190, c.y - 190, 380, 380);
+    // streaks at a per-piece angle: the only texture glass gets without a bitmap
+    for (let i = 0; i < 7; i++) {
+      const ox = rr(-1, 1) * 95, oy = rr(-1, 1) * 95, len = rr(25, 110);
+      g.strokeStyle = rnd() < 0.5 ? "rgba(255,255,255,0.045)" : "rgba(0,0,0,0.05)";
+      g.lineWidth = rr(0.6, 2.1);
+      g.beginPath();
+      g.moveTo(c.x + ox + Math.cos(ang) * len, c.y + oy + Math.sin(ang) * len);
+      g.lineTo(c.x + ox - Math.cos(ang) * len, c.y + oy - Math.sin(ang) * len);
+      g.stroke();
+    }
+    // stippled matting, darker toward the lead
+    g.fillStyle = "rgba(38,21,10,0.06)";
+    for (let i = 0; i < 26; i++) { g.beginPath(); g.arc(c.x + rr(-85, 85), c.y + rr(-85, 85), rr(0.6, 1.7), 0, 6.283); g.fill(); }
+    if (opt.motif) {
+      g.strokeStyle = "rgba(42,24,12,0.48)"; g.lineWidth = 1.5;
+      for (const [mx, my] of [[c.x, c.y - 7], [c.x - 6, c.y + 4], [c.x + 6, c.y + 4]]) {
+        g.beginPath(); g.arc(mx, my, 2.6, 0, 6.283); g.stroke();
+      }
+    }
+    g.strokeStyle = "rgba(28,16,9,0.24)"; g.lineWidth = rr(4, 8); poly(pts); g.stroke();
+    g.restore();
+    g.save(); poly(pts); g.strokeStyle = "rgba(122,114,98,0.30)"; g.lineWidth = w + 2.2; g.lineJoin = "round"; g.stroke(); g.restore();
+    lead(pts, w);
+    return c;
+  }
+
+  // ---------------------------------------------------------------- the sheet
+  g.fillStyle = "#0c2450"; g.fillRect(0, 0, CW, CH);
+
+  // ground: hand-cut lozenge quarries on a jittered shared lattice
+  const X0 = 78, Y0 = 78, X1 = 582, Y1 = 962, NX = 8, NY = 13;
+  const P = [], HM = [], VM = [];
+  for (let i = 0; i <= NX; i++) {
+    P[i] = [];
+    for (let j = 0; j <= NY; j++) {
+      P[i][j] = {
+        x: X0 + (X1 - X0) * i / NX + (i > 0 && i < NX ? rr(-9, 9) : 0),
+        y: Y0 + (Y1 - Y0) * j / NY + (j > 0 && j < NY ? rr(-9, 9) : 0),
+      };
+    }
+  }
+  for (let i = 0; i < NX; i++) { HM[i] = []; for (let j = 0; j <= NY; j++) HM[i][j] = [(P[i][j].x + P[i + 1][j].x) / 2 + rr(-1.6, 1.6), (P[i][j].y + P[i + 1][j].y) / 2 + rr(-1.6, 1.6)]; }
+  for (let i = 0; i <= NX; i++) { VM[i] = []; for (let j = 0; j < NY; j++) VM[i][j] = [(P[i][j].x + P[i][j + 1].x) / 2 + rr(-1.6, 1.6), (P[i][j].y + P[i][j + 1].y) / 2 + rr(-1.6, 1.6)]; }
+  const pick = () => {
+    const q = rnd();
+    if (q < 0.40) return "#153d78";
+    if (q < 0.78) return "#123267";
+    if (q < 0.86) return "#1f4e8e";
+    if (q < 0.905) return "#2f5d33";
+    if (q < 0.94) return "#8a6a22";
+    if (q < 0.972) return "#6b1424";
+    return "#4a1b33";
+  };
+  g.save();
+  g.beginPath(); g.rect(X0 - 4, Y0 - 4, X1 - X0 + 8, Y1 - Y0 + 8); g.clip();
+  for (let i = 0; i < NX; i++) for (let j = 0; j < NY; j++) {
+    piece([HM[i][j], VM[i + 1][j], HM[i][j + 1], VM[i][j]], pick(), { motif: rnd() < 0.30 });
+  }
+  for (let i = 1; i < NX; i++) for (let j = 1; j < NY; j++) {
+    piece([HM[i - 1][j], VM[i][j - 1], HM[i][j], VM[i][j]], pick(), { motif: rnd() < 0.18 });
+  }
+  g.restore();
+
+  // ---------------------------------------------------------------- border
+  // outer ruby band, pearls, white fillet with a running vine
+  g.save();
+  g.strokeStyle = "#6f1222"; g.lineWidth = 52; g.strokeRect(26, 26, CW - 52, CH - 52);
+  g.strokeStyle = "rgba(120,26,38,0.55)"; g.lineWidth = 18; g.strokeRect(26, 26, CW - 52, CH - 52);
+  g.strokeStyle = "rgba(30,8,12,0.5)"; g.lineWidth = 4; g.strokeRect(26, 26, CW - 52, CH - 52);
+  g.strokeStyle = "#ccd2c1"; g.lineWidth = 20; g.strokeRect(64, 64, CW - 128, CH - 128);
+  g.strokeStyle = "rgba(90,100,80,0.28)"; g.lineWidth = 20; g.strokeRect(64, 64, CW - 128, CH - 128);
+  g.strokeStyle = "rgba(18,12,9,0.95)"; g.lineWidth = 3.6; g.strokeRect(52, 52, CW - 104, CH - 104);
+  g.strokeStyle = "rgba(18,12,9,0.95)"; g.lineWidth = 3.6; g.strokeRect(76, 76, CW - 152, CH - 152);
+
+  // pearls on the ruby band
+  const px0 = 26, py0 = 26, px1 = CW - 26, py1 = CH - 26, per = 2 * ((px1 - px0) + (py1 - py0));
+  for (let s = 16; s < per; s += 56) {
+    let u = s, x, y;
+    if (u < px1 - px0) { x = px0 + u; y = py0; }
+    else if ((u -= px1 - px0) < py1 - py0) { x = px1; y = py0 + u; }
+    else if ((u -= py1 - py0) < px1 - px0) { x = px1 - u; y = py1; }
+    else { u -= px1 - px0; x = px0; y = py1 - u; }
+    g.beginPath(); g.arc(x, y, 6.2, 0, 6.283);
+    g.fillStyle = s % 112 < 56 ? "#b06450" : "#c9974e"; g.fill();
+    g.strokeStyle = "rgba(20,10,8,0.85)"; g.lineWidth = 1.6; g.stroke();
+    g.beginPath(); g.arc(x - 1.8, y - 1.8, 1.9, 0, 6.283); g.fillStyle = "rgba(255,235,210,0.45)"; g.fill();
+  }
+  // running vine on the white fillet
+  const vine = (x0, y0, x1, y1) => {
+    const len = Math.hypot(x1 - x0, y1 - y0), n = Math.max(4, Math.floor(len / 9));
+    const nx = -(y1 - y0) / len, ny = (x1 - x0) / len;
+    g.beginPath();
+    for (let i = 0; i <= n; i++) {
+      const q = i / n, s = Math.sin(q * len / 32 * 6.283) * 3.4;
+      const x = x0 + (x1 - x0) * q + nx * s, y = y0 + (y1 - y0) * q + ny * s;
+      i ? g.lineTo(x, y) : g.moveTo(x, y);
+    }
+    g.strokeStyle = "rgba(45,78,42,0.62)"; g.lineWidth = 2.1; g.stroke();
+    for (let i = 3; i < n; i += 4) {
+      const q = i / n, s = Math.sin(q * len / 32 * 6.283) * 3.4;
+      const x = x0 + (x1 - x0) * q + nx * s, y = y0 + (y1 - y0) * q + ny * s;
+      g.save(); g.translate(x, y); g.rotate(Math.atan2(y1 - y0, x1 - x0) + (i % 8 ? 0.7 : -0.7));
+      g.beginPath(); g.ellipse(4, 0, 5, 2.3, 0, 0, 6.283); g.fillStyle = "rgba(58,96,52,0.55)"; g.fill();
+      g.restore();
+    }
+  };
+  vine(64, 64, CW - 64, 64); vine(64, CH - 64, CW - 64, CH - 64);
+  vine(64, 64, 64, CH - 64); vine(CW - 64, 64, CW - 64, CH - 64);
+  g.restore();
+
+  // ---------------------------------------------------------------- medallion
+  const MCX = 330, MCY = 445, MR = 224;
+  const star = (cx, cy, r, alpha = 0.95) => {
+    const pts = [];
+    for (let i = 0; i < 16; i++) {
+      const a = -Math.PI / 2 + i * Math.PI / 8, rad = i % 2 ? r * 0.34 : r;
+      pts.push([cx + Math.cos(a) * rad, cy + Math.sin(a) * rad]);
+    }
+    g.beginPath(); g.moveTo(pts[0][0], pts[0][1]);
+    for (let i = 1; i < pts.length; i++) g.lineTo(pts[i][0], pts[i][1]);
+    g.closePath(); g.fillStyle = css("#b8862f", rr(-0.08, 0.08), 0, alpha); g.fill();
+    lead(pts, 1.5, 0.75);
+  };
+
+  g.save();
+  g.beginPath(); g.arc(MCX, MCY, 180, 0, 6.283); g.clip();
+  const sky = g.createRadialGradient(MCX - 30, MCY - 150, 20, MCX, MCY, 210);
+  sky.addColorStop(0, "rgba(43,95,168,0.98)");
+  sky.addColorStop(0.55, "rgba(19,58,120,1)");
+  sky.addColorStop(1, "rgba(9,30,72,1)");
+  g.fillStyle = sky; g.fillRect(MCX - 190, MCY - 190, 380, 380);
+  // a few painted clouds in grisaille
+  g.strokeStyle = "rgba(40,30,20,0.30)"; g.lineWidth = 2;
+  for (const [ox, oy, l] of [[-95, -95, 70], [55, -120, 55], [100, -35, 44]]) {
+    g.beginPath(); g.arc(MCX + ox, MCY + oy, l, 0.4, 2.5); g.stroke();
+    g.beginPath(); g.arc(MCX + ox + 26, MCY + oy + 8, l * 0.7, 0.6, 2.3); g.stroke();
+  }
+  star(MCX - 92, MCY - 116, 11); star(MCX - 40, MCY - 146, 7);
+  star(MCX + 62, MCY - 132, 9); star(MCX + 116, MCY - 82, 8);
+  star(MCX + 132, MCY - 10, 6.5); star(MCX - 138, MCY - 42, 6);
+  star(MCX - 112, MCY + 18, 5.5); star(MCX + 20, MCY - 170, 5);
+
+  // shoulders: murrey and green, a gold collar; the body is a few big pieces
+  piece([[MCX - 180, MCY + 180], [MCX - 170, MCY + 120], [MCX - 120, MCY + 96], [MCX - 48, MCY + 110], [MCX - 20, MCY + 170]], "#2f5d33");
+  piece([[MCX + 20, MCY + 180], [MCX + 10, MCY + 120], [MCX + 78, MCY + 100], [MCX + 140, MCY + 120], [MCX + 176, MCY + 172]], "#4a1b33");
+  piece([[MCX - 42, MCY + 112], [MCX + 64, MCY + 104], [MCX + 70, MCY + 146], [MCX - 36, MCY + 154]], "#3d703c");
+  // neck
+  piece([[MCX - 42, MCY + 86], [MCX + 32, MCY + 84], [MCX + 40, MCY + 128], [MCX - 36, MCY + 132]], "#6f4230");
+
+  // face: one cut piece, then grisaille. Dark flesh, or the backlight burns it white.
+  const face = [
+    [MCX - 12, MCY - 145], [MCX - 34, MCY - 133], [MCX - 47, MCY - 105], [MCX - 53, MCY - 73],
+    [MCX - 58, MCY - 45], [MCX - 64, MCY - 21], [MCX - 80, MCY + 3], [MCX - 66, MCY + 15],
+    [MCX - 70, MCY + 29], [MCX - 64, MCY + 39], [MCX - 68, MCY + 49], [MCX - 62, MCY + 65],
+    [MCX - 48, MCY + 83], [MCX - 30, MCY + 99], [MCX - 8, MCY + 107], [MCX + 12, MCY + 103],
+    [MCX + 26, MCY + 89], [MCX + 36, MCY + 67], [MCX + 42, MCY + 41], [MCX + 44, MCY + 13],
+    [MCX + 40, MCY - 17], [MCX + 32, MCY - 51], [MCX + 14, MCY - 93], [MCX - 4, MCY - 124],
+  ];
+  piece(face, "#8a573f");
+  g.save(); poly(face); g.clip();
+  // matting: graded shadow on the far cheek and jaw
+  const shade = g.createRadialGradient(MCX + 30, MCY + 30, 10, MCX + 30, MCY + 30, 150);
+  shade.addColorStop(0, "rgba(36,18,9,0.46)"); shade.addColorStop(0.7, "rgba(36,18,9,0.20)"); shade.addColorStop(1, "rgba(36,18,9,0)");
+  g.fillStyle = shade; g.fillRect(MCX - 90, MCY - 160, 180, 280);
+  g.fillStyle = "rgba(30,16,8,0.16)";
+  for (let i = 0; i < 130; i++) { g.beginPath(); g.arc(MCX + rr(-10, 42), MCY + rr(-40, 100), rr(0.6, 1.6), 0, 6.283); g.fill(); }
+  // scraped highlights: pale flesh, thin, always beside a fold
+  g.strokeStyle = "rgba(196,146,108,0.34)"; g.lineWidth = 1.7; g.lineCap = "round";
+  g.beginPath(); g.moveTo(MCX - 36, MCY - 112); g.quadraticCurveTo(MCX - 42, MCY - 70, MCX - 46, MCY - 40); g.stroke();
+  g.beginPath(); g.moveTo(MCX - 64, MCY - 6); g.quadraticCurveTo(MCX - 70, MCY + 2, MCX - 72, MCY + 12); g.stroke();
+  g.beginPath(); g.moveTo(MCX - 50, MCY + 44); g.quadraticCurveTo(MCX - 44, MCY + 48, MCX - 38, MCY + 46); g.stroke();
+  g.beginPath(); g.moveTo(MCX - 20, MCY + 92); g.quadraticCurveTo(MCX - 8, MCY + 100, MCX + 8, MCY + 96); g.stroke();
+  // eye: almond, heavy upper lid, big pupil
+  const eye = [[MCX - 56, MCY - 31], [MCX - 42, MCY - 38], [MCX - 25, MCY - 32], [MCX - 38, MCY - 22], [MCX - 50, MCY - 23]];
+  g.beginPath(); g.moveTo(eye[0][0], eye[0][1]); for (let i = 1; i < eye.length; i++) g.lineTo(eye[i][0], eye[i][1]); g.closePath();
+  g.fillStyle = "rgba(222,199,158,0.95)"; g.fill();
+  g.beginPath(); g.arc(MCX - 41, MCY - 30, 6.0, 0, 6.283); g.fillStyle = "#3a2416"; g.fill();
+  g.beginPath(); g.arc(MCX - 41, MCY - 30, 3.0, 0, 6.283); g.fillStyle = "#0c0805"; g.fill();
+  g.beginPath(); g.arc(MCX - 43.2, MCY - 32.2, 1.3, 0, 6.283); g.fillStyle = "rgba(255,245,225,0.9)"; g.fill();
+  g.strokeStyle = "rgba(32,17,9,0.98)"; g.lineWidth = 4.4; g.lineCap = "round";
+  g.beginPath(); g.moveTo(MCX - 56, MCY - 32); g.quadraticCurveTo(MCX - 41, MCY - 41, MCX - 24, MCY - 33); g.stroke();
+  g.strokeStyle = "rgba(52,27,15,0.55)"; g.lineWidth = 1.6;
+  g.beginPath(); g.moveTo(MCX - 50, MCY - 23); g.quadraticCurveTo(MCX - 40, MCY - 18, MCX - 30, MCY - 23); g.stroke();
+  // brow flows into the nose; expression lives here
+  g.strokeStyle = "rgba(34,17,8,0.96)";
+  g.lineWidth = 8.4; g.beginPath(); g.moveTo(MCX - 48, MCY - 45); g.quadraticCurveTo(MCX - 70, MCY - 55, MCX - 94, MCY - 47); g.stroke();
+  g.lineWidth = 3.2; g.beginPath(); g.moveTo(MCX - 48, MCY - 45); g.quadraticCurveTo(MCX - 60, MCY - 20, MCX - 78, MCY + 3); g.stroke();
+  // nose, mouth, chin
+  g.lineWidth = 2.8; g.beginPath(); g.moveTo(MCX - 78, MCY - 2); g.quadraticCurveTo(MCX - 90, MCY + 8, MCX - 80, MCY + 17); g.stroke();
+  g.fillStyle = "rgba(35,16,8,0.6)"; g.beginPath(); g.ellipse(MCX - 81, MCY + 14, 3.2, 1.7, -0.3, 0, 6.283); g.fill();
+  g.strokeStyle = "rgba(40,18,9,0.9)"; g.lineWidth = 3.0;
+  g.beginPath(); g.moveTo(MCX - 74, MCY + 35); g.quadraticCurveTo(MCX - 63, MCY + 40, MCX - 52, MCY + 36); g.stroke();
+  g.strokeStyle = "rgba(196,140,105,0.5)"; g.lineWidth = 1.8;
+  g.beginPath(); g.moveTo(MCX - 70, MCY + 46); g.quadraticCurveTo(MCX - 60, MCY + 50, MCX - 52, MCY + 45); g.stroke();
+  g.strokeStyle = "rgba(38,18,9,0.55)"; g.lineWidth = 2.2;
+  g.beginPath(); g.moveTo(MCX - 66, MCY + 62); g.quadraticCurveTo(MCX - 46, MCY + 80, MCX - 20, MCY + 88); g.stroke();
+  g.restore();
+  // ear, painted as a spiral on the same piece
+  g.strokeStyle = "rgba(40,20,10,0.8)"; g.lineWidth = 2.2;
+  g.beginPath(); g.arc(MCX + 18, MCY + 12, 13, 2.2, 6.9); g.stroke();
+  g.beginPath(); g.arc(MCX + 18, MCY + 12, 6.5, 2.4, 6.8); g.stroke();
+
+  // hair and headscarf: ruby pieces, clipped by the roundel
+  piece([[MCX + 6, MCY - 128], [MCX + 34, MCY - 104], [MCX + 42, MCY - 68], [MCX + 38, MCY - 34], [MCX + 26, MCY - 6], [MCX + 30, MCY + 20], [MCX + 22, MCY + 42], [MCX + 12, MCY + 28], [MCX + 16, MCY - 6], [MCX + 10, MCY - 40], [MCX - 2, MCY - 80], [MCX - 4, MCY - 116]], "#3a1424");
+  piece([[MCX - 22, MCY - 136], [MCX + 4, MCY - 150], [MCX + 38, MCY - 140], [MCX + 58, MCY - 112], [MCX + 66, MCY - 76], [MCX + 60, MCY - 44], [MCX + 48, MCY - 22], [MCX + 38, MCY - 48], [MCX + 40, MCY - 86], [MCX + 24, MCY - 120], [MCX - 6, MCY - 124]], "#7d1424");
+  piece([[MCX + 58, MCY - 64], [MCX + 74, MCY - 42], [MCX + 80, MCY - 8], [MCX + 72, MCY + 26], [MCX + 54, MCY + 48], [MCX + 44, MCY + 24], [MCX + 50, MCY - 10], [MCX + 50, MCY - 40]], "#611020");
+  piece([[MCX + 48, MCY + 22], [MCX + 70, MCY + 40], [MCX + 118, MCY + 78], [MCX + 132, MCY + 118], [MCX + 100, MCY + 112], [MCX + 66, MCY + 84], [MCX + 42, MCY + 54]], "#8e1a2a");
+  // scarf folds
+  g.save();
+  g.strokeStyle = "rgba(40,8,14,0.72)"; g.lineWidth = 2.6; g.lineCap = "round";
+  g.beginPath(); g.moveTo(MCX + 2, MCY - 142); g.quadraticCurveTo(MCX + 34, MCY - 120, MCX + 44, MCY - 82); g.stroke();
+  g.beginPath(); g.moveTo(MCX + 48, MCY - 30); g.quadraticCurveTo(MCX + 60, MCY + 2, MCX + 52, MCY + 38); g.stroke();
+  g.beginPath(); g.moveTo(MCX + 54, MCY + 44); g.quadraticCurveTo(MCX + 90, MCY + 78, MCX + 112, MCY + 108); g.stroke();
+  g.strokeStyle = "rgba(226,142,142,0.55)"; g.lineWidth = 1.6;
+  g.beginPath(); g.moveTo(MCX + 4, MCY - 136); g.quadraticCurveTo(MCX + 36, MCY - 112, MCX + 46, MCY - 74); g.stroke();
+  g.beginPath(); g.moveTo(MCX + 60, MCY + 50); g.quadraticCurveTo(MCX + 92, MCY + 80, MCX + 116, MCY + 106); g.stroke();
+  g.restore();
+  // gold collar
+  piece([[MCX - 44, MCY + 94], [MCX + 42, MCY + 90], [MCX + 48, MCY + 110], [MCX - 42, MCY + 118]], "#a47a28");
+  for (let i = 0; i < 7; i++) {
+    const q = i / 6, x = MCX - 36 + q * 72, y = MCY + 100 + Math.sin(q * 3.14) * 4;
+    g.beginPath(); g.arc(x, y, 2.4, 0, 6.283); g.fillStyle = "rgba(248,224,166,0.75)"; g.fill();
+  }
+  g.restore();
+
+  // ring: ruby band, white fillet, pearls
+  g.save();
+  g.beginPath(); g.arc(MCX, MCY, 211, 0, 6.283); g.strokeStyle = "#7d1424"; g.lineWidth = 26; g.stroke();
+  g.beginPath(); g.arc(MCX, MCY, 211, 0, 6.283); g.strokeStyle = "rgba(130,30,44,0.5)"; g.lineWidth = 10; g.stroke();
+  g.beginPath(); g.arc(MCX, MCY, 189, 0, 6.283); g.strokeStyle = "#ccd2c1"; g.lineWidth = 12; g.stroke();
+  for (const r of [224, 198, 180]) { g.beginPath(); g.arc(MCX, MCY, r, 0, 6.283); g.strokeStyle = "rgba(15,10,7,0.95)"; g.lineWidth = 3.8; g.stroke(); }
+  for (let i = 0; i < 20; i++) {
+    const a = i / 20 * 6.283 + 0.08, x = MCX + Math.cos(a) * 211, y = MCY + Math.sin(a) * 211;
+    g.beginPath(); g.arc(x, y, 5.2, 0, 6.283); g.fillStyle = i % 2 ? "#b06450" : "#c9974e"; g.fill();
+    g.strokeStyle = "rgba(20,10,8,0.85)"; g.lineWidth = 1.4; g.stroke();
+  }
+  g.restore();
+
+  // ---------------------------------------------------------------- ship panel
+  g.save();
+  g.beginPath(); g.rect(100, 700, 460, 240); g.clip();
+  const shipSky = g.createLinearGradient(0, 700, 0, 850);
+  shipSky.addColorStop(0, "#17448a"); shipSky.addColorStop(1, "#0d2a5c");
+  g.fillStyle = shipSky; g.fillRect(100, 700, 460, 240);
+  star(150, 742, 6); star(210, 720, 5); star(420, 730, 6.5); star(492, 762, 5); star(540, 722, 4.5); star(300, 714, 4);
+  // sea: three cut bands, white foam painted on the crests
+  const wave = (yb, amp, hex) => {
+    const pts = [[100, 940], [100, yb]];
+    for (let i = 0; i <= 30; i++) { const x = 100 + i * 15.33; pts.push([x, yb + Math.sin(i * 0.9) * amp]); }
+    pts.push([560, 940]);
+    piece(pts, hex, { w: 3.2 });
+  };
+  wave(852, 4, "#2f5d33"); wave(884, 3.5, "#3d703c"); wave(914, 3, "#24512b");
+  g.strokeStyle = "rgba(228,232,210,0.55)"; g.lineWidth = 2.2; g.lineCap = "round";
+  for (let i = 0; i < 12; i++) {
+    const x = 116 + i * 37, y = 856 + Math.sin(i * 0.9) * 4;
+    g.beginPath(); g.arc(x, y, 6, 3.6, 5.7); g.stroke();
+  }
+  // hull
+  piece([[198, 864], [300, 890], [422, 890], [454, 860], [440, 902], [310, 912], [206, 892]], "#5a1f2a");
+  g.strokeStyle = "rgba(36,14,16,0.7)"; g.lineWidth = 2;
+  for (let i = 0; i < 3; i++) { g.beginPath(); g.moveTo(214, 876 + i * 8); g.quadraticCurveTo(320, 898 + i * 4, 440, 874 + i * 8); g.stroke(); }
+  g.strokeStyle = "rgba(200,158,78,0.8)"; g.lineWidth = 3;
+  g.beginPath(); g.moveTo(202, 864); g.quadraticCurveTo(320, 888, 452, 860); g.stroke();
+  // mast, yard, sail
+  g.strokeStyle = "rgba(20,12,8,0.95)"; g.lineWidth = 5;
+  g.beginPath(); g.moveTo(320, 866); g.lineTo(320, 730); g.stroke();
+  g.lineWidth = 4; g.beginPath(); g.moveTo(272, 774); g.lineTo(382, 770); g.stroke();
+  const sail = [[274, 776], [300, 768], [330, 766], [360, 768], [382, 776], [378, 812], [362, 844], [332, 852], [300, 846], [280, 814]];
+  piece(sail, "#cfd6c4", { w: 3.4 });
+  g.save();
+  g.beginPath(); g.moveTo(274, 776); g.lineTo(300, 768); g.lineTo(330, 766); g.lineTo(360, 768); g.lineTo(382, 776); g.lineTo(378, 812); g.lineTo(362, 844); g.lineTo(332, 852); g.lineTo(300, 846); g.lineTo(280, 814); g.closePath(); g.clip();
+  g.strokeStyle = "rgba(45,30,18,0.6)"; g.lineWidth = 2.0; g.lineCap = "round";
+  for (let i = 0; i < 5; i++) {
+    const x = 288 + i * 20;
+    g.beginPath(); g.moveTo(x, 772); g.bezierCurveTo(x + 6, 796, x + 2, 826, x + 8, 846); g.stroke();
+  }
+  g.strokeStyle = "rgba(245,244,226,0.65)"; g.lineWidth = 1.5;
+  for (let i = 0; i < 4; i++) {
+    const x = 296 + i * 20;
+    g.beginPath(); g.moveTo(x, 776); g.bezierCurveTo(x + 6, 798, x + 2, 824, x + 8, 842); g.stroke();
+  }
+  g.restore();
+  g.strokeStyle = "rgba(16,10,7,0.95)"; g.lineWidth = 3.2;
+  g.beginPath(); g.moveTo(302, 768); g.quadraticCurveTo(304, 810, 300, 848); g.stroke();
+  g.beginPath(); g.moveTo(342, 766); g.quadraticCurveTo(346, 810, 344, 848); g.stroke();
+  // pennant
+  piece([[320, 730], [350, 740], [320, 752]], "#8e1a2a", { w: 2.6 });
+  g.restore();
+  // panel frame, drawn last so it cuts the sea
+  g.save();
+  g.strokeStyle = "#ccd2c1"; g.lineWidth = 8; g.strokeRect(104, 704, 452, 232);
+  g.strokeStyle = "rgba(15,10,7,0.95)"; g.lineWidth = 4; g.strokeRect(100, 700, 460, 240);
+  g.strokeStyle = "rgba(15,10,7,0.95)"; g.lineWidth = 3; g.strokeRect(110, 710, 440, 220);
+  g.restore();
+
+  // ---------------------------------------------------------------- weathering
+  g.save();
+  g.beginPath(); g.rect(8, 8, CW - 16, CH - 16); g.clip();
+  for (let i = 0; i < 9; i++) {
+    const x = rr(60, CW - 60), y = rr(60, CH - 60), r = rr(90, 230);
+    const rg = g.createRadialGradient(x, y, 0, x, y, r);
+    rg.addColorStop(0, `rgba(176,162,130,${rr(0.020, 0.045)})`); rg.addColorStop(1, "rgba(176,162,130,0)");
+    g.fillStyle = rg; g.fillRect(x - r, y - r, r * 2, r * 2);
+  }
+  for (let i = 0; i < 16; i++) {
+    const x = rr(20, CW - 20), y = rr(20, CH - 20), a = rr(0, 6.283), l = rr(25, 150);
+    g.strokeStyle = rnd() < 0.6 ? "rgba(242,236,214,0.055)" : "rgba(20,12,8,0.06)";
+    g.lineWidth = rr(0.5, 1.3);
+    g.beginPath(); g.moveTo(x, y); g.lineTo(x + Math.cos(a) * l, y + Math.sin(a) * l); g.stroke();
+  }
+  for (let i = 0; i < 46; i++) {
+    const x = rr(20, CW - 20), y = rr(20, CH - 20), r = rr(0.8, 2.6);
+    g.beginPath(); g.arc(x, y, r, 0, 6.283);
+    g.fillStyle = "rgba(255,255,255,0.05)"; g.fill();
+    g.strokeStyle = "rgba(255,255,255,0.10)"; g.lineWidth = 0.7; g.stroke();
+  }
+  for (const [x0, y0, x1, y1] of [[0, 0, 70, 0], [0, 0, 0, 70], [CW, 0, CW - 70, 0], [CW, CH, CW - 70, CH], [0, CH, 0, CH - 70], [CW, CH, CW, CH - 70]]) {
+    const eg = g.createLinearGradient(x0, y0, x1, y1);
+    eg.addColorStop(0, "rgba(18,11,7,0.22)"); eg.addColorStop(1, "rgba(18,11,7,0)");
+    g.fillStyle = eg; g.fillRect(0, 0, CW, CH);
+  }
+  g.restore();
+
+  // ---------------------------------------------------------------- three
+  const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById("c"), antialias: true, preserveDrawingBuffer: true });
+  renderer.setPixelRatio(1);
+  renderer.setSize(W, H, false);
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.toneMapping = THREE.NeutralToneMapping; // hue-preserving, cobalt stays cobalt
+  renderer.toneMappingExposure = 1.0;
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x050403);
+  scene.fog = new THREE.FogExp2(0x080605, 0.018);
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+  scene.environmentIntensity = 0.22;
+
+  const camera = new THREE.PerspectiveCamera(34, W / H, 0.1, 100);
+  camera.position.set(1.25, 1.70, 6.0);
+  camera.lookAt(0, 2.55, -8);
+
+  scene.add(new THREE.HemisphereLight(0x2d3240, 0x120c08, 0.30));
+  scene.add(new THREE.AmbientLight(0x1c1611, 0.22));
+
+  // Sunlight through the opening: the wall and bars shape the beam with shadows.
+  const sun = new THREE.SpotLight(0xffd7a0, 560, 44, 0.62, 0.5, 2);
+  sun.position.set(0.4, 11.0, -13.0);
+  sun.target.position.set(0.1, 0.2, -5.8);
+  sun.castShadow = true;
+  sun.shadow.mapSize.set(2048, 2048);
+  sun.shadow.camera.near = 2; sun.shadow.camera.far = 40;
+  sun.shadow.bias = -0.0005; sun.shadow.normalBias = 0.02;
+  scene.add(sun, sun.target);
+
+  // spill on the splayed embrasure and the wall right around the glass
+  const spill = new THREE.PointLight(0xffc98a, 30, 8, 2);
+  spill.position.set(0, 3.7, -7.92);
+  scene.add(spill);
+
+  // dust in the beam
+  { let s = 0x1234abcd; const q = () => ((s = (s * 1664525 + 1013904223) >>> 0) / 4294967296);
+    const pos = new Float32Array(260 * 3);
+    for (let i = 0; i < 260; i++) {
+      const z = -7.4 + 6.2 * q() * q();
+      pos[i * 3] = (q() - 0.5) * (1.4 + (z + 7.4) * 0.45);
+      pos[i * 3 + 1] = 0.25 + q() * 5.6;
+      pos[i * 3 + 2] = z;
+    }
+    const dg = new THREE.BufferGeometry();
+    dg.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+    scene.add(new THREE.Points(dg, new THREE.PointsMaterial({
+      color: 0xffe6b8, size: 0.035, sizeAttenuation: true, transparent: true,
+      opacity: 0.45, blending: THREE.AdditiveBlending, depthWrite: false,
+    })));
+  }
+
+  const tex = new THREE.CanvasTexture(cv);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+
+  // floor projection: the same sheet, blurred, desaturated, mirrored (top farthest)
+  const blurred = (w, h, blur, sat) => {
+    const c = document.createElement("canvas"); c.width = w; c.height = h;
+    const x = c.getContext("2d");
+    x.filter = `blur(${blur}px) saturate(${sat}) brightness(1.05)`;
+    // only the glass, not the ruby border: an edge of light, not a rectangle
+    x.drawImage(cv, 78, 78, 504, 884, 0, 0, w, h);
+    x.filter = "none";
+    x.globalCompositeOperation = "destination-in";
+    const vy = x.createLinearGradient(0, 0, 0, h);
+    vy.addColorStop(0, "rgba(255,255,255,0)"); vy.addColorStop(0.15, "rgba(255,255,255,1)");
+    vy.addColorStop(0.84, "rgba(255,255,255,1)"); vy.addColorStop(1, "rgba(255,255,255,0)");
+    x.fillStyle = vy; x.fillRect(0, 0, w, h);
+    const vx = x.createLinearGradient(0, 0, w, 0);
+    vx.addColorStop(0, "rgba(255,255,255,0)"); vx.addColorStop(0.12, "rgba(255,255,255,1)");
+    vx.addColorStop(0.88, "rgba(255,255,255,1)"); vx.addColorStop(1, "rgba(255,255,255,0)");
+    x.fillStyle = vx; x.fillRect(0, 0, w, h);
+    return c;
+  };
+  const patchTex = new THREE.CanvasTexture(blurred(330, 520, 4.2, 0.8));
+  patchTex.colorSpace = THREE.SRGBColorSpace; patchTex.anisotropy = 4;
+  const haloTex = new THREE.CanvasTexture(blurred(220, 347, 9, 0.72));
+  haloTex.colorSpace = THREE.SRGBColorSpace; haloTex.anisotropy = 4;
+
+  function patchMesh(zFar, zNear, xFar, xNear, off, material, y) {
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.Float32BufferAttribute([
+      -xFar + off, y, zFar, xFar + off, y, zFar, -xNear + off * 1.3, y, zNear, xNear + off * 1.3, y, zNear,
+    ], 3));
+    geo.setAttribute("uv", new THREE.Float32BufferAttribute([0, 0, 1, 0, 0, 1, 1, 1], 2));
+    geo.setIndex([0, 2, 1, 1, 2, 3]);
+    geo.computeVertexNormals();
+    return new THREE.Mesh(geo, material);
+  }
+  const patchMat = new THREE.MeshBasicMaterial({
+    map: patchTex, transparent: true, opacity: 0.72, depthWrite: false,
+    blending: THREE.AdditiveBlending, color: 0xffe6c2, side: THREE.DoubleSide, fog: false,
+  });
+  const haloMat = new THREE.MeshBasicMaterial({
+    map: haloTex, transparent: true, opacity: 0.32, depthWrite: false,
+    blending: THREE.AdditiveBlending, color: 0xffd7a2, side: THREE.DoubleSide, fog: false,
+  });
+  scene.add(patchMesh(-7.55, -3.85, 1.62, 1.78, 0.12, patchMat, 0.086));
+  scene.add(patchMesh(-7.65, -3.65, 1.88, 2.06, 0.12, haloMat, 0.080));
+
+  const composer = new EffectComposer(renderer);
+  composer.addPass(new RenderPass(scene, camera));
+  composer.addPass(new UnrealBloomPass(new THREE.Vector2(W, H), 0.44, 0.52, 0.88));
+  composer.addPass(new OutputPass());
+
+  new GLTFLoader().load(set, (gltf) => {
+    const stage = gltf.scene;
+    stage.traverse((o) => {
+      if (!o.isMesh) return;
+      o.castShadow = true; o.receiveShadow = true;
+      const mats = Array.isArray(o.material) ? o.material : [o.material];
+      for (const m of mats) { m.envMapIntensity = 0.45; m.needsUpdate = true; }
+    });
+    let pane = stage.getObjectByName("pane");
+    if (!pane) stage.traverse((o) => { if (o.isMesh && /glass/i.test(o.material?.name || "")) pane = o; });
+    if (pane) {
+      const geo = pane.geometry;
+      geo.computeBoundingBox();
+      const bb = geo.boundingBox, dx = bb.max.x - bb.min.x, dy = bb.max.y - bb.min.y;
+      const pos = geo.attributes.position, uv = new Float32Array(pos.count * 2);
+      for (let i = 0; i < pos.count; i++) {
+        uv[i * 2] = (pos.getX(i) - bb.min.x) / dx;
+        uv[i * 2 + 1] = (pos.getY(i) - bb.min.y) / dy;
+      }
+      geo.setAttribute("uv", new THREE.BufferAttribute(uv, 2));
+      pane.material = new THREE.MeshBasicMaterial({
+        map: tex, color: new THREE.Color(1.40, 1.33, 1.18),
+        side: THREE.DoubleSide, fog: false,
+      });
+      pane.castShadow = false; pane.receiveShadow = false;
+    }
+    scene.add(stage);
+    composer.render();
+    const url = renderer.domElement.toDataURL("image/png");
+    const div = document.createElement("div"); div.id = "frame"; div.textContent = url;
+    document.body.appendChild(div);
+    const gl = renderer.getContext();
+    const bw = gl.drawingBufferWidth, bh = gl.drawingBufferHeight;
+    const buf = new Uint8Array(bw * bh * 4);
+    gl.readPixels(0, 0, bw, bh, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+    let sum = 0, clip = 0, dark = 0;
+    for (let i = 0; i < buf.length; i += 4) {
+      const lum = (0.2126 * buf[i] + 0.7152 * buf[i + 1] + 0.0722 * buf[i + 2]) / 255;
+      sum += lum;
+      if (buf[i] > 250 && buf[i + 1] > 250 && buf[i + 2] > 250) clip += 1;
+      if (lum < 8 / 255) dark += 1;
+    }
+    const n = bw * bh;
+    document.title = `t=${t} mean:${(sum / n).toFixed(4)} clip:${(clip / n).toFixed(4)} dark:${(dark / n).toFixed(4)}`;
+  }, undefined, (err) => {
+    document.title = "LOAD FAILED: " + err.message;
+    document.body.insertAdjacentHTML("beforeend", `<pre id="err">${err.message}</pre>`);
+  });
+} else {
+  // --------------------------------------------------------------------------
+  // Generic 3D stage (hall.glb and earlier sets).
+  // --------------------------------------------------------------------------
+  const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById("c"), antialias: true, preserveDrawingBuffer: true });
+  renderer.setPixelRatio(1);
+  renderer.setSize(W, H, false);
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.05;
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x05060a);
+  scene.fog = new THREE.FogExp2(0x05060a, 0.035);
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+  scene.environmentIntensity = 0.35;
+
+  const camera = new THREE.PerspectiveCamera(32, W / H, 0.1, 200);
+  const z = 13.0 - t * 0.55;
+  const y = 2.2 + t * 0.06;
+  camera.position.set(Math.sin(t * 0.05) * 0.6, y, z);
+  camera.lookAt(0, 2.9, 0);
+
+  scene.add(new THREE.HemisphereLight(0x3b4a63, 0x141018, 0.9));
+  const key = new THREE.DirectionalLight(0xffb070, 1.9);
+  key.position.set(2.5, 7.5, -5.5);
+  key.castShadow = true;
+  key.shadow.mapSize.set(1024, 1024);
+  key.shadow.camera.near = 1;
+  key.shadow.camera.far = 40;
+  key.shadow.camera.left = -12; key.shadow.camera.right = 12;
+  key.shadow.camera.top = 12; key.shadow.camera.bottom = -12;
+  key.shadow.bias = -0.0012;
+  scene.add(key);
+  const rim = new THREE.DirectionalLight(0x6fa8ff, 1.1);
+  rim.position.set(-6, 4, 6);
+  scene.add(rim);
+  const bounce = new THREE.PointLight(0xff7a3c, 5, 18, 2);
+  bounce.position.set(0, 1.4, 3.2);
+  scene.add(bounce);
+
+  new GLTFLoader().load(set, (gltf) => {
+    const stage = gltf.scene;
+    stage.rotation.x = 0;
+    stage.traverse((o) => {
+      if (!o.isMesh) return;
+      o.castShadow = true;
+      o.receiveShadow = true;
+      o.material.envMapIntensity = 1.0;
+    });
+    scene.add(stage);
+    renderer.render(scene, camera);
+    const url = renderer.domElement.toDataURL("image/png");
+    const div = document.createElement("div");
+    div.id = "frame";
+    div.textContent = url;
+    document.body.appendChild(div);
+    const gl = renderer.getContext();
+    const bw = gl.drawingBufferWidth, bh = gl.drawingBufferHeight;
+    const buf = new Uint8Array(bw * bh * 4);
+    gl.readPixels(0, 0, bw, bh, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+    let sum = 0, clip = 0, dark = 0;
+    for (let i = 0; i < buf.length; i += 4) {
+      const lum = (0.2126 * buf[i] + 0.7152 * buf[i + 1] + 0.0722 * buf[i + 2]) / 255;
+      sum += lum;
+      if (buf[i] > 250 && buf[i + 1] > 250 && buf[i + 2] > 250) clip += 1;
+      if (lum < 8 / 255) dark += 1;
+    }
+    const n = bw * bh;
+    document.title = `t=${t} mean:${(sum / n).toFixed(4)} clip:${(clip / n).toFixed(4)} dark:${(dark / n).toFixed(4)}`;
+  }, undefined, (err) => {
+    document.title = "LOAD FAILED: " + err.message;
+    document.body.insertAdjacentHTML("beforeend", `<pre id="err">${err.message}</pre>`);
+  });
+}
+</script></body></html>

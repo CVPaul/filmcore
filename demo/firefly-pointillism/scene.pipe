@@ -1,0 +1,4 @@
+# Firefly Pointillism, frame 0. All light is painted as points on a 2D canvas;
+# Sculta supplies only the dark air the points hang in. Z-up: the sheet is wide
+# in x, tall in z and thin in y, facing the orthographic camera.
+air = box(16, 0.02, 9) | mat("black_air", color=(0.0, 0.0, 0.0015), metallic=0.0, roughness=1.0)

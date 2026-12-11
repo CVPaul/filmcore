@@ -1,0 +1,14 @@
+# CRT ASCII terminal, frame 0.
+# The style is one screen: monochrome phosphor on curved dark glass. It is
+# essentially two-dimensional, so web/stage.html paints the character grid and
+# the CRT pass at 1:1 through an orthographic camera. This file is the physical
+# substrate the camera faces, not a set to walk around.
+# Sculta is Z-up: the picture sheet is wide in x, tall in z, thin in y.
+glass   = box(15.2, 0.05, 8.55) | mat("p3_glass", color=(0.055, 0.038, 0.026), metallic=0.0, roughness=0.18)
+bezel_b = box(16.4, 0.24, 0.44) | align("z", "min", -4.62) | mat("bezel", color=(0.095, 0.080, 0.065), metallic=0.05, roughness=0.52)
+bezel_t = box(16.4, 0.24, 0.44) | align("z", "max",  4.18) | mat("bezel", color=(0.095, 0.080, 0.065), metallic=0.05, roughness=0.52)
+bezel_l = box(0.44, 0.24, 8.55) | align("x", "min", -8.02) | mat("bezel", color=(0.095, 0.080, 0.065), metallic=0.05, roughness=0.52)
+bezel_r = box(0.44, 0.24, 8.55) | align("x", "max",  7.58) | mat("bezel", color=(0.095, 0.080, 0.065), metallic=0.05, roughness=0.52)
+# the desk the tube sits on, and one cable leaving the frame
+desk    = box(24, 14, 0.36) | align("z", "max", -4.95) | mat("desk", color=(0.075, 0.062, 0.050), metallic=0.0, roughness=0.78)
+cable   = tube([(5.4, 3.2, -4.95), (6.4, 4.6, -5.02), (8.2, 5.6, -5.10)], r=0.055) | mat("cable", color=(0.045, 0.040, 0.036), metallic=0.0, roughness=0.85)

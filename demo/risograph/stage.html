@@ -1,0 +1,256 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>html,body{margin:0;background:#F4EEE2;overflow:hidden}canvas{display:block}</style>
+<script type="importmap">
+{ "imports": {
+  "three": "/three/build/three.module.js",
+  "three/addons/": "/three/examples/jsm/"
+} }
+</script>
+</head>
+<body><canvas id="c"></canvas>
+<script type="module">
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+
+const W = 1280, H = 720;
+const p = new URLSearchParams(location.search);
+const t = Number(p.get("t") || 0);
+const set = p.get("set") || "/film/sets/demo-risograph.glb";
+
+await document.fonts.ready;
+
+// ---------------------------------------------------------------------------
+// PLATES. A risograph prints one translucent ink at a time, so each ink is its
+// own density map: white = solid, black = bare paper, grey = a tint (which the
+// shader resolves into halftone dots). Shapes are knocked out of a plate with
+// destination-out, which is how paper white becomes a colour here.
+// ---------------------------------------------------------------------------
+const fx = 646, feet = 594;                     // the small figure on the jetty
+const mk = () => {
+  const c = document.createElement("canvas"); c.width = W; c.height = H;
+  const g = c.getContext("2d");
+  g.fillStyle = "#000"; g.fillRect(0, 0, W, H);
+  g.globalCompositeOperation = "lighter";
+  return [c, g];
+};
+const [bc, b] = mk(), [yc, y] = mk(), [rc, r] = mk();
+const ink = (g, a) => { g.fillStyle = `rgba(255,255,255,${a})`; };
+const band = (g, x, yy, w, h, d) => { ink(g, d); g.fillRect(x, yy, w, h); };
+
+// --- yellow plate: a stepped dusk sky and one enormous sun -------------------
+band(y, 0, 150, W, 140, 0.16);
+band(y, 0, 290, W, 140, 0.26);
+band(y, 0, 430, W, 126, 0.38);
+y.save(); y.beginPath(); y.rect(0, 0, W, 556); y.clip();
+ink(y, 1); y.beginPath(); y.arc(438, 470, 252, 0, Math.PI * 2); y.fill(); y.restore();
+
+// --- blue plate: sea in stepped bands, horizon, jetty knock-out, figure ------
+band(b, 0, 556, W, 40, 0.34);
+band(b, 0, 596, W, 48, 0.58);
+band(b, 0, 644, W, 76, 1.00);
+band(b, 0, 554, W, 3, 1.00);                    // the horizon, printed solid
+b.save();
+b.globalCompositeOperation = "destination-out"; b.fillStyle = "#000";
+b.fillRect(520, 594, 760, 16);                  // bare paper jetty
+b.restore();
+band(b, 520, 610, 760, 3, 0.9);                 // its shadowed underside
+
+// every plate clears a 5 px halo around the figure: a real trap, and the place
+// misregistration will leave coloured fringes
+function clearHalo(g) {
+  g.save(); g.globalCompositeOperation = "destination-out";
+  g.fillStyle = "#000"; g.strokeStyle = "#000"; g.lineCap = "round";
+  g.beginPath(); g.arc(fx, 534, 11.5, 0, Math.PI * 2); g.fill();
+  g.fillRect(fx - 12, 538, 24, 34);
+  g.fillRect(fx - 11, 561, 13, 33);
+  g.fillRect(fx - 2, 561, 13, 33);
+  g.beginPath(); g.moveTo(fx + 4, 547); g.lineTo(fx + 23, 553); g.lineWidth = 14; g.stroke();
+  g.restore();
+}
+[ b, y, r ].forEach(clearHalo);
+
+b.save();
+ink(b, 1); b.fillStyle = "rgba(255,255,255,1)";
+b.beginPath(); b.arc(fx, 534, 7.5, 0, Math.PI * 2); b.fill();
+b.fillRect(fx - 8, 542, 16, 25);
+b.fillRect(fx - 7, 565, 5, 29);
+b.fillRect(fx + 2, 565, 5, 29);
+b.beginPath(); b.moveTo(fx + 6, 548); b.lineTo(fx + 21, 552);
+b.lineWidth = 6; b.lineCap = "round"; b.strokeStyle = "#fff"; b.stroke();
+b.restore();
+
+// --- red plate: the kite, its string and tail, the title's second hit --------
+const kite = new Path2D();
+kite.moveTo(1010, 105); kite.lineTo(1075, 190); kite.lineTo(1010, 273); kite.lineTo(945, 190);
+kite.closePath();
+ink(r, 1); r.fill(kite);
+r.save(); r.strokeStyle = "#fff"; r.lineCap = "round";
+r.lineWidth = 2.4; r.beginPath(); r.moveTo(fx + 21, 552);
+r.quadraticCurveTo(835, 430, 1008, 274); r.stroke();
+r.lineWidth = 3; r.beginPath(); r.moveTo(1010, 273);
+r.quadraticCurveTo(996, 326, 958, 352); r.stroke();
+r.restore();
+
+// printed type: a heavy grotesque double-hit, blue and red plates
+const title = (g, dx, dy) => {
+  g.save(); g.fillStyle = "rgba(255,255,255,1)";
+  g.font = '800 46px "Arial Black", Arial, sans-serif';
+  g.letterSpacing = "4px";
+  g.fillText("SLACK TIDE", 60 + dx, 104 + dy);
+  g.restore();
+};
+title(b, 0, 0); title(r, 2, -2);
+b.save(); b.fillStyle = "rgba(255,255,255,0.92)";
+b.font = '600 16px "Segoe UI", Arial, sans-serif'; b.letterSpacing = "4px";
+b.fillText("A SHORT FILM  ·  0:00", 62, 137); b.restore();
+
+// ---------------------------------------------------------------------------
+// PRINTING. One full-screen fragment shader: misregistration per plate, a
+// rotated cosine screen per ink, grain on the threshold, pinholes, feed streaks
+// and blotchy density, all composited as paper x the inks (multiplicative).
+// ---------------------------------------------------------------------------
+const tex = (c) => {
+  const tx = new THREE.CanvasTexture(c);
+  tx.minFilter = tx.magFilter = THREE.LinearFilter;
+  tx.generateMipmaps = false;
+  tx.wrapS = tx.wrapT = THREE.ClampToEdgeWrapping;
+  return tx;
+};
+
+const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById("c"), antialias: false, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1);
+renderer.setSize(W, H, false);
+renderer.toneMapping = THREE.NoToneMapping;
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0xf4eee2);
+const camera = new THREE.OrthographicCamera(-6.4, 6.4, 3.6, -3.6, 0.1, 40);
+camera.position.set(0, 0, 10);
+
+const mat = new THREE.RawShaderMaterial({
+  depthTest: false, depthWrite: false,
+  uniforms: {
+    uRes: { value: new THREE.Vector2(W, H) },
+    uYellow: { value: tex(yc) }, uRed: { value: tex(rc) }, uBlue: { value: tex(bc) },
+  },
+  vertexShader: `
+    attribute vec3 position;
+    attribute vec2 uv;
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = vec4(position.xy, 0.0, 1.0);
+    }`,
+  fragmentShader: `
+    precision highp float;
+    uniform sampler2D uYellow, uRed, uBlue;
+    uniform vec2 uRes;
+    varying vec2 vUv;
+
+    float hash(vec2 p) {
+      p = fract(p * vec2(123.34, 456.21));
+      p += dot(p, p + 45.32);
+      return fract(p.x * p.y * 13.0);
+    }
+    float vnoise(vec2 p) {
+      vec2 i = floor(p), f = fract(p);
+      f = f * f * (3.0 - 2.0 * f);
+      float a = hash(i), b = hash(i + vec2(1.0, 0.0));
+      float c = hash(i + vec2(0.0, 1.0)), d = hash(i + vec2(1.0, 1.0));
+      return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+    }
+    // cosine spot function on a rotated grid; side by side with the threshold
+    // below it turns density into dots whose area is the density
+    float screenFn(vec2 p, float ang, float period) {
+      float c = cos(ang), s = sin(ang);
+      vec2 q = vec2(c * p.x - s * p.y, s * p.x + c * p.y);
+      q *= 6.28318530718 / period;
+      return 0.5 + 0.5 * cos(q.x) * cos(q.y);
+    }
+    // each drum lands a few pixels and a fraction of a degree off
+    vec2 place(vec2 frag, vec2 off, float rot) {
+      vec2 c = uRes * 0.5, q = frag - c;
+      float s = sin(rot), co = cos(rot);
+      q = vec2(co * q.x - s * q.y, s * q.x + co * q.y);
+      return q + c + off;
+    }
+    float dens(sampler2D tx, vec2 p) {
+      return texture2D(tx, clamp(p / uRes, vec2(0.001), vec2(0.999))).r;
+    }
+    float coverage(float d, vec2 paperPx, float ang, float seed) {
+      if (d < 0.004) return 0.0;
+      // density is not uniform: a slow blot and streaks along the feed
+      float blot = vnoise(paperPx * 0.0045 + seed * 17.0);
+      float streak = vnoise(vec2(paperPx.x * 0.22, paperPx.y * 0.012) + seed * 5.0);
+      d *= 0.90 + 0.17 * blot;
+      d *= 0.95 + 0.09 * streak;
+      // grain rides on the dot threshold; pinholes open in near-solids
+      float grain = vnoise(paperPx * 0.62 + seed * 41.0);
+      float s = screenFn(paperPx, ang, 7.2);
+      float aa = 0.085 + 0.055 * grain;
+      float c = smoothstep(1.0 - d - aa, 1.0 - d + aa, s - (grain - 0.5) * 0.11);
+      // densities above ~0.9 are meant to print solid; only a sparse pinhole is left
+      float solid = smoothstep(0.82, 0.92, d);
+      c = mix(c, 1.0, solid);
+      c *= 1.0 - solid * step(0.997, hash(floor(paperPx) + seed * 23.0)) * 0.85;
+      return clamp(c, 0.0, 1.0);
+    }
+
+    void main() {
+      vec2 frag = gl_FragCoord.xy;
+      // screen angles 75 / 45 / 15 degrees
+      float cY = coverage(dens(uYellow, place(frag, vec2( 2.4, -1.6),  0.0021)), frag, 1.3090, 1.0);
+      float cR = coverage(dens(uRed,    place(frag, vec2(-2.8,  2.1), -0.0016)), frag, 0.7854, 2.0);
+      float cB = coverage(dens(uBlue,   place(frag, vec2( 1.7,  2.6),  0.0011)), frag, 0.2618, 3.0);
+
+      vec3 paper = vec3(0.9569, 0.9333, 0.8863);
+      float f1 = vnoise(frag * 0.85), f2 = vnoise(frag * 0.055);
+      paper *= 0.975 + 0.030 * f1 + 0.022 * f2;
+      paper -= 0.035 * smoothstep(0.994, 1.0, hash(floor(frag * 0.75)));
+
+      vec3 inkY = vec3(1.0000, 0.7098, 0.0667);
+      vec3 inkR = vec3(1.0000, 0.4000, 0.3686);
+      vec3 inkB = vec3(0.2392, 0.3333, 0.5333);
+
+      vec3 col = paper;
+      col *= mix(vec3(1.0), inkY, cY);
+      col *= mix(vec3(1.0), inkR, cR);
+      col *= mix(vec3(1.0), inkB, cB);
+      gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+    }`,
+});
+const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), mat);
+quad.frustumCulled = false;
+quad.renderOrder = 10;
+scene.add(quad);
+
+function report() {
+  const url = renderer.domElement.toDataURL("image/png");
+  const div = document.createElement("div");
+  div.id = "frame"; div.textContent = url;
+  document.body.appendChild(div);
+  const gl = renderer.getContext();
+  const bw = gl.drawingBufferWidth, bh = gl.drawingBufferHeight;
+  const buf = new Uint8Array(bw * bh * 4);
+  gl.readPixels(0, 0, bw, bh, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+  let sum = 0, clip = 0, dark = 0;
+  for (let i = 0; i < buf.length; i += 4) {
+    const lum = (0.2126 * buf[i] + 0.7152 * buf[i + 1] + 0.0722 * buf[i + 2]) / 255;
+    sum += lum;
+    if (buf[i] > 250 && buf[i + 1] > 250 && buf[i + 2] > 250) clip += 1;
+    if (lum < 8 / 255) dark += 1;
+  }
+  const n = bw * bh;
+  document.title = `t=${t} mean:${(sum / n).toFixed(4)} clip:${(clip / n).toFixed(4)} dark:${(dark / n).toFixed(4)}`;
+}
+
+new GLTFLoader().load(set, (gltf) => {
+  scene.add(gltf.scene);
+  renderer.render(scene, camera);
+  report();
+}, undefined, (err) => {
+  document.title = "LOAD FAILED: " + err.message;
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${err.message}</pre>`);
+});
+</script></body></html>

@@ -1,0 +1,731 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>html,body{margin:0;background:#000;overflow:hidden}canvas{display:block}</style>
+<script type="importmap">
+{ "imports": {
+  "three": "/three/build/three.module.js",
+  "three/addons/": "/three/examples/jsm/"
+} }
+</script>
+</head>
+<body><canvas id="c"></canvas>
+<script type="module">
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+
+const W = 1280, H = 720;
+const p = new URLSearchParams(location.search);
+const t = Number(p.get("t") || 0);        // seconds into the shot
+const set = p.get("set") || "/film/sets/hall.glb";
+
+const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById("c"), antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1);
+renderer.setSize(W, H, false);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.05;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+if (set.includes("transit-map")) transitMap();
+else hall();
+
+// ---------------------------------------------------------------------------
+// The default set. (Unchanged: a monolith, a dolly, one warm key.)
+// ---------------------------------------------------------------------------
+function hall() {
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x05060a);
+  scene.fog = new THREE.FogExp2(0x05060a, 0.035);
+
+  // A metal with no environment reflects nothing and renders black. This one line is
+  // the difference between "brass ring" and "black ring".
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+  scene.environmentIntensity = 0.35;
+
+  const camera = new THREE.PerspectiveCamera(32, W / H, 0.1, 200);
+
+  // A slow dolly: the shot is the move, not the object.
+  const z = 13.0 - t * 0.55;
+  const y = 2.2 + t * 0.06;
+  camera.position.set(Math.sin(t * 0.05) * 0.6, y, z);
+  camera.lookAt(0, 2.9, 0);
+
+  // Cold ambient fill, one warm key from behind the monolith, one cool rim from camera-left.
+  scene.add(new THREE.HemisphereLight(0x3b4a63, 0x141018, 0.9));
+
+  const key = new THREE.DirectionalLight(0xffb070, 1.9);
+  key.position.set(2.5, 7.5, -5.5);
+  key.castShadow = true;
+  key.shadow.mapSize.set(1024, 1024);
+  key.shadow.camera.near = 1;
+  key.shadow.camera.far = 40;
+  key.shadow.camera.left = -12; key.shadow.camera.right = 12;
+  key.shadow.camera.top = 12; key.shadow.camera.bottom = -12;
+  key.shadow.bias = -0.0012;
+  scene.add(key);
+
+  const rim = new THREE.DirectionalLight(0x6fa8ff, 1.1);
+  rim.position.set(-6, 4, 6);
+  scene.add(rim);
+
+  const bounce = new THREE.PointLight(0xff7a3c, 5, 18, 2);
+  bounce.position.set(0, 1.4, 3.2);
+  scene.add(bounce);
+
+  new GLTFLoader().load(set, (gltf) => {
+    const stage = gltf.scene;
+    // Sculta exports Z-up, three.js is Y-up. Without this the floor stands up as a wall
+    // and fills the frame with one flat surface - a bug no error message reports.
+    stage.rotation.x = 0; // Sculta exports glTF Y-up: the set is already oriented.
+    stage.traverse((o) => {
+      if (!o.isMesh) return;
+      o.castShadow = true;
+      o.receiveShadow = true;
+      o.material.envMapIntensity = 1.0;
+    });
+    scene.add(stage);
+    renderer.render(scene, camera);
+    harvest(renderer, t);
+  }, undefined, (err) => {
+    document.title = "LOAD FAILED: " + err.message;
+    document.body.insertAdjacentHTML("beforeend", `<pre id="err">${err.message}</pre>`);
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Transit Map, frame 0. The sheet is a real object on a real table: the map is
+// inked into a canvas (the 2D medium the style actually is), laid on a plane
+// just above the sheet, and photographed with a 32-degree perspective camera,
+// one raking key from the NW and shallow focus baked at the focus distance.
+// ---------------------------------------------------------------------------
+function transitMap() {
+  renderer.toneMappingExposure = 0.9;
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x090706);
+
+  // 1 G = 0.3 world units. Sheet = 42 x 30 G = 12.6 x 9.0.
+  const aim = new THREE.Vector3(-0.8, 0, 0.05);
+  const camera = new THREE.PerspectiveCamera(32, W / H, 0.1, 60);
+  camera.position.set(aim.x + 0.6, 8.7, aim.z + 10.1);
+  camera.lookAt(aim);
+
+  // One raking light from the NW corner of the sheet, 33 degrees above the paper.
+  scene.add(new THREE.HemisphereLight(0xfff2df, 0x1a130e, 0.42));
+  const key = new THREE.DirectionalLight(0xffffff, 2.35);
+  key.position.set(-7, 6.5, -7);
+  key.castShadow = true;
+  key.shadow.mapSize.set(2048, 2048);
+  key.shadow.camera.near = 1;
+  key.shadow.camera.far = 34;
+  key.shadow.camera.left = -9; key.shadow.camera.right = 9;
+  key.shadow.camera.top = 9; key.shadow.camera.bottom = -9;
+  key.shadow.bias = -0.0006;
+  key.shadow.normalBias = 0.02;
+  key.shadow.radius = 3;
+  scene.add(key);
+  const fill = new THREE.DirectionalLight(0xfff0dc, 0.10);
+  fill.position.set(6, 5, 8);
+  scene.add(fill);
+
+  const rnd = mulberry32(20261212);
+  const mapCanvas = inkMap(rnd);
+
+  const mapTex = new THREE.CanvasTexture(mapCanvas);
+  mapTex.colorSpace = THREE.SRGBColorSpace;
+  mapTex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+  mapTex.minFilter = THREE.LinearMipmapLinearFilter;
+  mapTex.magFilter = THREE.LinearFilter;
+
+  const woodTex = woodTexture(rnd);
+  woodTex.wrapS = woodTex.wrapT = THREE.RepeatWrapping;
+  woodTex.repeat.set(5, 5);
+  woodTex.colorSpace = THREE.SRGBColorSpace;
+  woodTex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+
+  new GLTFLoader().load(set, (gltf) => {
+    const stage = gltf.scene;
+    stage.rotation.x = 0;
+    stage.traverse((o) => {
+      if (!o.isMesh) return;
+      o.castShadow = true;
+      o.receiveShadow = true;
+    });
+    scene.add(stage);
+
+    // The table is the set's slab; this plane only gives it grain, because GLBs
+    // carry no UVs and a Sculta box would print one texel of any texture.
+    const table = new THREE.Mesh(
+      new THREE.PlaneGeometry(40, 40),
+      new THREE.MeshStandardMaterial({ map: woodTex, roughness: 0.6, metalness: 0.0 })
+    );
+    table.rotation.x = -Math.PI / 2;
+    table.position.y = -0.0585;
+    table.receiveShadow = true;
+    scene.add(table);
+
+    // A soft contact shadow just outside the sheet's footprint, offset to the SE
+    // of the key light. Without it the paper floats a millimetre above the wood.
+    const sh = new THREE.Mesh(
+      new THREE.PlaneGeometry(16, 13),
+      new THREE.MeshBasicMaterial({ map: contactShadowTexture(), transparent: true, depthWrite: false })
+    );
+    sh.rotation.x = -Math.PI / 2;
+    sh.position.y = -0.0575;
+    scene.add(sh);
+
+    // The sheet is not a perfect plane: 0.012 world of wave catches the raking
+    // light and stops the paper reading as a poster.
+    const geo = new THREE.PlaneGeometry(12.6, 9.0, 84, 60);
+    geo.rotateX(-Math.PI / 2);
+    const pos = geo.attributes.position;
+    for (let i = 0; i < pos.count; i++) {
+      const x = pos.getX(i), z = pos.getZ(i);
+      const y = 0.012
+        + 0.0038 * Math.sin(x * 1.6 + 1.2) * Math.cos(z * 2.2 - 0.5)
+        + 0.0016 * Math.sin(x * 4.1 - z * 3.3 + 2.0);
+      pos.setY(i, y);
+    }
+    geo.computeVertexNormals();
+    const paper = new THREE.Mesh(
+      geo,
+      new THREE.MeshStandardMaterial({ map: mapTex, roughness: 0.93, metalness: 0.0 })
+    );
+    paper.receiveShadow = false;
+    scene.add(paper);
+
+    renderer.render(scene, camera);
+    harvest(renderer, t, counterOverlay());
+  }, undefined, (err) => {
+    document.title = "LOAD FAILED: " + err.message;
+    document.body.insertAdjacentHTML("beforeend", `<pre id="err">${err.message}</pre>`);
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Frame harvest: composite the screen-space counter onto the GL frame, then
+// report exposure from the drawing buffer (where the photo actually lands).
+// ---------------------------------------------------------------------------
+function harvest(renderer, t, overlay) {
+  let src = renderer.domElement;
+  if (overlay) {
+    const c = document.createElement("canvas");
+    c.width = W; c.height = H;
+    const g = c.getContext("2d");
+    g.drawImage(src, 0, 0);
+    g.drawImage(overlay, 0, 0);
+    src = c;
+  }
+  const url = src.toDataURL("image/png");
+  const div = document.createElement("div");
+  div.id = "frame";
+  div.textContent = url;
+  document.body.appendChild(div);
+  const gl = renderer.getContext();
+  const bw = gl.drawingBufferWidth, bh = gl.drawingBufferHeight;
+  const buf = new Uint8Array(bw * bh * 4);
+  gl.readPixels(0, 0, bw, bh, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+  let sum = 0, clip = 0, dark = 0;
+  for (let i = 0; i < buf.length; i += 4) {
+    const lum = (0.2126 * buf[i] + 0.7152 * buf[i + 1] + 0.0722 * buf[i + 2]) / 255;
+    sum += lum;
+    if (buf[i] > 250 && buf[i + 1] > 250 && buf[i + 2] > 250) clip += 1;
+    if (lum < 8 / 255) dark += 1;
+  }
+  const n = bw * bh;
+  document.title = `t=${t} mean:${(sum / n).toFixed(4)} clip:${(clip / n).toFixed(4)} dark:${(dark / n).toFixed(4)}`;
+}
+
+function mulberry32(a) {
+  return function () {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    let r = Math.imul(a ^ (a >>> 15), 1 | a);
+    r = (r + Math.imul(r ^ (r >>> 7), 61 | r)) ^ r;
+    return ((r ^ (r >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function woodTexture(rnd) {
+  const c = document.createElement("canvas");
+  c.width = 1024; c.height = 1024;
+  const g = c.getContext("2d");
+  g.fillStyle = "#241a13"; g.fillRect(0, 0, 1024, 1024);
+  for (let i = 0; i < 2600; i++) {
+    const y = rnd() * 1024;
+    const shade = 70 + rnd() * 60;
+    g.strokeStyle = `rgba(${shade},${shade * 0.7},${shade * 0.5},${0.05 + rnd() * 0.09})`;
+    g.lineWidth = 0.5 + rnd() * 2.4;
+    const x0 = rnd() * 900 - 200, len = 240 + rnd() * 760;
+    g.beginPath();
+    g.moveTo(x0, y);
+    g.bezierCurveTo(x0 + len * 0.3, y + (rnd() - 0.5) * 5, x0 + len * 0.7, y + (rnd() - 0.5) * 7, x0 + len, y + (rnd() - 0.5) * 3);
+    g.stroke();
+  }
+  for (let i = 0; i < 40; i++) {
+    const x = rnd() * 1024, y = rnd() * 1024, r = 90 + rnd() * 260;
+    const grd = g.createRadialGradient(x, y, 0, x, y, r);
+    grd.addColorStop(0, "rgba(0,0,0,0.10)");
+    grd.addColorStop(1, "rgba(0,0,0,0)");
+    g.fillStyle = grd; g.fillRect(x - r, y - r, r * 2, r * 2);
+  }
+  return new THREE.CanvasTexture(c);
+}
+
+function contactShadowTexture() {
+  const c = document.createElement("canvas");
+  c.width = 1024; c.height = 832;
+  const g = c.getContext("2d");
+  const sx = 1024 * (1.7 / 16), sy = 832 * (2 / 13);
+  const sw = 1024 * (12.6 / 16), sh = 832 * (9 / 13);
+  g.save();
+  g.shadowColor = "rgba(0,0,0,0.58)";
+  g.shadowBlur = 30;
+  g.shadowOffsetX = 18;
+  g.shadowOffsetY = 22;
+  g.fillStyle = "#000";
+  g.fillRect(sx, sy, sw, sh);
+  g.restore();
+  g.globalCompositeOperation = "destination-out";
+  g.fillRect(sx, sy, sw, sh);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+// ---------------------------------------------------------------------------
+// The ink. Everything below is printed in sheet coordinates, in G: 42 x 30,
+// origin at the middle, y positive down. Eight directions, one fillet radius.
+// ---------------------------------------------------------------------------
+function inkMap(rnd) {
+  const MW = 2048, MH = 1464;
+  const GX = MW / 42, GY = MH / 30;
+  const X = (g) => MW / 2 + g * GX;
+  const Y = (g) => MH / 2 + g * GY;
+  const TAU = Math.PI * 2;
+  const SANS = '"Helvetica Neue",Arial,"Segoe UI",sans-serif';
+  const CJK = '"Microsoft YaHei","Noto Sans SC",sans-serif';
+  const MONO = '"Cascadia Mono",Consolas,"Courier New",monospace';
+
+  const PAPER = "#F4EAD7", INK = "#141517", GREY = "#55514A", SOFT = "#7A7365";
+  const WATER = "#A9CBE3", WATER_EDGE = "#7FA6C0", WATER_LABEL = "#4C7FA3";
+  const ACCENT = "#E3002B", NAVY = "#24346E";
+  const C = { cinder: "#C2372C", harbour: "#1E6C78", ridge: "#BE8A2C", orchard: "#6A4A78", beacon: "#4B7F3E" };
+
+  const cv = document.createElement("canvas");
+  cv.width = MW; cv.height = MH;
+  const g = cv.getContext("2d");
+
+  function rr(x, y, w, h, r) {
+    g.beginPath();
+    g.moveTo(x + r, y);
+    g.arcTo(x + w, y, x + w, y + h, r);
+    g.arcTo(x + w, y + h, x, y + h, r);
+    g.arcTo(x, y + h, x, y, r);
+    g.arcTo(x, y, x + w, y, r);
+    g.closePath();
+  }
+  function fillet(pts, radius) {
+    g.beginPath();
+    g.moveTo(pts[0][0], pts[0][1]);
+    for (let i = 1; i < pts.length - 1; i++) {
+      const [px, py] = pts[i], [ax, ay] = pts[i - 1], [bx, by] = pts[i + 1];
+      const d1 = Math.hypot(px - ax, py - ay), d2 = Math.hypot(bx - px, by - py);
+      const r = Math.min(radius, d1 * 0.45, d2 * 0.45);
+      const u1x = (px - ax) / d1, u1y = (py - ay) / d1;
+      const u2x = (bx - px) / d2, u2y = (by - py) / d2;
+      g.lineTo(px - u1x * r, py - u1y * r);
+      g.quadraticCurveTo(px, py, px + u2x * r, py + u2y * r);
+    }
+    g.lineTo(pts[pts.length - 1][0], pts[pts.length - 1][1]);
+  }
+  const P = (list) => list.map(([x, y]) => [X(x), Y(y)]);
+  function strokeLine(list, color, widthG, radiusG = 0.34, dash = null) {
+    g.save();
+    g.strokeStyle = color; g.lineWidth = widthG * GX;
+    g.lineCap = "round"; g.lineJoin = "round";
+    if (dash) g.setLineDash([dash[0] * GX, dash[1] * GX]);
+    fillet(P(list), radiusG * GX);
+    g.stroke();
+    g.restore();
+  }
+  function type(str, x, y, sizeG, color, weight = 400, family = SANS, align = "left", spacing = 0) {
+    g.save();
+    g.font = `${weight} ${sizeG * GX}px ${family}`;
+    g.textAlign = align; g.textBaseline = "alphabetic";
+    if (spacing) g.letterSpacing = `${spacing * GX}px`;
+    g.fillStyle = color;
+    g.fillText(str, x, y);
+    g.restore();
+  }
+  function label(str, x, y, sizeG, color, weight, family, align) {
+    g.save();
+    g.font = `${weight} ${sizeG * GX}px ${family}`;
+    g.textAlign = align; g.textBaseline = "alphabetic";
+    g.lineJoin = "round";
+    g.strokeStyle = "rgba(242,238,229,0.94)";
+    g.lineWidth = 0.11 * GX;
+    g.strokeText(str, x, y);
+    g.fillStyle = color;
+    g.fillText(str, x, y);
+    g.restore();
+  }
+
+  // --- paper ---------------------------------------------------------------
+  g.fillStyle = PAPER; g.fillRect(0, 0, MW, MH);
+  for (let i = 0; i < 80; i++) {
+    const x = rnd() * MW, y = rnd() * MH, r = 140 + rnd() * 420;
+    const grd = g.createRadialGradient(x, y, 0, x, y, r);
+    const light = rnd() > 0.5;
+    grd.addColorStop(0, light ? "rgba(255,251,240,0.065)" : "rgba(170,152,126,0.055)");
+    grd.addColorStop(1, "rgba(0,0,0,0)");
+    g.fillStyle = grd; g.fillRect(x - r, y - r, r * 2, r * 2);
+  }
+  // the tooth: a 2.4 G lattice of soft value patches, then short fibres
+  {
+    const step = 2.4 * GX;
+    for (let y = -step; y < MH + step; y += step) {
+      for (let x = -step; x < MW + step; x += step) {
+        const px = x + (rnd() - 0.5) * step * 0.9, py = y + (rnd() - 0.5) * step * 0.9;
+        const r = step * (0.28 + rnd() * 0.5);
+        const grd = g.createRadialGradient(px, py, 0, px, py, r);
+        const a = 0.012 + rnd() * 0.026;
+        grd.addColorStop(0, rnd() > 0.5 ? `rgba(255,252,242,${a})` : `rgba(150,134,110,${a})`);
+        grd.addColorStop(1, "rgba(0,0,0,0)");
+        g.fillStyle = grd; g.fillRect(px - r, py - r, r * 2, r * 2);
+      }
+    }
+  }
+  for (let i = 0; i < 110000; i++) {
+    const a = 0.014 + rnd() * 0.034;
+    g.fillStyle = rnd() > 0.42 ? `rgba(88,76,58,${a})` : `rgba(255,252,242,${a})`;
+    g.fillRect(rnd() * MW, rnd() * MH, 1 + rnd() * 2.2, 1 + rnd() * 2.2);
+  }
+  for (let i = 0; i < 22000; i++) {
+    const x = rnd() * MW, y = rnd() * MH, l = 1 + rnd() * 8, a = (rnd() - 0.5) * 1.1;
+    g.strokeStyle = `rgba(92,78,56,${0.016 + rnd() * 0.034})`;
+    g.lineWidth = 0.5 + rnd() * 0.7;
+    g.beginPath(); g.moveTo(x, y); g.lineTo(x + Math.cos(a) * l, y + Math.sin(a) * l); g.stroke();
+  }
+
+  // --- water: a bay and its river, both on the eight directions -----------
+  const bay = P([[10, 6], [21, 6], [21, 15], [6, 15], [6, 11], [10, 7]]);
+  g.beginPath();
+  bay.forEach(([x, y], i) => i ? g.lineTo(x, y) : g.moveTo(x, y));
+  g.closePath();
+  g.strokeStyle = WATER_EDGE; g.lineWidth = 0.05 * GX;
+  g.lineJoin = "round"; g.stroke();
+  g.fillStyle = WATER; g.fill();
+
+  const riverG = [[7, -15], [7, -6], [3, -2], [3, 4], [7, 8], [11.6, 8]];
+  g.save();
+  g.lineCap = "butt"; g.lineJoin = "round";
+  g.strokeStyle = WATER_EDGE; g.lineWidth = 0.95 * GX;
+  fillet(P(riverG), 0.45 * GX); g.stroke();
+  g.strokeStyle = WATER; g.lineWidth = 0.9 * GX;
+  fillet(P(riverG), 0.45 * GX); g.stroke();
+  g.restore();
+
+  // --- surface: the ferry lane, paper cut out of the water ---------------
+  strokeLine([[10.9, 9.4], [15.4, 9.4]], PAPER, 0.25, 0, null);
+  strokeLine([[10.9, 9.4], [15.4, 9.4]], NAVY, 0.07, 0, null);
+  for (const [px, py] of [[10.9, 9.4], [15.4, 9.4]]) {
+    g.save();
+    rr(X(px) - 0.085 * GX, Y(py) - 0.085 * GX, 0.17 * GX, 0.17 * GX, 0.035 * GX);
+    g.fillStyle = "#FFFFFF"; g.fill();
+    g.strokeStyle = NAVY; g.lineWidth = 0.04 * GX; g.stroke();
+    g.restore();
+  }
+  // a boat: white capsule, ink outline, three windows in the line colour
+  g.save();
+  g.translate(X(13.15), Y(9.4));
+  rr(-0.17 * GX, -0.06 * GX, 0.34 * GX, 0.12 * GX, 0.06 * GX);
+  g.fillStyle = "#FFFFFF"; g.fill();
+  g.strokeStyle = INK; g.lineWidth = 0.026 * GX; g.stroke();
+  for (let i = -1; i <= 1; i++) {
+    rr(i * 0.095 * GX - 0.027 * GX, -0.024 * GX, 0.054 * GX, 0.048 * GX, 0.012 * GX);
+    g.fillStyle = NAVY; g.fill();
+  }
+  g.restore();
+
+  // --- railway lines -------------------------------------------------------
+  // Cinder: the spine, crossing the river at x = 3. Half the map is drawn; the
+  // glowing tip at the west end is still travelling.
+  strokeLine([[-18, 0], [2.45, 0]], C.cinder, 0.15);
+  strokeLine([[2.45, 0], [3.55, 0]], C.cinder, 0.15, 0.34, [0.16, 0.11]);
+  g.save();
+  g.strokeStyle = "rgba(27,28,30,0.55)"; g.lineWidth = 0.02 * GX; g.lineCap = "butt";
+  for (const yy of [-0.125, 0.125]) {
+    g.beginPath(); g.moveTo(X(2.45), Y(yy)); g.lineTo(X(3.55), Y(yy)); g.stroke();
+  }
+  g.restore();
+  strokeLine([[3.55, 0], [4, 0], [10, -6], [13, -6]], C.cinder, 0.15);
+
+  strokeLine([[-4, -13], [-4, 5], [0, 9], [6, 9]], C.harbour, 0.15);
+  strokeLine([[-13, 7], [-5, -1], [3, -9], [3, -12]], C.ridge, 0.15);
+  strokeLine([[-12.5, 7.5], [-8, 3], [-8, -4], [-12, -8]], C.orchard, 0.15);
+  strokeLine([[14, 3], [10, -1], [10, -6], [8, -8]], C.beacon, 0.15);
+
+  // --- stops ---------------------------------------------------------------
+  const IX = new Set(["-8,0", "-8,2", "-6,0", "-4,0", "-4,-2", "10,-6"]);
+  const TERM = new Set(["13,-6", "6,9", "3,-12", "-12,-8", "-12.5,7.5", "8,-8", "14,3", "-4,-13", "-13,7"]);
+  const stops = [
+    ["-15,0", C.cinder], ["-12,0", C.cinder], ["-1.6,0", C.cinder],
+    ["5.6,-1.6", C.cinder], ["7.2,-3.2", C.cinder], ["8.8,-4.8", C.cinder],
+    ["-4,-10.5", C.harbour], ["-4,-8", C.harbour], ["-4,-5.5", C.harbour],
+    ["-4,2.5", C.harbour], ["-4,5", C.harbour], ["-2,7", C.harbour], ["0,9", C.harbour], ["3,9", C.harbour],
+    ["-11,5", C.ridge], ["-9,3", C.ridge], ["-3,-3", C.ridge], ["-1,-5", C.ridge], ["1,-7", C.ridge], ["3,-9", C.ridge],
+    ["-10.5,5.5", C.orchard], ["-8,-2.5", C.orchard], ["-10,-6", C.orchard],
+    ["12,1", C.beacon], ["10,-1", C.beacon], ["10,-3.5", C.beacon], ["9,-7", C.beacon],
+  ];
+  for (const [key, color] of stops) {
+    const [sx, sy] = key.split(",").map(Number);
+    if (IX.has(key)) continue;
+    g.beginPath(); g.arc(X(sx), Y(sy), 0.085 * GX, 0, TAU);
+    g.fillStyle = "#FFFFFF"; g.fill();
+    g.strokeStyle = color; g.lineWidth = 0.046 * GX; g.stroke();
+  }
+  for (const key of TERM) {
+    const [sx, sy] = key.split(",").map(Number);
+    if (IX.has(key)) continue;
+    // the terminus ring sits under its ordinary stop
+    g.beginPath(); g.arc(X(sx), Y(sy), 0.15 * GX, 0, TAU);
+    g.fillStyle = "#FFFFFF"; g.fill();
+    g.strokeStyle = INK; g.lineWidth = 0.06 * GX; g.stroke();
+    const hit = stops.find((s) => s[0] === key);
+    if (hit) {
+      g.beginPath(); g.arc(X(sx), Y(sy), 0.085 * GX, 0, TAU);
+      g.fillStyle = "#FFFFFF"; g.fill();
+      g.strokeStyle = hit[1]; g.lineWidth = 0.046 * GX; g.stroke();
+    }
+  }
+
+  // --- interchanges: white, black-outlined, and heavy ----------------------
+  for (const [sx, sy, major] of [[-8, 0, 0], [-8, 2, 0], [-4, 0, 0], [-4, -2, 0], [10, -6, 1]]) {
+    g.beginPath(); g.arc(X(sx), Y(sy), (major ? 0.15 : 0.13) * GX, 0, TAU);
+    g.fillStyle = "#FFFFFF"; g.fill();
+    g.strokeStyle = INK; g.lineWidth = (major ? 0.07 : 0.055) * GX; g.stroke();
+  }
+  // Vesper Cross: a horizontal stadium, the signature interchange mark
+  g.save();
+  rr(X(-6) - 0.27 * GX, Y(0) - 0.13 * GX, 0.54 * GX, 0.26 * GX, 0.13 * GX);
+  g.fillStyle = "#FFFFFF"; g.fill();
+  g.strokeStyle = INK; g.lineWidth = 0.055 * GX; g.stroke();
+  g.restore();
+
+  // --- trains --------------------------------------------------------------
+  function train(x, y, angle, color) {
+    g.save();
+    g.translate(X(x), Y(y)); g.rotate(angle);
+    rr(-0.2 * GX, -0.07 * GX, 0.4 * GX, 0.14 * GX, 0.07 * GX);
+    g.fillStyle = "#FFFFFF"; g.fill();
+    g.strokeStyle = INK; g.lineWidth = Math.max(1, 0.026 * GX); g.stroke();
+    for (let i = -1; i <= 1; i++) {
+      rr(i * 0.11 * GX - 0.032 * GX, -0.028 * GX, 0.064 * GX, 0.056 * GX, 0.012 * GX);
+      g.fillStyle = color; g.fill();
+    }
+    g.restore();
+  }
+  train(-10.5, 0, 0, C.cinder);
+  train(-4, -6.75, Math.PI / 2, C.harbour);
+
+  // --- labels: hubs keep their names at every scale ------------------------
+  const hubLabels = [
+    { en: "FOUNDRY", zh: "铸造厂", x: -8.42, y: -0.42, align: "right" },
+    { en: "LOOM STREET", zh: "织机街", x: -8.42, y: 1.52, align: "right" },
+    { en: "KINGSWAY", zh: "国王路", x: -3.62, y: 0.74, align: "left" },
+    { en: "MINSTER", zh: "大教堂", x: -4.4, y: -2.4, align: "right" },
+    { en: "CRANE YARD", zh: "起重机场", x: 10.55, y: -6.58, align: "left" },
+  ];
+  for (const L of hubLabels) {
+    label(L.en, X(L.x), Y(L.y), 0.54, INK, 700, SANS, L.align);
+    label(L.zh, X(L.x), Y(L.y + 0.37), 0.26, SOFT, 500, CJK, L.align);
+  }
+
+  // --- the pen tip: white core, coloured ring, soft halo -------------------
+  {
+    const px = X(-18), py = Y(0);
+    const halo = g.createRadialGradient(px, py, 0, px, py, 0.9 * GX);
+    halo.addColorStop(0, "rgba(194,55,44,0.55)");
+    halo.addColorStop(0.4, "rgba(194,55,44,0.22)");
+    halo.addColorStop(1, "rgba(194,55,44,0)");
+    g.fillStyle = halo;
+    g.beginPath(); g.arc(px, py, 0.9 * GX, 0, TAU); g.fill();
+    // a faint ink smear behind the tip, as if the pen has just lifted
+    g.strokeStyle = "rgba(194,55,44,0.30)"; g.lineWidth = 0.15 * GX; g.lineCap = "round";
+    g.beginPath(); g.moveTo(X(-18.55), py); g.lineTo(X(-18.08), py); g.stroke();
+    g.beginPath(); g.arc(px, py, 0.11 * GX, 0, TAU);
+    g.fillStyle = "#FFFFFF"; g.fill();
+    g.strokeStyle = C.cinder; g.lineWidth = 0.05 * GX; g.stroke();
+  }
+
+  // --- the accent dot: "you are here" --------------------------------------
+  {
+    const px = X(0.8), py = Y(0);
+    g.strokeStyle = "rgba(227,0,43,0.28)"; g.lineWidth = 0.02 * GX;
+    g.beginPath(); g.arc(px, py, 0.36 * GX, 0, TAU); g.stroke();
+    g.beginPath(); g.arc(px, py, 0.17 * GX, 0, TAU);
+    g.fillStyle = ACCENT; g.fill();
+    g.strokeStyle = "#FFFFFF"; g.lineWidth = 0.04 * GX; g.stroke();
+  }
+
+  // --- cartouche -----------------------------------------------------------
+  {
+    const x0 = -20, y0 = 9.5, x1 = -9.6, y1 = 14.25;
+    g.fillStyle = INK;
+    g.fillRect(X(x0), Y(y0), (x1 - x0) * GX, 0.3 * GX);
+    type("VESPER CITY TRANSIT", X(x0 + 0.5), Y(10.95), 0.64, INK, 700, SANS, "left", 0.025);
+    type("维斯珀城市交通图", X(x0 + 0.5), Y(11.48), 0.30, INK, 500, CJK);
+    type("NETWORK DIAGRAM · SHEET 04 · NOT TO SCALE", X(x0 + 0.5), Y(12.08), 0.22, GREY, 600, SANS, "left", 0.04);
+    g.strokeStyle = "rgba(27,28,30,0.45)"; g.lineWidth = 0.02 * GX;
+    g.beginPath(); g.moveTo(X(x0 + 0.5), Y(12.36)); g.lineTo(X(x1 - 0.4), Y(12.36)); g.stroke();
+    type("SCHEMATIC · NO GEOGRAPHIC SCALE", X(x0 + 0.5), Y(12.86), 0.18, SOFT, 500, SANS, "left", 0.035);
+    type("PRINTED INK ON PAPER", X(x0 + 0.5), Y(13.38), 0.18, SOFT, 500, SANS, "left", 0.035);
+  }
+
+  // --- key panel: printed along the foot of the sheet, near the camera -----
+  {
+    const x0 = -8.2, x1 = 4.2, y0 = 10.2, y1 = 13.9;
+    g.strokeStyle = "rgba(27,28,30,0.5)"; g.lineWidth = 0.022 * GX;
+    g.beginPath(); g.moveTo(X(x0), Y(y0)); g.lineTo(X(x1), Y(y0)); g.stroke();
+    g.beginPath(); g.moveTo(X(x0), Y(y1)); g.lineTo(X(x1), Y(y1)); g.stroke();
+    type("LINES", X(x0 + 0.35), Y(10.85), 0.42, INK, 700, SANS, "left", 0.045);
+    type("线路", X(x0 + 2.55), Y(10.87), 0.24, GREY, 500, CJK);
+    const cols = [x0 + 0.55, x0 + 4.15, x0 + 7.75];
+    const rows = [
+      [
+        { c: C.cinder, n: "CINDER", y: "1904", light: false, num: "1" },
+        { c: C.harbour, n: "HARBOUR", y: "1911", light: false, num: "2" },
+        { c: C.ridge, n: "RIDGE", y: "1927", light: true, num: "3" },
+      ],
+      [
+        { c: C.orchard, n: "ORCHARD", y: "1936", light: false, num: "4" },
+        { c: NAVY, n: "VELL FERRY", y: "1952", light: false, ferry: true },
+      ],
+    ];
+    rows.forEach((row, ri) => {
+      row.forEach((item, ci) => {
+        const bx = cols[ci], by = 11.62 + ri * 1.22;
+        if (item.ferry) {
+          rr(X(bx) - 0.23 * GX, Y(by) - 0.23 * GX, 0.46 * GX, 0.46 * GX, 0.11 * GX);
+          g.fillStyle = item.c; g.fill();
+          type("F", X(bx), Y(by + 0.055), 0.15, "#FFFFFF", 800, SANS, "center");
+        } else {
+          g.beginPath(); g.arc(X(bx), Y(by), 0.23 * GX, 0, TAU);
+          g.fillStyle = item.c; g.fill();
+          type(item.num, X(bx), Y(by + 0.085), 0.26, item.light ? INK : "#FFFFFF", 800, SANS, "center");
+        }
+        type(item.n, X(bx + 0.42), Y(by + 0.08), 0.27, INK, 600, SANS, "left");
+        type(item.y, X(bx), Y(by + 0.46), 0.16, INK, 700, SANS, "center");
+      });
+    });
+  }
+
+  // --- water names ---------------------------------------------------------
+  type("VELL BASIN", X(13.2), Y(12.15), 0.27, WATER_LABEL, 700, SANS, "center", 0.08);
+  type("维尔湾", X(13.2), Y(12.58), 0.19, WATER_LABEL, 500, CJK, "center");
+  type("VELL FERRY", X(13.15), Y(8.75), 0.16, WATER_LABEL, 600, SANS, "center", 0.04);
+
+  // --- the raking light: the NW corner sits about 7 % above the SE ---------
+  {
+    const lg = g.createLinearGradient(0, 0, MW, MH);
+    lg.addColorStop(0, "rgba(255,250,234,0.12)");
+    lg.addColorStop(0.42, "rgba(255,250,234,0.028)");
+    lg.addColorStop(1, "rgba(58,44,30,0.075)");
+    g.fillStyle = lg; g.fillRect(0, 0, MW, MH);
+  }
+  // --- lens: vignette, then focus falloff baked in sheet space --------------
+  {
+    const grd = g.createRadialGradient(MW * 0.5, MH * 0.44, MW * 0.30, MW * 0.5, MH * 0.44, MW * 0.78);
+    grd.addColorStop(0, "rgba(40,32,24,0)");
+    grd.addColorStop(0.72, "rgba(40,32,24,0.035)");
+    grd.addColorStop(1, "rgba(40,32,24,0.16)");
+    g.fillStyle = grd; g.fillRect(0, 0, MW, MH);
+  }
+  {
+    const blur = document.createElement("canvas");
+    blur.width = MW; blur.height = MH;
+    const b = blur.getContext("2d");
+    b.filter = "blur(8px)";
+    b.drawImage(cv, 0, 0);
+    b.filter = "none";
+    b.globalCompositeOperation = "destination-in";
+    const fx = X(-2.67), fy = Y(0.17);
+    const grd = b.createRadialGradient(fx, fy, 300, fx, fy, 1500);
+    grd.addColorStop(0, "rgba(0,0,0,0)");
+    grd.addColorStop(0.38, "rgba(0,0,0,0.22)");
+    grd.addColorStop(1, "rgba(0,0,0,1)");
+    b.fillStyle = grd; b.fillRect(0, 0, MW, MH);
+    g.drawImage(blur, 0, 0);
+  }
+  return cv;
+}
+
+// ---------------------------------------------------------------------------
+// Screen-space instrument: two landed rows on a dark enamel plate, top-left.
+// ---------------------------------------------------------------------------
+function counterOverlay() {
+  const c = document.createElement("canvas");
+  c.width = W; c.height = H;
+  const g = c.getContext("2d");
+  const s = 2 / 3;                     // 1080p spec -> this 720p frame
+  const x = 22, y = 18, w = 660 * s, rowH = 86 * s, h = rowH * 2 + 14 * s;
+
+  g.save();
+  g.shadowColor = "rgba(0,0,0,0.5)"; g.shadowBlur = 20; g.shadowOffsetY = 7;
+  g.beginPath();
+  const rad = 14 * s;
+  g.roundRect(x, y, w, h, rad);
+  g.fillStyle = "#141518"; g.fill();
+  g.restore();
+  g.beginPath(); g.roundRect(x, y, w, h, rad);
+  g.strokeStyle = "#2c2f34"; g.lineWidth = 1; g.stroke();
+  g.beginPath(); g.roundRect(x + 2, y + 2, w - 4, h - 4, rad - 1);
+  g.strokeStyle = "rgba(255,255,255,0.04)"; g.stroke();
+
+  for (const [sx, sy] of [[x + 12, y + 12], [x + w - 12, y + 12], [x + 12, y + h - 12], [x + w - 12, y + h - 12]]) {
+    g.beginPath(); g.arc(sx, sy, 2.6, 0, Math.PI * 2);
+    g.fillStyle = "#3b3e44"; g.fill();
+    g.strokeStyle = "#0b0c0e"; g.lineWidth = 0.8; g.stroke();
+    g.beginPath(); g.moveTo(sx - 1.5, sy); g.lineTo(sx + 1.5, sy); g.strokeStyle = "#141518"; g.stroke();
+  }
+
+  const rows = [
+    { en: "SHEET", zh: "图幅", digits: ["0", "0", "4"], unit: "" },
+    { en: "LINES", zh: "线路", digits: ["0", "0", "5"], unit: "" },
+  ];
+  rows.forEach((row, i) => {
+    const ry = y + 7 * s + i * rowH;
+    g.font = `700 ${16 * s}px ${'"Helvetica Neue",Arial,sans-serif'}`;
+    g.fillStyle = "#c9c3b4"; g.textAlign = "left"; g.textBaseline = "alphabetic";
+    g.fillText(row.en, x + 20 * s, ry + 24 * s);
+    g.font = `500 ${11 * s}px ${'"Microsoft YaHei",sans-serif'}`;
+    g.fillStyle = "#77746c";
+    g.fillText(row.zh, x + 20 * s, ry + 38 * s);
+
+    const dw = 25 * s, dh = 40 * s, gap = 4 * s;
+    const dx = x + w - (dw * 3 + gap * 2) - 28 * s;
+    for (let d = 0; d < 3; d++) {
+      const bx = dx + d * (dw + gap);
+      g.beginPath();
+      g.roundRect(bx, ry + 3 * s, dw, dh, 3 * s);
+      g.fillStyle = "#E9E0C8"; g.fill();
+      g.strokeStyle = "#0b0c0e"; g.lineWidth = 1; g.stroke();
+      const sh = g.createLinearGradient(0, ry + 3 * s, 0, ry + 3 * s + dh);
+      sh.addColorStop(0, "rgba(0,0,0,0.22)");
+      sh.addColorStop(0.35, "rgba(0,0,0,0)");
+      g.fillStyle = sh; g.fill();
+      g.font = `700 ${25 * s}px ${'"Cascadia Mono","Consolas",monospace'}`;
+      g.fillStyle = "#17181b"; g.textAlign = "center"; g.textBaseline = "middle";
+      g.fillText(row.digits[d], bx + dw / 2, ry + 3 * s + dh * 0.53);
+    }
+    if (row.unit) {
+      g.font = `600 ${10 * s}px ${'"Helvetica Neue",Arial,sans-serif'}`;
+      g.fillStyle = "#77746c"; g.textAlign = "left"; g.textBaseline = "alphabetic";
+      g.fillText(row.unit, x + w - 20 * s, ry + 30 * s);
+    }
+  });
+  return c;
+}
+</script></body></html>

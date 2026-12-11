@@ -1,0 +1,447 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>html,body{margin:0;background:#000;overflow:hidden}canvas{display:block}</style>
+<script type="importmap">
+{ "imports": {
+  "three": "/three/build/three.module.js",
+  "three/addons/": "/three/examples/jsm/"
+} }
+</script>
+</head>
+<body><canvas id="c"></canvas>
+<script type="module">
+// Rhythm Game Show - frame 0. Flat vector material: candy stripes, one near-black
+// ink outline, flat fills, one hard offset shadow, no gradients or blur. The frame
+// is a still of a tempo grid: two toy mascots trade a call and an answer while the
+// judgement word lands on beat 8. Everything is Canvas 2D on an orthographic plane;
+// this style is 2D material, so no 3D is faked.
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+
+const W = 1280, H = 720;
+const p = new URLSearchParams(location.search);
+const t = Number(p.get("t") || 0);
+const set = p.get("set") || "/film/sets/demo-game-show.glb";
+
+// ---------------------------------------------------------------- palette
+// One set = one hue: tangerine ground, lighter tangerine stripes, darker tangerine
+// floor. Everything else is ink, cream and candy accents.
+const C = {
+  ground: "#FFB870", stripe: "#FFA85A", stripeHi: "#FFC994",
+  floor: "#EC8B4E", floorStripe: "#E17E43", floorDeep: "#D87539",
+  ink: "#241528", shadow: "#241528",
+  cream: "#FFF3DC", white: "#FFFFFF", yellow: "#FFD23F", yellowDeep: "#E8A81C",
+  pink: "#FF5C9E", pinkDeep: "#C93878", pinkPale: "#FFD9E6",
+  blue: "#4FA9E8", blueDeep: "#2C7FB8", bluePale: "#D8ECFA",
+  green: "#57D96B", red: "#FF4B4B", purple: "#8A6BFF",
+};
+
+const FONT_ROUND = '"Arial Rounded MT Bold","Trebuchet MS","Segoe UI",sans-serif';
+const FONT_DISPLAY = '"Arial Black","Segoe UI Black",Impact,sans-serif';
+const FONT_CJK = '"Microsoft YaHei","Noto Sans SC","PingFang SC",sans-serif';
+
+const cv = document.createElement("canvas"); cv.width = W; cv.height = H;
+const ctx = cv.getContext("2d");
+ctx.lineJoin = "round"; ctx.lineCap = "round";
+
+// ---------------------------------------------------------------- helpers
+function rr(x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+function fillPath(fill, stroke = C.ink, lw = 7) {
+  ctx.fillStyle = fill; ctx.fill();
+  if (stroke) { ctx.lineWidth = lw; ctx.strokeStyle = stroke; ctx.stroke(); }
+}
+// One hard shade: fill the silhouette in the shade colour, clip to it, then refill
+// shifted up-left. The leftover crescent is the only shading this look allows.
+function cel(pathFn, base, shade) {
+  ctx.save();
+  pathFn(); ctx.fillStyle = shade; ctx.fill();
+  ctx.save();
+  pathFn(); ctx.clip();
+  ctx.translate(-8, -9);
+  pathFn(); ctx.fillStyle = base; ctx.fill();
+  ctx.restore();
+  ctx.restore();
+}
+function txt(str, x, y, size, fill, o = {}) {
+  const { font = FONT_DISPLAY, align = "center", base = "middle", weight = 900,
+    strokeW = Math.max(3, size * 0.14), stroke = C.ink, shadow = null,
+    ox = 0, oy = 0, rot = 0, spacing = 0 } = o;
+  ctx.save();
+  ctx.translate(x, y);
+  if (rot) ctx.rotate(rot);
+  ctx.font = `${weight} ${size}px ${font}`;
+  ctx.textAlign = align; ctx.textBaseline = base;
+  ctx.letterSpacing = spacing + "px";
+  ctx.lineJoin = "round"; ctx.lineCap = "round";
+  if (shadow) {
+    ctx.lineWidth = strokeW; ctx.strokeStyle = stroke; ctx.strokeText(str, ox, oy);
+    ctx.fillStyle = shadow; ctx.fillText(str, ox, oy);
+  }
+  if (strokeW > 0) { ctx.lineWidth = strokeW; ctx.strokeStyle = stroke; ctx.strokeText(str, 0, 0); }
+  ctx.fillStyle = fill; ctx.fillText(str, 0, 0);
+  ctx.restore();
+}
+function hardCard(x, y, w, h, r, fill, off = 12, lw = 8) {
+  ctx.save(); ctx.translate(off, off + 1); rr(x, y, w, h, r); ctx.fillStyle = C.shadow; ctx.fill(); ctx.restore();
+  rr(x, y, w, h, r); fillPath(fill, C.ink, lw);
+}
+function starPath(cx, cy, spikes, ro, ri, rot = 0) {
+  ctx.beginPath();
+  for (let i = 0; i < spikes * 2; i++) {
+    const a = rot + (i * Math.PI) / spikes, r = i % 2 ? ri : ro;
+    const x = cx + Math.cos(a) * r, y = cy + Math.sin(a) * r;
+    i ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+  }
+  ctx.closePath();
+}
+function sparkle(x, y, r, fill) {
+  ctx.beginPath();
+  ctx.moveTo(x, y - r); ctx.lineTo(x + r * 0.26, y - r * 0.26);
+  ctx.lineTo(x + r, y); ctx.lineTo(x + r * 0.26, y + r * 0.26);
+  ctx.lineTo(x, y + r); ctx.lineTo(x - r * 0.26, y + r * 0.26);
+  ctx.lineTo(x - r, y); ctx.lineTo(x - r * 0.26, y - r * 0.26);
+  ctx.closePath(); fillPath(fill, C.ink, 4);
+}
+function note(x, y, size, fill, glyph = "♪", rot = 0) {
+  ctx.save(); ctx.translate(x, y); ctx.rotate(rot);
+  ctx.font = `${size}px ${FONT_ROUND}`; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+  ctx.lineWidth = Math.max(4, size * 0.15); ctx.strokeStyle = C.ink; ctx.lineJoin = "round";
+  ctx.strokeText(glyph, 0, 0);
+  ctx.fillStyle = fill; ctx.fillText(glyph, 0, 0);
+  ctx.restore();
+}
+function confetti(x, y, kind, col, rot, s = 1) {
+  ctx.save(); ctx.translate(x, y); ctx.rotate(rot); ctx.scale(s, s);
+  if (kind === "r") { rr(-13, -7, 26, 14, 4); fillPath(col, C.ink, 4); }
+  else if (kind === "t") {
+    ctx.beginPath(); ctx.moveTo(0, -14); ctx.lineTo(14, 10); ctx.lineTo(-14, 10); ctx.closePath();
+    fillPath(col, C.ink, 4);
+  } else { ctx.beginPath(); ctx.arc(0, 0, 9, 0, 7); fillPath(col, C.ink, 4); }
+  ctx.restore();
+}
+
+// ---------------------------------------------------------------- ground: tangerine stripes
+ctx.fillStyle = C.ground; ctx.fillRect(0, 0, W, H);
+ctx.save(); ctx.translate(W / 2, H / 2); ctx.rotate(-0.60);
+for (let x = -1600; x < 1600; x += 132) {
+  ctx.fillStyle = C.stripe; ctx.fillRect(x, -1100, 58, 2200);
+  ctx.fillStyle = C.stripeHi; ctx.fillRect(x + 58, -1100, 10, 2200);
+}
+ctx.restore();
+
+// ---------------------------------------------------------------- floor band
+ctx.fillStyle = C.floor; ctx.fillRect(0, 558, W, 162);
+ctx.save();
+ctx.beginPath(); ctx.rect(0, 558, W, 162); ctx.clip();
+ctx.translate(W / 2, H / 2); ctx.rotate(-0.60);
+for (let x = -1600; x < 1600; x += 132) {
+  ctx.fillStyle = C.floorStripe; ctx.fillRect(x, -1100, 44, 2200);
+}
+ctx.restore();
+ctx.fillStyle = C.floorDeep; ctx.fillRect(0, 558, W, 14);
+ctx.strokeStyle = C.ink; ctx.lineWidth = 9;
+ctx.beginPath(); ctx.moveTo(0, 558); ctx.lineTo(W, 558); ctx.stroke();
+
+// ---------------------------------------------------------------- judgement burst
+const JX = 640, JY = 182;
+ctx.save(); ctx.translate(JX, JY);
+for (let i = 0; i < 24; i++) {
+  const a = (i / 24) * Math.PI * 2;
+  const inner = i % 2 ? 236 : 208, outer = i % 2 ? 292 : 262;
+  ctx.beginPath();
+  ctx.moveTo(Math.cos(a) * inner, Math.sin(a) * inner * 0.58);
+  ctx.lineTo(Math.cos(a) * outer, Math.sin(a) * outer * 0.58);
+  ctx.lineWidth = i % 3 === 0 ? 13 : 7;
+  ctx.strokeStyle = i % 2 ? C.ink : C.cream;
+  ctx.stroke();
+}
+ctx.beginPath(); ctx.ellipse(0, 0, 244, 134, 0, 0, 7);
+ctx.lineWidth = 17; ctx.strokeStyle = C.ink; ctx.stroke();
+ctx.lineWidth = 6; ctx.strokeStyle = C.cream; ctx.stroke();
+starPath(0, 0, 16, 212, 152, 0.06); fillPath(C.pink, C.ink, 9);
+starPath(0, 0, 12, 170, 118, 0.18); fillPath(C.cream, C.ink, 8);
+ctx.restore();
+txt("PERFECT!", JX, JY + 2, 82, C.yellow, {
+  rot: -0.045, strokeW: 18, shadow: C.pink, ox: 9, oy: 11,
+});
+sparkle(392, 88, 20, C.cream); sparkle(896, 106, 16, C.cream);
+sparkle(356, 252, 13, C.yellow); sparkle(924, 250, 18, C.cream);
+
+// ---------------------------------------------------------------- speech bubbles
+function bubble(x, y, w, h, text, accent, tailX, tailY) {
+  const r = 26, bx = tailX - 25, bxe = tailX + 22, by = y + h - 3;
+  ctx.save(); ctx.translate(11, 13); ctx.fillStyle = C.shadow;
+  rr(x, y, w, h, r); ctx.fill();
+  ctx.beginPath(); ctx.moveTo(bx, by); ctx.lineTo(tailX, tailY + 12); ctx.lineTo(bxe, by); ctx.closePath(); ctx.fill();
+  ctx.restore();
+  ctx.beginPath(); ctx.moveTo(bx, by); ctx.lineTo(tailX, tailY + 12); ctx.lineTo(bxe, by); ctx.closePath();
+  fillPath(C.cream, C.ink, 7);
+  rr(x, y, w, h, r); fillPath(C.cream, C.ink, 7);
+  ctx.fillStyle = C.cream; ctx.fillRect(tailX - 23, y + h - 8, 46, 11);
+  ctx.beginPath(); ctx.moveTo(bx, by); ctx.lineTo(tailX, tailY + 12); ctx.lineTo(bxe, by);
+  ctx.lineWidth = 7; ctx.strokeStyle = C.ink; ctx.stroke();
+  txt(text, x + w / 2 - 3, y + h / 2 - 2, 54, accent, { strokeW: 11 });
+}
+function tag(x, y, w, text, fill, color) {
+  ctx.save(); ctx.translate(6, 7); rr(x, y, w, 28, 14); ctx.fillStyle = C.shadow; ctx.fill(); ctx.restore();
+  rr(x, y, w, 28, 14); fillPath(fill, C.ink, 5);
+  txt(text, x + w / 2, y + 15, 13, color, { font: FONT_ROUND, weight: 700, strokeW: 0, spacing: 1 });
+}
+bubble(58, 170, 252, 88, "HEY!", C.blue, 252, 300);
+bubble(968, 170, 252, 88, "HO!", C.pink, 1046, 304);
+tag(74, 146, 86, "CALL", C.blue, C.cream);
+tag(1120, 146, 98, "ANSWER", C.pink, C.cream);
+note(58, 292, 40, C.yellow, "♪", -0.25);
+note(1234, 292, 46, C.blue, "♫", 0.22);
+
+// ---------------------------------------------------------------- mascots
+function bean(cx, cy, w, h) {
+  const ww = w / 2;
+  ctx.beginPath();
+  ctx.moveTo(cx, cy - h * 0.52);
+  ctx.bezierCurveTo(cx + ww * 1.18, cy - h * 0.50, cx + ww * 0.99, cy + h * 0.29, cx + ww * 0.62, cy + h * 0.44);
+  ctx.bezierCurveTo(cx + ww * 0.32, cy + h * 0.55, cx - ww * 0.32, cy + h * 0.55, cx - ww * 0.62, cy + h * 0.44);
+  ctx.bezierCurveTo(cx - ww * 0.99, cy + h * 0.29, cx - ww * 1.18, cy - h * 0.50, cx, cy - h * 0.52);
+  ctx.closePath();
+}
+function arm(pts, base) {
+  ctx.beginPath(); ctx.moveTo(pts[0][0], pts[0][1]);
+  for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+  ctx.lineWidth = 33; ctx.strokeStyle = C.ink; ctx.stroke();
+  ctx.lineWidth = 19; ctx.strokeStyle = base; ctx.stroke();
+  const [hx, hy] = pts[pts.length - 1];
+  ctx.beginPath(); ctx.arc(hx, hy, 22, 0, 7); fillPath(base, C.ink, 7);
+  ctx.beginPath(); ctx.arc(hx + 13, hy - 5, 8, 0, 7); fillPath(base, C.ink, 4);
+}
+function mascot(o) {
+  const { cx, cy, w, h, body, shade, belly, bellyIcon, bellyInk, tagText, face, cheek } = o;
+  const floor = 554;
+  ctx.save();
+  ctx.beginPath(); ctx.ellipse(cx + 5, floor + 6, w * 0.52, 16, 0, 0, 7);
+  ctx.fillStyle = "rgba(36,21,40,0.20)"; ctx.fill();
+  for (const pts of o.arms) arm(pts, body);
+  cel(() => bean(cx, cy, w, h), body, shade);
+  bean(cx, cy, w, h); ctx.lineWidth = 8; ctx.strokeStyle = C.ink; ctx.stroke();
+  // stubby feet in front of the bean, so the body sits on them instead of melting
+  // into the floor line
+  for (const dx of [-w * 0.30, w * 0.30]) {
+    rr(cx + dx - 31, floor - 30, 62, 34, 16); fillPath(shade, C.ink, 7);
+  }
+  // belly patch
+  ctx.beginPath(); ctx.ellipse(cx, cy + h * 0.29, w * 0.33, h * 0.18, 0, 0, 7);
+  fillPath(belly, C.ink, 6);
+  txt(bellyIcon, cx, cy + h * 0.30, 38, bellyInk, { font: FONT_ROUND, strokeW: 4 });
+  // face
+  const ey = cy - h * 0.16;
+  for (const s of [-1, 1]) {
+    const ex = cx + face + s * 34;
+    ctx.beginPath(); ctx.ellipse(ex, ey, 14, 17, 0, 0, 7); fillPath(C.white, C.ink, 5);
+    ctx.beginPath(); ctx.arc(ex + Math.sign(face) * 4, ey + 3, 5.5, 0, 7); ctx.fillStyle = C.ink; ctx.fill();
+    ctx.beginPath(); ctx.arc(ex - 4, ey - 5, 3.2, 0, 7); ctx.fillStyle = C.white; ctx.fill();
+    ctx.beginPath(); ctx.arc(ex, ey - 20, 15, Math.PI * 1.13, Math.PI * 1.87);
+    ctx.lineWidth = 5; ctx.strokeStyle = C.ink; ctx.stroke();
+  }
+  ctx.beginPath(); ctx.arc(cx + face - 60, cy + 2, 10, 0, 7); fillPath(cheek, C.ink, 4);
+  ctx.beginPath(); ctx.arc(cx + face + 60, cy + 2, 10, 0, 7); fillPath(cheek, C.ink, 4);
+  // mouth
+  if (o.shout) {
+    ctx.beginPath(); ctx.ellipse(cx + face, cy + 10, 24, 27, 0, 0, 7); fillPath(C.ink, C.ink, 4);
+    ctx.beginPath(); ctx.ellipse(cx + face, cy + 24, 13, 9, 0, 0, 7); ctx.fillStyle = C.red; ctx.fill();
+    rr(cx + face - 18, cy - 6, 36, 8, 3); ctx.fillStyle = C.cream; ctx.fill();
+  } else {
+    ctx.beginPath(); ctx.ellipse(cx + face, cy + 11, 20, 16, 0, 0, 7); fillPath(C.ink, C.ink, 4);
+    ctx.beginPath(); ctx.ellipse(cx + face, cy + 18, 11, 6, 0, 0, 7); ctx.fillStyle = C.pink; ctx.fill();
+    rr(cx + face - 14, cy + 2, 28, 6, 3); ctx.fillStyle = C.cream; ctx.fill();
+  }
+  // name tag
+  const tx = cx + w * 0.37, ty = cy + h * 0.06;
+  ctx.save(); ctx.translate(tx, ty); ctx.rotate(0.08);
+  rr(-38, -14, 76, 28, 8); fillPath(C.cream, C.ink, 5);
+  txt(tagText, 0, 1, 15, C.ink, { font: FONT_ROUND, strokeW: 0, spacing: 1 });
+  ctx.restore();
+  // accessory
+  o.accessory(cx, cy, w, h);
+  ctx.restore();
+}
+function antenna(cx, cy, w, h) {
+  ctx.beginPath(); ctx.moveTo(cx, cy - h * 0.48); ctx.lineTo(cx - 5, cy - h * 0.63);
+  ctx.lineWidth = 9; ctx.strokeStyle = C.ink; ctx.stroke();
+  ctx.beginPath(); ctx.arc(cx - 6, cy - h * 0.66, 17, 0, 7); fillPath(C.pink, C.ink, 6);
+  ctx.beginPath(); ctx.arc(cx - 12, cy - h * 0.69, 5, 0, 7); ctx.fillStyle = C.cream; ctx.fill();
+  sparkle(cx + 26, cy - h * 0.70, 10, C.yellow);
+}
+function headphones(cx, cy, w, h) {
+  const hy = cy - h * 0.36;
+  ctx.beginPath(); ctx.arc(cx, hy, w * 0.44, Math.PI + 0.30, Math.PI * 2 - 0.30);
+  ctx.lineWidth = 17; ctx.strokeStyle = C.ink; ctx.stroke();
+  ctx.lineWidth = 8; ctx.strokeStyle = C.yellow; ctx.stroke();
+  for (const s of [-1, 1]) {
+    ctx.beginPath(); ctx.arc(cx + s * w * 0.44, hy + 12, 22, 0, 7); fillPath(C.yellow, C.ink, 6);
+    ctx.beginPath(); ctx.arc(cx + s * w * 0.44, hy + 12, 9, 0, 7); fillPath(C.pinkDeep, C.ink, 4);
+  }
+}
+mascot({
+  cx: 330, cy: 424, w: 180, h: 236, face: 8,
+  body: "#63CFF5", shade: "#2E9BCB", belly: C.yellow, bellyIcon: "♪", bellyInk: C.ink,
+  tagText: "PIP", cheek: C.pinkPale, shout: true, accessory: antenna,
+  arms: [
+    [[260, 418], [204, 372], [184, 274]],
+    [[400, 418], [456, 376], [472, 276]],
+  ],
+});
+mascot({
+  cx: 950, cy: 444, w: 202, h: 208, face: -8,
+  body: "#FF7BB2", shade: "#C94179", belly: C.cream, bellyIcon: "★", bellyInk: C.pink,
+  tagText: "MOMO", cheek: "#FFB3D0", shout: false, accessory: headphones,
+  arms: [
+    [[880, 438], [826, 428], [790, 452]],
+    [[1020, 438], [1078, 374], [1090, 294]],
+  ],
+});
+// beat sparks at the calling hands
+for (const [x, y, a] of [[184, 274, -0.6], [472, 276, 0.5], [1090, 294, 0.9]]) {
+  ctx.save(); ctx.translate(x, y); ctx.rotate(a);
+  for (let i = 0; i < 3; i++) {
+    ctx.beginPath(); ctx.arc(0, 0, 34 + i * 10, -0.8, 0.35);
+    ctx.lineWidth = 5; ctx.strokeStyle = C.cream; ctx.stroke();
+  }
+  ctx.restore();
+  sparkle(x + 30, y - 22, 10, C.yellow);
+}
+
+// ---------------------------------------------------------------- tempo grid / beat strip
+const BX = 170, BY = 590, BW = 940, BH = 86;
+hardCard(BX, BY, BW, BH, 20, C.cream, 12, 8);
+rr(BX + 18, BY + 16, 140, 54, 14); fillPath(C.yellow, C.ink, 6);
+txt("BPM", BX + 34, BY + 33, 13, C.ink, { font: FONT_ROUND, weight: 700, align: "left", strokeW: 0, spacing: 2 });
+txt("128", BX + 31, BY + 57, 30, C.ink, { font: FONT_DISPLAY, align: "left", strokeW: 0 });
+const CX0 = BX + 176, CW = 91, CY0 = BY + 10, CH = BH - 20;
+for (let i = 0; i < 8; i++) {
+  const x = CX0 + i * CW;
+  ctx.fillStyle = i % 2 ? "#FFF3DC" : "#FFE7C4";
+  if (i === 7) ctx.fillStyle = C.pinkPale;
+  ctx.fillRect(x, CY0, CW, CH);
+  ctx.fillStyle = i < 4 ? C.blue : C.pink;
+  ctx.fillRect(x, CY0 + CH - 6, CW, 6);
+  if (i > 0) { ctx.beginPath(); ctx.moveTo(x, CY0); ctx.lineTo(x, CY0 + CH); ctx.lineWidth = 4; ctx.strokeStyle = C.ink; ctx.stroke(); }
+  txt(String(i + 1), x + CW / 2, BY + 23, 12, C.ink, { font: FONT_ROUND, weight: 700, strokeW: 0 });
+}
+for (let i = 0; i < 8; i++) {
+  const x = CX0 + i * CW + CW / 2, y = BY + 56;
+  if (i === 0 || i === 2) { starPath(x, y, 4, 15, 6, 0.2); fillPath(C.blue, C.ink, 5); }
+  else if (i === 4 || i === 5) { ctx.beginPath(); ctx.arc(x, y, 12, 0, 7); fillPath(C.pink, C.ink, 5); }
+  else if (i === 6) { ctx.beginPath(); ctx.arc(x, y, 7, 0, 7); fillPath(C.cream, C.ink, 5); }
+  else if (i === 7) { starPath(x, y, 7, 24, 10, 0.1); fillPath(C.yellow, C.ink, 6); }
+  else { ctx.beginPath(); ctx.arc(x, y, 6, 0, 7); ctx.fillStyle = C.ink; ctx.fill(); }
+}
+// playhead on beat 8
+const PHX = CX0 + 7 * CW;
+ctx.beginPath(); ctx.moveTo(PHX - 14, BY + 4); ctx.lineTo(PHX - 14, BY + BH + 4);
+ctx.lineTo(PHX + 14, BY + BH + 4); ctx.lineTo(PHX + 14, BY + 4); ctx.closePath();
+fillPath(C.pink, C.ink, 5);
+ctx.beginPath(); ctx.moveTo(PHX, BY - 18); ctx.lineTo(PHX - 13, BY + 2); ctx.lineTo(PHX + 13, BY + 2); ctx.closePath();
+fillPath(C.pink, C.ink, 5);
+sparkle(PHX + 4, BY + 66, 12, C.cream);
+
+// ---------------------------------------------------------------- round card
+hardCard(30, 26, 356, 110, 22, C.yellow, 13, 8);
+ctx.beginPath(); ctx.arc(88, 81, 38, 0, 7); fillPath(C.cream, C.ink, 6);
+txt("1", 88, 84, 54, C.ink, { strokeW: 0 });
+txt("ROUND", 140, 56, 15, C.ink, { font: FONT_ROUND, weight: 700, align: "left", strokeW: 0, spacing: 3 });
+txt("拍手回合", 140, 85, 34, C.ink, { font: FONT_CJK, align: "left", strokeW: 0 });
+txt("CLAP TOGETHER", 140, 113, 13, C.ink, { font: FONT_ROUND, weight: 700, align: "left", strokeW: 0, spacing: 1 });
+ctx.beginPath(); ctx.arc(358, 44, 27, 0, 7); fillPath(C.pink, C.ink, 6);
+txt("4/4", 358, 46, 17, C.cream, { weight: 900, strokeW: 0 });
+sparkle(46, 150, 10, C.cream);
+
+// ---------------------------------------------------------------- scoreboard
+hardCard(894, 26, 356, 110, 22, C.cream, 13, 8);
+txt("SCORE", 920, 56, 14, C.ink, { font: FONT_ROUND, weight: 700, align: "left", strokeW: 0, spacing: 2 });
+txt("024680", 918, 92, 36, C.ink, { align: "left", strokeW: 0 });
+ctx.beginPath(); ctx.moveTo(1070, 46); ctx.lineTo(1070, 116);
+ctx.lineWidth = 4; ctx.strokeStyle = C.ink; ctx.stroke();
+txt("COMBO", 1092, 56, 14, C.ink, { font: FONT_ROUND, weight: 700, align: "left", strokeW: 0, spacing: 2 });
+txt("×12", 1089, 94, 38, C.pink, { align: "left", strokeW: 5 });
+starPath(1216, 78, 5, 15, 6, 0); fillPath(C.yellow, C.ink, 4);
+
+// ---------------------------------------------------------------- foreground candy
+confetti(66, 232, "t", C.cream, 0.4, 0.9);
+confetti(1214, 224, "c", C.yellow, 0);
+confetti(1148, 520, "r", C.pink, -0.3, 0.9);
+confetti(136, 520, "c", C.blue, 0);
+confetti(78, 636, "r", C.yellow, 0.7, 0.9);
+confetti(1226, 620, "t", C.blue, -0.5, 0.9);
+note(106, 470, 44, C.pink, "♫", -0.18);
+note(1182, 476, 40, C.yellow, "♪", 0.2);
+sparkle(608, 352, 12, C.cream);
+sparkle(666, 338, 8, C.yellow);
+
+// ---------------------------------------------------------------- telop subtitle
+txt("跟着节拍，一起拍！", 640, 700, 24, C.cream, { font: FONT_CJK, strokeW: 5 });
+note(492, 700, 24, C.yellow, "♪", -0.15);
+note(788, 700, 24, C.yellow, "♫", 0.15);
+
+// ---------------------------------------------------------------- film stage
+const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById("c"), antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1); renderer.setSize(W, H, false);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.NoToneMapping;
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(C.ground);
+const camera = new THREE.OrthographicCamera(-8, 8, 4.5, -4.5, 0.1, 100);
+camera.position.set(0, 0, 8);
+
+const tex = new THREE.CanvasTexture(cv);
+tex.colorSpace = THREE.SRGBColorSpace;
+tex.minFilter = THREE.LinearFilter; tex.magFilter = THREE.LinearFilter; tex.generateMipmaps = false;
+const stageArt = new THREE.Mesh(
+  new THREE.PlaneGeometry(16, 9),
+  new THREE.MeshBasicMaterial({ map: tex, toneMapped: false, depthTest: false, depthWrite: false })
+);
+stageArt.position.z = 0; stageArt.renderOrder = 2;
+scene.add(stageArt);
+
+new GLTFLoader().load(set, (gltf) => {
+  gltf.scene.traverse((o) => {
+    if (!o.isMesh) return;
+    o.material = new THREE.MeshBasicMaterial({ color: 0xFFB870, depthWrite: false });
+    o.renderOrder = -10;
+  });
+  gltf.scene.position.z = -1.2;
+  scene.add(gltf.scene);
+  finish();
+}, undefined, (err) => {
+  document.title = "LOAD FAILED: " + err.message;
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${err.message}</pre>`);
+});
+
+function finish() {
+  renderer.render(scene, camera);
+  const url = renderer.domElement.toDataURL("image/png");
+  const div = document.createElement("div");
+  div.id = "frame"; div.textContent = url;
+  document.body.appendChild(div);
+  const gl = renderer.getContext();
+  const bw = gl.drawingBufferWidth, bh = gl.drawingBufferHeight;
+  const buf = new Uint8Array(bw * bh * 4);
+  gl.readPixels(0, 0, bw, bh, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+  let sum = 0, clip = 0, dark = 0;
+  for (let i = 0; i < buf.length; i += 4) {
+    const lum = (0.2126 * buf[i] + 0.7152 * buf[i + 1] + 0.0722 * buf[i + 2]) / 255;
+    sum += lum;
+    if (buf[i] > 250 && buf[i + 1] > 250 && buf[i + 2] > 250) clip += 1;
+    if (lum < 8 / 255) dark += 1;
+  }
+  const n = bw * bh;
+  document.title = `t=${t} mean:${(sum / n).toFixed(4)} clip:${(clip / n).toFixed(4)} dark:${(dark / n).toFixed(4)}`;
+}
+</script></body></html>

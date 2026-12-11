@@ -1,0 +1,34 @@
+# One-Bit Dither, frame 0. A stone pier at first light, drawn in two inks.
+# Sculta is Z-up: the deck is thin in z, the pier runs along +y, the camera sits at -y.
+# Every surface here exists so the dither has something to ride and a shadow to cut.
+sea  = box(190, 170, 0.4) | align("z","min",-0.95) | mat("sea", color=(0.052,0.056,0.064), metallic=0, roughness=0.72)
+deck = box(8, 45, 1.25) | align("z","max",0.7) | mat("stone", color=(0.66,0.64,0.60), metallic=0, roughness=0.93)
+kerb_l = box(0.45, 45, 0.22) | align("z","min",0.7) | align("x","min",-4) | mat("kerb", color=(0.42,0.41,0.39), metallic=0, roughness=0.93)
+kerb_r = box(0.45, 45, 0.22) | align("z","min",0.7) | align("x","max", 4) | mat("kerb", color=(0.42,0.41,0.39), metallic=0, roughness=0.93)
+# railing: one post every four metres, a top rail and a mid rail. Near-black against the sky.
+post = box(0.16, 0.16, 1.10) | mat("iron", color=(0.075,0.078,0.085), metallic=0.25, roughness=0.62)
+inst(post, at=[(-3.75,-18,1.25),(-3.75,-14,1.25),(-3.75,-10,1.25),(-3.75,-6,1.25),(-3.75,-2,1.25),(-3.75,2,1.25),(-3.75,6,1.25),(-3.75,10,1.25),(-3.75,14,1.25),(-3.75,18,1.25)], name="posts_l")
+inst(post, at=[( 3.75,-18,1.25),( 3.75,-14,1.25),( 3.75,-10,1.25),( 3.75,-6,1.25),( 3.75,-2,1.25),( 3.75,2,1.25),( 3.75,6,1.25),( 3.75,10,1.25),( 3.75,14,1.25),( 3.75,18,1.25)], name="posts_r")
+rail = box(0.13, 40, 0.11) | mat("iron", color=(0.075,0.078,0.085), metallic=0.25, roughness=0.62)
+inst(rail, at=[(-3.75,-0.4,1.82),(3.75,-0.4,1.82),(-3.75,-0.4,1.30),(3.75,-0.4,1.30)], name="rails")
+# the lighthouse: base, tapered shaft (two drums), gallery, dark lantern with one lit band, cap, mast
+lbase = cyl(3.75, 2.0) | move(0, 15.5, 1.0) | mat("tower", color=(0.19,0.19,0.20), metallic=0, roughness=0.9)
+lshaft_lo = cyl(2.75, 5.2) | move(0, 15.5, 4.6) | mat("tower", color=(0.19,0.19,0.20), metallic=0, roughness=0.9)
+lshaft_hi = cyl(2.45, 4.8) | move(0, 15.5, 9.6) | mat("tower", color=(0.19,0.19,0.20), metallic=0, roughness=0.9)
+gallery = cyl(3.25, 0.28) | move(0, 15.5, 12.14) | mat("iron", color=(0.09,0.09,0.10), metallic=0.2, roughness=0.6)
+lantern = cyl(1.85, 1.75) | move(0, 15.5, 13.16) | mat("lantern", color=(0.10,0.10,0.11), metallic=0.2, roughness=0.5)
+glow = cyl(1.90, 0.62) | move(0, 15.5, 13.18) | mat("glow", color=(1.0,0.98,0.92), metallic=0, roughness=0.4, emissive=(1.0,0.97,0.88), emissive_strength=6.0)
+cap = cyl(2.30, 0.55) | move(0, 15.5, 14.30) | mat("iron", color=(0.075,0.078,0.085), metallic=0.2, roughness=0.6)
+mast = cyl(0.09, 1.5) | move(0, 15.5, 15.30) | mat("iron", color=(0.075,0.078,0.085), metallic=0.2, roughness=0.6)
+door = box(1.15, 0.18, 2.15) | align("z","min",0.7) | move(0, 12.72, 0) | mat("iron", color=(0.075,0.078,0.085), metallic=0.2, roughness=0.62)
+# a keeper's hut on the left, roof slab and a dark doorway facing the camera
+hut = box(2.9, 3.2, 2.25) | align("z","min",0.7) | move(-2.35, 4.5, 0) | mat("hut", color=(0.30,0.29,0.28), metallic=0, roughness=0.92)
+hut_roof = box(3.25, 3.55, 0.20) | align("z","min",2.95) | move(-2.35, 4.5, 0) | mat("iron", color=(0.075,0.078,0.085), metallic=0.2, roughness=0.6)
+hut_door = box(0.95, 0.10, 1.65) | align("z","min",0.7) | move(-2.35, 2.86, 0) | mat("door", color=(0.045,0.045,0.05), metallic=0, roughness=0.8)
+# cargo: two crates and a barrel, right of the walkway, close enough to read as foreground
+crate = box(1.10, 1.10, 1.10) | align("z","min",0.7) | move(3.10, -3.5, 0) | mat("crate", color=(0.36,0.35,0.33), metallic=0, roughness=0.9)
+crate2 = box(0.92, 0.92, 0.92) | align("z","min",0.7) | move(2.95, -5.6, 0) | mat("crate", color=(0.36,0.35,0.33), metallic=0, roughness=0.9)
+barrel = cyl(0.56, 1.30) | move(3.20, -7.9, 1.35) | mat("barrel", color=(0.27,0.27,0.26), metallic=0.1, roughness=0.8)
+# a leaning plank and a mooring bollard give the near frame two diagonals
+plank = box(0.28, 3.4, 0.10) | move(-2.9, -11.5, 1.55) | mat("plank", color=(0.44,0.42,0.38), metallic=0, roughness=0.92)
+bollard = cyl(0.30, 0.95) | move(-3.35, -16.5, 1.17) | mat("iron", color=(0.075,0.078,0.085), metallic=0.2, roughness=0.6)

@@ -1,0 +1,6 @@
+# Transit Map, frame 0. A printed schematic lying on a dark table.
+# Sculta is Z-up: the sheet is wide in x and y and thin in z, the table a thick slab
+# under it. web/stage.html inks the map onto a plane just above the sheet and
+# photographs it with a real perspective camera, one raking light, shallow focus.
+table = box(40, 40, 0.5) | align("z","max",-0.06) | mat("table", color=(0.055,0.040,0.030), metallic=0.0, roughness=0.62)
+sheet = box(12.6, 9.0, 0.06) | align("z","max",0) | mat("paper_sheet", color=(0.949,0.914,0.850), metallic=0.0, roughness=0.95)

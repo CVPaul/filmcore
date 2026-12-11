@@ -1,0 +1,524 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>html,body{margin:0;background:#F2ECE0;overflow:hidden}canvas{display:block}</style>
+<script type="importmap">
+{ "imports": {
+  "three": "/three/build/three.module.js",
+  "three/addons/": "/three/examples/jsm/"
+} }
+</script>
+</head>
+<body><canvas id="c"></canvas>
+<script type="module">
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+
+// ---------------------------------------------------------------------------
+// Assembly-Line Diagram, frame 0. A teapot cut open in flat front elevation:
+// two floors of work stations, numbered plaques, tiny workers, and pipes whose
+// colour is the legend. Everything is vector ink and flat colour, printed by
+// hand on Canvas 2D and carried exactly 1:1 by an orthographic camera. The
+// Sculta GLB is the printed sheet underneath, not a 3D subject.
+// ---------------------------------------------------------------------------
+const W = 1280, H = 720;
+const p = new URLSearchParams(location.search);
+const t = Number(p.get("t") || 0);
+const set = p.get("set") || "/film/sets/demo-assembly-line-diagram.glb";
+
+// Palette A "Night Shift", as specified: paper, ink, one indigo ground,
+// pale walls, coral body, then teal / ochre / vermilion as the three goods.
+const PAPER = "#F2ECE0", INK = "#1D2030", GROUND = "#24345A", WALL = "#FBF7EE",
+      BODY = "#EE9F87", RED = "#E04A2F", OCH = "#F3B23A", TEAL = "#2E8D87",
+      CARD = "#F8F0DF", SHADOW = "#D8C8AE";
+const REG = 1.25;                        // one misregistration for every colour plate
+const DISP = (px) => `900 ${px}px Impact, "Arial Narrow", Haettenschweiler, sans-serif`;
+const GROT = (px, w = 800) => `${w} ${px}px "Arial Narrow", Arial, sans-serif`;
+const CJK = (px, w = 700) => `${w} ${px}px "Microsoft YaHei", "Noto Sans SC", sans-serif`;
+
+// deterministic paper and grain
+let seed = 0x5eed1eaf;
+function rand() { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; }
+
+const page = document.createElement("canvas"); page.width = W; page.height = H;
+const g = page.getContext("2d");
+g.lineJoin = "round"; g.lineCap = "round";
+
+// --- print primitives -------------------------------------------------------
+function rr(x, y, w, h, r) {
+  g.beginPath(); g.moveTo(x + r, y);
+  g.lineTo(x + w - r, y); g.quadraticCurveTo(x + w, y, x + w, y + r);
+  g.lineTo(x + w, y + h - r); g.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  g.lineTo(x + r, y + h); g.quadraticCurveTo(x, y + h, x, y + h - r);
+  g.lineTo(x, y + r); g.quadraticCurveTo(x, y, x + r, y); g.closePath();
+}
+const rect = (x, y, w, h) => { g.beginPath(); g.rect(x, y, w, h); };
+const circ = (cx, cy, r) => { g.beginPath(); g.arc(cx, cy, r, 0, Math.PI * 2); };
+// Fill a plate slightly off its ink; the path is rebuilt inside the transform.
+function fillOff(fn, color, off = REG) {
+  g.save(); g.translate(off, off * 0.78); fn(); g.fillStyle = color; g.fill(); g.restore();
+}
+function pen(fn, lw = 3, color = INK) {
+  g.save(); g.lineWidth = lw; g.strokeStyle = color; fn(); g.stroke(); g.restore();
+}
+function shape(fn, fill, lw = 3, off = REG) { if (fill) fillOff(fn, fill, off); pen(fn, lw); }
+function shadow(fn, dx = 16, dy = 14) {
+  g.save(); g.translate(dx, dy); fn(); g.fillStyle = SHADOW; g.fill(); g.restore();
+}
+function txt(str, x, y, font, color = INK, align = "left", bas = "alphabetic") {
+  g.save(); g.font = font; g.fillStyle = color; g.textAlign = align; g.textBaseline = bas;
+  g.fillText(str, x, y); g.restore();
+}
+function mix(hex, to, k) {
+  const a = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+  const b = [1, 3, 5].map((i) => parseInt(to.slice(i, i + 2), 16));
+  return "#" + a.map((v, i) => Math.round(v + (b[i] - v) * k).toString(16).padStart(2, "0")).join("");
+}
+
+// --- paper ------------------------------------------------------------------
+g.fillStyle = PAPER; g.fillRect(0, 0, W, H);
+for (let i = 0; i < 900; i++) {
+  const x = rand() * W, y = rand() * H, a = 0.015 + rand() * 0.05, l = 6 + rand() * 90;
+  const ang = (rand() - 0.5) * 0.22;
+  g.strokeStyle = rand() > 0.45 ? `rgba(255,252,244,${a})` : `rgba(128,108,80,${a * 0.8})`;
+  g.lineWidth = 0.5 + rand() * 0.7;
+  g.beginPath(); g.moveTo(x, y); g.lineTo(x + Math.cos(ang) * l, y + Math.sin(ang) * l); g.stroke();
+}
+// registration marks, the only marks outside the picture
+g.strokeStyle = "rgba(29,32,48,0.22)"; g.lineWidth = 1;
+for (const [x, y] of [[24, 24], [W - 24, 24], [24, H - 24]]) {
+  g.beginPath(); g.arc(x, y, 5, 0, Math.PI * 2); g.stroke();
+  g.beginPath(); g.moveTo(x - 9, y); g.lineTo(x + 9, y); g.moveTo(x, y - 9); g.lineTo(x, y + 9); g.stroke();
+}
+
+// --- teapot silhouette ------------------------------------------------------
+// Outer body: the factory wall. The 52 px band between outer and inner is the
+// body; where the intake and output cross it, the wall breaks and gets ink caps.
+const potOuter = () => {
+  g.beginPath(); g.moveTo(364, 644);
+  g.quadraticCurveTo(320, 644, 320, 600); g.lineTo(320, 330);
+  g.quadraticCurveTo(320, 240, 390, 220);
+  g.lineTo(520, 200); g.quadraticCurveTo(580, 190, 620, 180);
+  g.quadraticCurveTo(670, 190, 730, 200);
+  g.lineTo(860, 220); g.quadraticCurveTo(920, 240, 920, 330);
+  g.lineTo(920, 600); g.quadraticCurveTo(920, 644, 876, 644); g.closePath();
+};
+const potInner = () => {
+  g.beginPath(); g.moveTo(392, 604);
+  g.quadraticCurveTo(368, 604, 368, 580); g.lineTo(368, 340);
+  g.quadraticCurveTo(368, 292, 420, 278);
+  g.quadraticCurveTo(500, 254, 560, 242);
+  g.quadraticCurveTo(592, 234, 620, 224);
+  g.quadraticCurveTo(650, 234, 690, 244);
+  g.quadraticCurveTo(760, 260, 822, 280);
+  g.quadraticCurveTo(872, 296, 872, 344);
+  g.lineTo(872, 580); g.quadraticCurveTo(872, 604, 848, 604); g.closePath();
+};
+const spoutOuter = () => {
+  g.beginPath(); g.moveTo(898, 386);
+  g.quadraticCurveTo(985, 350, 1054, 298);
+  g.lineTo(1068, 320); g.quadraticCurveTo(985, 392, 902, 472); g.closePath();
+};
+const spoutInner = () => {
+  g.beginPath(); g.moveTo(910, 408);
+  g.quadraticCurveTo(982, 376, 1038, 316);
+  g.lineTo(1048, 328); g.quadraticCurveTo(982, 394, 910, 454); g.closePath();
+};
+const handle = () => { g.beginPath(); g.arc(340, 452, 90, Math.PI * 0.52, Math.PI * 1.48); };
+
+// shadow, handle, body, cut, spout
+shadow(potOuter, 18, 14);
+g.save(); g.translate(18, 14); g.strokeStyle = SHADOW; g.lineWidth = 54; handle(); g.stroke(); g.restore();
+
+// handle drawn first so the body covers its roots
+pen(handle, 58); // ink outer
+g.save(); g.translate(REG, REG * 0.78); g.lineWidth = 50; g.strokeStyle = BODY; handle(); g.stroke(); g.restore();
+// body plate and its dark cut
+shape(potOuter, BODY, 4.5);
+shape(potInner, GROUND, 3.5, 0);
+// lid knob
+circ(690, 168, 15); fillOff(() => circ(690, 168, 15), BODY); pen(() => circ(690, 168, 15), 3);
+rect(682, 168, 16, 12); fillOff(() => rect(682, 168, 16, 12), BODY); pen(() => rect(682, 168, 16, 12), 2.5);
+// lid seam, so the dome reads as a lid
+pen(() => { g.beginPath(); g.moveTo(500, 214); g.quadraticCurveTo(620, 194, 742, 214); }, 1.8);
+pen(() => { g.beginPath(); g.moveTo(560, 205); g.lineTo(548, 199); }, 1.4);
+// spout: a cut channel with body walls on both sides
+shape(spoutOuter, BODY, 4);
+shape(spoutInner, GROUND, 3, 0);
+
+// --- cut-away structure -----------------------------------------------------
+// floor slab between the two floors, with rivets
+const slab = () => rect(368, 420, 504, 26);
+flashSlab();
+function flashSlab() {
+  slab(); g.fillStyle = BODY; g.fill();
+  // misregistered body plate over the wall fill
+  g.save(); g.translate(REG, REG * 0.78); slab(); g.fillStyle = BODY; g.fill(); g.restore();
+  pen(slab, 2.6);
+  g.strokeStyle = "rgba(29,32,48,0.55)"; g.lineWidth = 1.2;
+  for (let x = 388; x < 862; x += 26) { g.beginPath(); g.arc(x, 433, 2, 0, Math.PI * 2); g.stroke(); }
+}
+// two steel trestles in the dark gaps, and a base rail
+for (const x of [385, 612]) {
+  rect(x - 3, 446, 6, 138); g.fillStyle = WALL; g.fill(); pen(() => rect(x - 3, 446, 6, 138), 1.6);
+  rect(x - 10, 446, 20, 5); g.fillStyle = WALL; g.fill(); pen(() => rect(x - 10, 446, 20, 5), 1.4);
+}
+const rail = () => rect(374, 590, 492, 6);
+rail(); g.fillStyle = BODY; g.fill(); pen(rail, 2);
+g.strokeStyle = "rgba(29,32,48,0.5)"; g.lineWidth = 1.1;
+for (let x = 390; x < 860; x += 30) { g.beginPath(); g.arc(x, 593, 1.8, 0, Math.PI * 2); g.stroke(); }
+
+// wall breaks: the intake in the lid and the output through the right wall.
+// Painted before the pipes so the goods, not the dark, are what crosses them.
+rect(676, 184, 48, 64); g.fillStyle = GROUND; g.fill();
+pen(() => { g.beginPath(); g.moveTo(676, 184); g.lineTo(724, 184); }, 3);
+rect(866, 426, 40, 50); g.fillStyle = GROUND; g.fill();
+pen(() => { g.beginPath(); g.moveTo(868, 426); g.lineTo(868, 476); }, 2.6);
+pen(() => { g.beginPath(); g.moveTo(904, 428); g.lineTo(904, 474); }, 2.6);
+
+// --- pipes: colour is the legend -------------------------------------------
+function pipePath(pts) { g.beginPath(); g.moveTo(pts[0][0], pts[0][1]); for (let i = 1; i < pts.length; i++) g.lineTo(pts[i][0], pts[i][1]); }
+function flange(x, y, ang, w, color) {
+  g.save(); g.translate(x, y); g.rotate(ang);
+  const bar = () => { g.beginPath(); g.rect(-5, -w / 2 - 7, 10, w + 14); };
+  fillOff(bar, color); bar(); g.lineWidth = 2.2; g.strokeStyle = INK; g.stroke();
+  g.restore();
+}
+function pipe(pts, w, color, flanges = []) {
+  g.save(); g.lineWidth = w + 7; g.strokeStyle = INK; pipePath(pts); g.stroke(); g.restore();
+  g.save(); g.translate(REG, REG * 0.78); g.lineWidth = w; g.strokeStyle = color; pipePath(pts); g.stroke(); g.restore();
+  // highlight stripe, offset up-left and kept inside the pipe
+  g.save(); g.translate(-w * 0.16, -w * 0.18); g.lineWidth = Math.max(2, w * 0.2);
+  g.strokeStyle = mix(color, "#FFFFFF", 0.5); g.lineCap = "butt"; pipePath(pts); g.stroke(); g.restore();
+  for (const f of flanges) flange(f[0], f[1], f[2] ?? 0, w, color);
+}
+// intake: down through the lid, then left into station 1
+pipe([[700, 202], [700, 268], [500, 268], [500, 305]], 20, TEAL, [[700, 232, Math.PI / 2]]);
+// 1 -> 2 cut leaves
+pipe([[590, 350], [640, 350]], 16, TEAL, [[615, 350, Math.PI / 2]]);
+// 2 -> 3 withered leaf: down through the slab and left
+pipe([[730, 416], [730, 433], [500, 433], [500, 451]], 16, OCH, [[610, 433, Math.PI / 2]]);
+// 3 -> 4 rolled leaf
+pipe([[590, 506], [640, 506]], 16, OCH, [[615, 506, Math.PI / 2]]);
+// 4 -> the spout, and out of the building
+pipe([[812, 530], [860, 530], [860, 452], [900, 450], [975, 390], [1041, 330]], 18, RED,
+  [[838, 530, Math.PI / 2], [952, 404, -0.6]]);
+
+// --- stations ---------------------------------------------------------------
+function leaf(x, y, s, rot, color, lw = 1.4) {
+  g.save(); g.translate(x, y); g.rotate(rot);
+  const leafPath = () => { g.beginPath(); g.moveTo(0, -s); g.quadraticCurveTo(s * 0.85, 0, 0, s); g.quadraticCurveTo(-s * 0.85, 0, 0, -s); g.closePath(); };
+  fillOff(leafPath, color, 0.7); leafPath(); g.lineWidth = lw; g.strokeStyle = INK; g.stroke();
+  g.beginPath(); g.moveTo(0, -s * 0.7); g.lineTo(0, s * 0.7); g.lineWidth = lw * 0.65; g.strokeStyle = INK; g.stroke();
+  g.restore();
+}
+function lamp(cx, top) {
+  pen(() => { g.beginPath(); g.moveTo(cx, top); g.lineTo(cx, top + 10); }, 1.4);
+  const shade = () => { g.beginPath(); g.moveTo(cx - 9, top + 10); g.lineTo(cx + 9, top + 10); g.lineTo(cx + 5, top + 17); g.lineTo(cx - 5, top + 17); g.closePath(); };
+  fillOff(shade, CARD, 0.7); shade(); g.lineWidth = 1.5; g.strokeStyle = INK; g.stroke();
+}
+function worker(x, y, o = {}) {
+  const s = (o.h ?? 34) / 34, cap = o.cap ?? BODY;
+  g.save(); g.translate(x, y);
+  const hip = -11 * s, sho = -22 * s;
+  // legs
+  g.strokeStyle = INK; g.lineWidth = 2 * s; g.beginPath();
+  if (o.sit) {
+    g.moveTo(-3 * s, hip); g.lineTo(7 * s, hip - 1 * s); g.lineTo(7 * s, 0);
+    g.moveTo(2 * s, hip); g.lineTo(10 * s, hip + 1 * s); g.lineTo(10 * s, 0);
+  } else {
+    g.moveTo(-3 * s, hip); g.lineTo(-5 * s, 0);
+    g.moveTo(3 * s, hip); g.lineTo(6 * s, 0);
+  }
+  g.stroke();
+  // coat
+  const coat = () => { g.beginPath(); g.moveTo(-6 * s, sho); g.lineTo(6 * s, sho); g.lineTo(5 * s, hip + 2 * s); g.lineTo(-5 * s, hip + 2 * s); g.closePath(); };
+  fillOff(coat, WALL, 0.7); pen(coat, 1.8 * s);
+  // head and cap; no face, ever
+  const headY = o.doze ? sho - 3.5 * s : sho - 5 * s;
+  circ(0, headY, 4.4 * s); g.fillStyle = WALL; g.fill(); pen(() => circ(0, headY, 4.4 * s), 1.8 * s);
+  const capPath = () => { g.beginPath(); g.arc(0, headY - 0.7 * s, 4.7 * s, Math.PI, Math.PI * 2); g.closePath(); };
+  fillOff(capPath, cap, 0.6); capPath(); g.fillStyle = cap; g.fill(); pen(capPath, 1.5 * s);
+  // arms as easy hand targets, elbows bending downwards
+  const hands = o.hands ?? [[-6 * s, hip - 2 * s], [6 * s, hip - 2 * s]];
+  g.strokeStyle = INK; g.lineWidth = 1.8 * s;
+  const sh = [[-4.5 * s, sho + 2 * s, hands[0]], [4.5 * s, sho + 2 * s, hands[1]]];
+  for (const [sx, sy, [hx, hy]] of sh) {
+    g.beginPath(); g.moveTo(sx, sy);
+    g.lineTo((sx + hx) / 2 + (hx > sx ? 2.6 : -2.6) * s, (sy + hy) / 2 + 2 * s);
+    g.lineTo(hx, hy); g.stroke();
+    circ(hx, hy, 1.5 * s); g.fillStyle = WALL; g.fill(); g.lineWidth = 1.2 * s; g.strokeStyle = INK; g.stroke();
+  }
+  g.restore();
+}
+function plaque(cx, topY, n, en, zh) {
+  const w = 170, h = 30, x = cx - w / 2;
+  shadow(() => rr(x, topY, w, h, 4), 5, 5);
+  rr(x, topY, w, h, 4); g.fillStyle = CARD; g.fill(); pen(() => rr(x, topY, w, h, 4), 2.2);
+  // numbered station circle: ochre, ink edge, filled because the line is running
+  circ(x + 15, topY + h / 2, 10.5); fillOff(() => circ(x + 15, topY + h / 2, 10.5), OCH, 0.8);
+  circ(x + 15, topY + h / 2, 10.5); g.lineWidth = 2; g.strokeStyle = INK; g.stroke();
+  txt(String(n), x + 15, topY + h / 2 + 0.5, DISP(13), INK, "center", "middle");
+  const enF = GROT(14, 800), zhF = CJK(13, 700);
+  g.font = enF; const ew = g.measureText(en).width;
+  txt(en, x + 32, topY + 19, enF);
+  txt("| " + zh, x + 36 + ew, topY + 19, zhF);
+}
+function room(x, y, w, h, spot, plaqueNo, en, zh, machine, extras) {
+  rr(x, y, w, h, 3); g.fillStyle = WALL; g.fill();
+  // floor strip in body colour
+  const fl = () => rect(x + 2, y + h - 10, w - 4, 8);
+  fillOff(fl, BODY, REG * 0.7); fl(); g.fillStyle = BODY; g.fill(); pen(fl, 1.4);
+  // coloured frame: print plate offset, ink stays put
+  g.save(); g.translate(REG, REG * 0.78); rr(x, y, w, h, 3); g.lineWidth = 7; g.strokeStyle = spot; g.stroke(); g.restore();
+  rr(x, y, w, h, 3); g.lineWidth = 1.8; g.strokeStyle = INK; g.stroke();
+  // corner rivets
+  for (const [rx, ry] of [[x + 8, y + 8], [x + w - 8, y + 8], [x + 8, y + h - 8], [x + w - 8, y + h - 8]]) {
+    circ(rx, ry, 1.8); g.fillStyle = "rgba(29,32,48,0.5)"; g.fill();
+  }
+  lamp(x + w / 2, y + 8);
+  machine(x, y, w, h);
+  extras(x, y, w, h);
+  plaque(x + w / 2, y - 16, plaqueNo, en, zh);
+}
+
+// --- station 1: SHEARS | 采摘 ----------------------------------------------
+room(404, 300, 190, 120, TEAL, 1, "SHEARS", "采摘", (x, y) => {
+  const t = y + 92;
+  rect(x + 22, t, 146, 8); g.fillStyle = WALL; g.fill(); pen(() => rect(x + 22, t, 146, 8), 1.8);
+  rect(x + 28, t + 8, 5, 16); rect(x + 154, t + 8, 5, 16); g.fillStyle = WALL; g.fill(); pen(() => rect(x + 28, t + 8, 5, 16), 1.4); pen(() => rect(x + 154, t + 8, 5, 16), 1.4);
+  // the giant shears, blades open over the leaf bundle
+  const px = x + 92, py = y + 40;
+  circ(px, py, 6); g.fillStyle = WALL; g.fill(); pen(() => circ(px, py, 6), 2);
+  const blade = (tx, ty) => { g.beginPath(); g.moveTo(px - 3, py - 2); g.lineTo(px + 3, py + 2); g.lineTo(tx + 2, ty); g.lineTo(tx - 3, ty - 3); g.closePath(); };
+  for (const [tx, ty] of [[px - 34, t - 4], [px + 36, t - 4]]) {
+    blade(tx, ty); fillOff(() => blade(tx, ty), WALL, 0.7); blade(tx, ty); g.fillStyle = WALL; g.fill(); pen(() => blade(tx, ty), 1.7);
+    // handle loop
+    const hx = tx < px ? px - 15 : px + 15, hy = py - 13;
+    pen(() => { g.beginPath(); g.moveTo(px, py); g.lineTo(hx, hy); }, 5);
+    circ(hx, hy, 8); fillOff(() => circ(hx, hy, 8), CARD, 0.8); pen(() => circ(hx, hy, 8), 1.8);
+  }
+  leaf(px - 7, t - 4, 9, -0.5, TEAL); leaf(px + 6, t - 3, 9, 0.4, TEAL); leaf(px, t - 12, 8, 0.1, TEAL);
+}, (x, y) => {
+  worker(x + 166, y + 112, { cap: BODY, hands: [[-14, -33], [-6, -39]] });
+  pen(() => { g.beginPath(); g.moveTo(x + 166 - 14, y + 112 - 33); g.lineTo(x + 92, y + 40); }, 1.2);
+});
+
+// --- station 2: FAN RACK | 萎凋 --------------------------------------------
+room(634, 300, 190, 120, OCH, 2, "FAN RACK", "萎凋", (x, y) => {
+  for (let i = 0; i < 3; i++) {
+    const ty = y + 40 + i * 20;
+    rect(x + 16, ty, 88, 6); g.fillStyle = WALL; g.fill(); pen(() => rect(x + 16, ty, 88, 6), 1.6);
+    leaf(x + 30, ty - 4, 6, -0.5, OCH, 1); leaf(x + 44, ty - 5, 6, 0.2, OCH, 1); leaf(x + 58, ty - 4, 6, 0.6, OCH, 1);
+  }
+  pen(() => { g.beginPath(); g.moveTo(x + 20, y + 40); g.lineTo(x + 20, y + 86); }, 2.4);
+  // fan and its air
+  const fx = x + 145, fy = y + 54;
+  rect(fx - 27, fy - 27, 54, 54); g.fillStyle = WALL; g.fill(); pen(() => rect(fx - 27, fy - 27, 54, 54), 2);
+  circ(fx, fy, 24); g.fillStyle = CARD; g.fill(); pen(() => circ(fx, fy, 24), 1.8);
+  for (let i = 0; i < 4; i++) {
+    g.save(); g.translate(fx, fy); g.rotate(i * Math.PI / 2 + 0.4);
+    g.beginPath(); g.moveTo(0, 0); g.quadraticCurveTo(15, -8, 20, 2); g.quadraticCurveTo(9, 5, 0, 3); g.closePath();
+    g.fillStyle = CARD; g.fill(); g.lineWidth = 1.5; g.strokeStyle = INK; g.stroke(); g.restore();
+  }
+  circ(fx, fy, 3.4); g.fillStyle = INK; g.fill();
+  for (let i = 0; i < 3; i++) pen(() => { g.beginPath(); g.moveTo(fx - 34, fy - 14 + i * 14); g.quadraticCurveTo(fx - 46, fy - 10 + i * 14, fx - 50, fy - 14 + i * 14); }, 1.4);
+}, (x, y) => {
+  // valve wheel and the hand on it
+  circ(x + 50, y + 100, 8); g.fillStyle = CARD; g.fill(); pen(() => circ(x + 50, y + 100, 8), 1.7);
+  pen(() => { g.beginPath(); g.moveTo(x + 43, y + 100); g.lineTo(x + 57, y + 100); g.moveTo(x + 50, y + 93); g.lineTo(x + 50, y + 107); }, 1.6);
+  worker(x + 32, y + 112, { cap: BODY, hands: [[16, -25], [12, -17]] });
+});
+
+// --- station 3: ROLLER | 揉捻 ----------------------------------------------
+room(404, 446, 190, 120, OCH, 3, "ROLLER", "揉捻", (x, y) => {
+  // hopper, two rollers, a ribbon of leaf into a bin
+  const hop = () => { g.beginPath(); g.moveTo(x + 34, y + 18); g.lineTo(x + 100, y + 18); g.lineTo(x + 90, y + 38); g.lineTo(x + 44, y + 38); g.closePath(); };
+  fillOff(hop, WALL, 0.8); hop(); g.fillStyle = WALL; g.fill(); pen(hop, 2);
+  leaf(x + 56, y + 16, 7, -0.4, OCH, 1); leaf(x + 70, y + 15, 7, 0.3, OCH, 1); leaf(x + 84, y + 16, 7, 0.7, OCH, 1);
+  for (const rx of [x + 54, x + 96]) {
+    circ(rx, y + 58, 17); g.fillStyle = CARD; g.fill(); pen(() => circ(rx, y + 58, 17), 2.2);
+    g.strokeStyle = "rgba(29,32,48,0.55)"; g.lineWidth = 1.2;
+    for (let k = -2; k <= 2; k++) { g.beginPath(); g.moveTo(rx - 12, y + 58 + k * 4); g.lineTo(rx + 12, y + 58 + k * 4); g.stroke(); }
+    circ(rx, y + 58, 2.6); g.fillStyle = INK; g.fill();
+  }
+  pen(() => { g.beginPath(); g.moveTo(x + 113, y + 58); g.lineTo(x + 128, y + 44); }, 4);
+  circ(x + 128, y + 44, 4); g.fillStyle = WALL; g.fill(); pen(() => circ(x + 128, y + 44, 4), 1.6);
+  // ribbon
+  const ribbon = () => { g.beginPath(); g.moveTo(x + 70, y + 75); g.lineTo(x + 80, y + 75); g.lineTo(x + 86, y + 98); g.lineTo(x + 62, y + 98); g.closePath(); };
+  fillOff(ribbon, OCH, 0.8); ribbon(); g.fillStyle = OCH; g.fill(); pen(ribbon, 1.5);
+  rect(x + 54, y + 98, 40, 14); g.fillStyle = WALL; g.fill(); pen(() => rect(x + 54, y + 98, 40, 14), 1.6);
+}, (x, y) => {
+  rect(x + 82, y + 104, 16, 8); g.fillStyle = CARD; g.fill(); pen(() => rect(x + 82, y + 104, 16, 8), 1.5); // crate
+  worker(x + 90, y + 112, { cap: BODY, sit: true, doze: true, hands: [[-12, -8], [2, -4]] });
+});
+
+// --- station 4: WOK | 杀青 --------------------------------------------------
+room(634, 446, 190, 120, RED, 4, "WOK", "杀青", (x, y) => {
+  // hotplate coils and wok
+  rect(x + 26, y + 84, 96, 18); g.fillStyle = CARD; g.fill(); pen(() => rect(x + 26, y + 84, 96, 18), 2);
+  g.strokeStyle = INK; g.lineWidth = 2.4;
+  for (let i = 0; i < 3; i++) { g.beginPath(); g.arc(x + 74, y + 92, 36 - i * 8, Math.PI * 1.15, Math.PI * 1.85); g.stroke(); }
+  const wok = () => { g.beginPath(); g.moveTo(x + 28, y + 56); g.quadraticCurveTo(x + 36, y + 92, x + 74, y + 92); g.quadraticCurveTo(x + 112, y + 92, x + 120, y + 56); g.closePath(); };
+  fillOff(wok, GROUND, 0.9); wok(); g.fillStyle = GROUND; g.fill(); pen(wok, 2.6);
+  // tea in the wok
+  g.beginPath(); g.ellipse(x + 74, y + 57, 44, 7, 0, 0, Math.PI * 2); g.fillStyle = RED; g.fill(); pen(() => { g.beginPath(); g.ellipse(x + 74, y + 57, 44, 7, 0, 0, Math.PI * 2); }, 1.6);
+  leaf(x + 54, y + 54, 6, -0.7, RED, 1); leaf(x + 70, y + 52, 6, 0.2, RED, 1); leaf(x + 88, y + 54, 6, 0.8, RED, 1);
+  // steam
+  for (let i = 0; i < 2; i++) pen(() => { g.beginPath(); g.moveTo(x + 62 + i * 22, y + 46); g.bezierCurveTo(x + 52 + i * 22, y + 34, x + 72 + i * 22, y + 28, x + 62 + i * 22, y + 14); }, 2);
+}, (x, y) => {
+  worker(x + 156, y + 112, { cap: BODY, hands: [[-24, -22], [-34, -30]] });
+  pen(() => { g.beginPath(); g.moveTo(x + 156 - 34, y + 112 - 30); g.lineTo(x + 88, y + 60); }, 2.6); // ladle
+  g.beginPath(); g.ellipse(x + 84, y + 60, 9, 4, -0.3, 0, Math.PI * 2); g.fillStyle = WALL; g.fill(); pen(() => { g.beginPath(); g.ellipse(x + 84, y + 60, 9, 4, -0.3, 0, Math.PI * 2); }, 1.6);
+});
+
+// --- infeed: sign, gantry, hopper, cargo -----------------------------------
+// gantry beam and posts, then a cream nameplate hung over the intake
+const beam = () => rect(600, 116, 250, 9);
+beam(); g.fillStyle = WALL; g.fill(); pen(beam, 2);
+for (const [px, py] of [[606, 200], [840, 236]]) {
+  const post = () => rect(px - 4, 125, 8, py - 125);
+  post(); g.fillStyle = WALL; g.fill(); pen(post, 1.8);
+  const foot = () => rect(px - 11, py - 5, 22, 6);
+  foot(); g.fillStyle = BODY; g.fill(); pen(foot, 1.6);
+}
+pen(() => { g.beginPath(); g.moveTo(620, 125); g.lineTo(680, 116); }, 2); // brace
+// title board: an object in the picture
+shadow(() => rr(622, 56, 206, 46, 3), 7, 6);
+rr(622, 56, 206, 46, 3); g.fillStyle = CARD; g.fill(); pen(() => rr(622, 56, 206, 46, 3), 2.8);
+pen(() => { g.beginPath(); g.moveTo(622, 90); g.lineTo(828, 90); }, 1.2);
+leaf(642, 79, 10, -0.45, TEAL, 1.4);
+txt("THE LEAF LINE", 660, 83, DISP(27), INK);
+for (const hx of [640, 808]) pen(() => { g.beginPath(); g.moveTo(hx, 102); g.lineTo(hx, 116); }, 1.6);
+// hopper on the lid, leaves heaped in it
+const hop2 = () => { g.beginPath(); g.moveTo(650, 148); g.lineTo(750, 148); g.lineTo(724, 196); g.lineTo(676, 196); g.closePath(); };
+shadow(hop2, 7, 6); hop2(); g.fillStyle = WALL; g.fill(); pen(hop2, 2.4);
+leaf(676, 146, 9, -0.6, TEAL, 1.2); leaf(690, 143, 10, 0.1, TEAL, 1.2); leaf(706, 145, 9, 0.5, TEAL, 1.2); leaf(722, 147, 9, 0.9, TEAL, 1.2);
+rect(690, 194, 20, 16); g.fillStyle = WALL; g.fill(); pen(() => rect(690, 194, 20, 16), 2);
+// catwalk for the feeder
+const deck = () => rect(758, 196, 78, 6);
+deck(); g.fillStyle = WALL; g.fill(); pen(deck, 1.8);
+for (const dx of [762, 830]) pen(() => { g.beginPath(); g.moveTo(dx, 202); g.lineTo(dx, 222); }, 1.6);
+pen(() => { g.beginPath(); g.moveTo(758, 186); g.lineTo(836, 186); g.moveTo(764, 186); g.lineTo(764, 196); g.moveTo(830, 186); g.lineTo(830, 196); }, 1.5);
+// the hero cargo: a tipped basket, teal leaves going in
+g.save(); g.translate(752, 158); g.rotate(-0.55);
+const basket = () => { g.beginPath(); g.moveTo(-16, 0); g.lineTo(16, 0); g.lineTo(11, 18); g.lineTo(-11, 18); g.closePath(); };
+basket(); g.fillStyle = CARD; g.fill(); pen(basket, 2);
+leaf(-5, -4, 8, -0.4, TEAL, 1.1); leaf(6, -5, 8, 0.5, TEAL, 1.1);
+g.restore();
+leaf(742, 150, 7, 1.1, TEAL, 1); leaf(756, 154, 7, 0.2, TEAL, 1);
+worker(792, 196, { cap: BODY, lean: -0.08, hands: [[-24, -28], [-30, -20]] });
+
+// --- output: tea into a cup, and the legend tag -----------------------------
+// the pour
+g.save(); g.lineCap = "round";
+const pour = () => { g.beginPath(); g.moveTo(1044, 332); g.bezierCurveTo(1064, 420, 1118, 470, 1132, 552); };
+g.strokeStyle = INK; g.lineWidth = 13; pour(); g.stroke();
+g.strokeStyle = RED; g.lineWidth = 8; pour(); g.stroke();
+g.strokeStyle = mix(RED, "#FFFFFF", 0.55); g.lineWidth = 2; g.translate(-2, 0); pour(); g.stroke();
+g.restore();
+// cup and saucer
+shadow(() => rr(1084, 630, 132, 12, 5), 8, 6);
+const saucer = () => rr(1084, 630, 132, 12, 5);
+saucer(); g.fillStyle = CARD; g.fill(); pen(saucer, 2.2);
+const cup = () => { g.beginPath(); g.moveTo(1098, 562); g.lineTo(1202, 562); g.quadraticCurveTo(1198, 618, 1170, 630); g.lineTo(1130, 630); g.quadraticCurveTo(1102, 618, 1098, 562); g.closePath(); };
+cup(); g.fillStyle = WALL; g.fill(); pen(cup, 2.8);
+g.beginPath(); g.ellipse(1150, 562, 52, 10, 0, 0, Math.PI * 2); g.fillStyle = RED; g.fill(); pen(() => { g.beginPath(); g.ellipse(1150, 562, 52, 10, 0, 0, Math.PI * 2); }, 2);
+g.beginPath(); g.ellipse(1150, 562, 44, 6, 0, 0, Math.PI * 2); g.fillStyle = mix(RED, "#FFFFFF", 0.18); g.fill();
+// handle
+g.beginPath(); g.arc(1202, 590, 16, -Math.PI / 2, Math.PI / 2); g.lineWidth = 9; g.strokeStyle = INK; g.stroke();
+g.beginPath(); g.arc(1202, 590, 16, -Math.PI / 2, Math.PI / 2); g.lineWidth = 5; g.strokeStyle = WALL; g.stroke();
+// steam
+for (let i = 0; i < 2; i++) pen(() => { g.beginPath(); g.moveTo(1130 + i * 26, 552); g.bezierCurveTo(1118 + i * 26, 528, 1144 + i * 26, 516, 1132 + i * 26, 496); }, 2);
+// legend tag, hung above the line it names
+pen(() => { g.beginPath(); g.moveTo(1025, 292); g.lineTo(1025, 278); }, 1.6);
+shadow(() => rr(958, 246, 134, 32, 3), 5, 5);
+rr(958, 246, 134, 32, 3); g.fillStyle = CARD; g.fill(); pen(() => rr(958, 246, 134, 32, 3), 2.2);
+fillOff(() => rr(968, 255, 14, 14, 2), RED, 0.8);
+rr(968, 255, 14, 14, 2); g.fillStyle = RED; g.fill(); pen(() => rr(968, 255, 14, 14, 2), 1.4);
+txt("TEA", 990, 267, GROT(14, 800));
+txt("茶汤", 1030, 267, CJK(14, 700));
+
+// --- work-ticket subtitle ---------------------------------------------------
+shadow(() => rr(26, 646, 560, 68, 3), 6, 5);
+rr(26, 646, 560, 68, 3); g.fillStyle = CARD; g.fill(); pen(() => rr(26, 646, 560, 68, 3), 2.4);
+pen(() => { g.beginPath(); g.moveTo(80, 646); g.lineTo(80, 714); }, 1.6);
+circ(53, 680, 15); g.fillStyle = OCH; g.fill(); pen(() => circ(53, 680, 15), 2.2);
+txt("1", 53, 681, DISP(19), INK, "center", "middle");
+txt("一叶 · 四站 · 一壶茶", 96, 681, CJK(34, 700));
+txt("ONE LEAF, FOUR STOPS, ONE POT.", 96, 703, GROT(18, 800), "rgba(29,32,48,0.86)");
+
+// --- paper grain on top -----------------------------------------------------
+const grain = document.createElement("canvas"); grain.width = 320; grain.height = 180;
+const gx = grain.getContext("2d"), id = gx.createImageData(320, 180);
+for (let i = 0; i < id.data.length; i += 4) {
+  const v = 128 + Math.round((rand() - 0.5) * 30);
+  id.data[i] = v; id.data[i + 1] = v; id.data[i + 2] = v * 0.96; id.data[i + 3] = 255;
+}
+gx.putImageData(id, 0, 0);
+g.save(); g.globalCompositeOperation = "multiply"; g.globalAlpha = 0.10;
+g.imageSmoothingEnabled = true; g.drawImage(grain, 0, 0, W, H); g.restore();
+for (let i = 0; i < 260; i++) {
+  const x = rand() * W, y = rand() * H;
+  g.fillStyle = rand() > 0.5 ? "rgba(255,252,244,0.05)" : "rgba(90,76,56,0.05)";
+  g.fillRect(x, y, 1, 1);
+}
+
+// --- orthographic stage -----------------------------------------------------
+const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById("c"), antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1);
+renderer.setSize(W, H, false);
+renderer.toneMapping = THREE.NoToneMapping;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.setClearColor(new THREE.Color(PAPER), 1);
+
+const scene = new THREE.Scene();
+// 1 unit = 100 px: the plane fills the frame edge to edge, no perspective.
+const camera = new THREE.OrthographicCamera(-6.4, 6.4, 3.6, -3.6, 0.1, 100);
+camera.position.set(0, 0, 8);
+
+const tex = new THREE.CanvasTexture(page);
+tex.colorSpace = THREE.SRGBColorSpace;
+tex.minFilter = THREE.LinearFilter; tex.magFilter = THREE.LinearFilter; tex.generateMipmaps = false;
+const painting = new THREE.Mesh(
+  new THREE.PlaneGeometry(12.8, 7.2),
+  new THREE.MeshBasicMaterial({ map: tex, toneMapped: false, depthTest: false, depthWrite: false })
+);
+painting.renderOrder = 2;
+scene.add(painting);
+
+new GLTFLoader().load(set, (gltf) => {
+  // the compiled Sculta sheet is the substrate; the print rides on top of it
+  gltf.scene.traverse((o) => {
+    if (!o.isMesh) return;
+    o.material = new THREE.MeshBasicMaterial({ color: 0xf2ece0, toneMapped: false, depthWrite: false });
+    o.renderOrder = -10;
+  });
+  gltf.scene.position.z = -0.6;
+  scene.add(gltf.scene);
+  finish();
+}, undefined, (err) => {
+  document.title = "LOAD FAILED: " + err.message;
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${err.message}</pre>`);
+});
+
+function finish() {
+  renderer.render(scene, camera);
+  const url = renderer.domElement.toDataURL("image/png");
+  const div = document.createElement("div");
+  div.id = "frame"; div.textContent = url;
+  document.body.appendChild(div);
+  const gl = renderer.getContext();
+  const bw = gl.drawingBufferWidth, bh = gl.drawingBufferHeight;
+  const buf = new Uint8Array(bw * bh * 4);
+  gl.readPixels(0, 0, bw, bh, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+  let sum = 0, clip = 0, dark = 0;
+  for (let i = 0; i < buf.length; i += 4) {
+    const lum = (0.2126 * buf[i] + 0.7152 * buf[i + 1] + 0.0722 * buf[i + 2]) / 255;
+    sum += lum;
+    if (buf[i] > 250 && buf[i + 1] > 250 && buf[i + 2] > 250) clip += 1;
+    if (lum < 8 / 255) dark += 1;
+  }
+  const n = bw * bh;
+  document.title = `t=${t} mean:${(sum / n).toFixed(4)} clip:${(clip / n).toFixed(4)} dark:${(dark / n).toFixed(4)}`;
+}
+</script></body></html>

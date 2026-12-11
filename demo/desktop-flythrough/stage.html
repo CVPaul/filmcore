@@ -1,0 +1,401 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>html,body{margin:0;background:#000;overflow:hidden}canvas{display:block}</style>
+<script type="importmap">
+{ "imports": {
+  "three": "/three/build/three.module.js",
+  "three/addons/": "/three/examples/jsm/"
+} }
+</script>
+</head>
+<body><canvas id="c"></canvas>
+<script type="module">
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+
+const W = 1280, H = 720;
+const p = new URLSearchParams(location.search);
+const t = Number(p.get("t") || 0);        // seconds into the shot
+const set = p.get("set") || "/film/sets/hall.glb";
+
+const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById("c"), antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1);
+renderer.setSize(W, H, false);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.05;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x05060a);
+scene.fog = new THREE.FogExp2(0x05060a, 0.035);
+
+// A metal with no environment reflects nothing and renders black. This one line is
+// the difference between "brass ring" and "black ring".
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environmentIntensity = 0.35;
+
+const DESK = set.includes("desktop-flythrough");
+
+// ------------------------------------------------------------ tabletop desk
+// A sunlit desk, a dotted paper mat, printed app cards, a pixel toy. The desk is
+// the world: everything has thickness and a long, soft shadow. Card print is
+// drawn into canvases and laid on the card tops as planes (the GLB has no UVs).
+const MONO = 'Consolas, "Courier New", monospace';
+const SANS = '"Segoe UI", "Microsoft YaHei", sans-serif';
+const CJK = '"Microsoft YaHei", "Noto Sans SC", sans-serif';
+const PAPER = "#fbfaf6", INK = "#20252b", MUTE = "#7f8790", LINE = "#e0e4e8", ACCENT = "#e8890c";
+
+function canvas2d(w, h) {
+  const c = document.createElement("canvas");
+  c.width = w; c.height = h;
+  return [c, c.getContext("2d")];
+}
+function grain(g, w, h, n, a) {
+  let s = 20261211;
+  for (let i = 0; i < n; i++) {
+    s = (s * 1664525 + 1013904223) >>> 0;
+    const x = (s >>> 7) % w;
+    s = (s * 1664525 + 1013904223) >>> 0;
+    const y = (s >>> 7) % h;
+    g.fillStyle = `rgba(30,28,24,${a})`;
+    g.fillRect(x, y, 1.4, 1.4);
+  }
+}
+function woodCanvas() {
+  const [c, g] = canvas2d(1024, 1024);
+  g.fillStyle = "#b98f60"; g.fillRect(0, 0, 1024, 1024);
+  const plank = 1024 / 5;
+  for (let p = 0; p < 5; p++) {
+    const tone = ["#bd9669", "#b48b5c", "#ba9060", "#b99262", "#b08657"][p];
+    g.fillStyle = tone; g.fillRect(p * plank + 2, 0, plank - 4, 1024);
+    g.strokeStyle = "rgba(96,70,44,0.35)"; g.lineWidth = 3;
+    g.beginPath(); g.moveTo(p * plank, 0); g.lineTo(p * plank, 1024); g.stroke();
+    // long soft grain, wobbling down the plank
+    for (let i = 0; i < 26; i++) {
+      const x0 = p * plank + 14 + (i * 37) % (plank - 28);
+      g.strokeStyle = `rgba(120,88,54,${0.05 + (i % 3) * 0.03})`;
+      g.lineWidth = 1 + (i % 4) * 0.6;
+      g.beginPath();
+      for (let y = 0; y <= 1024; y += 32) {
+        const x = x0 + Math.sin(y * 0.011 + i * 2.1 + p) * (2 + i % 5);
+        y === 0 ? g.moveTo(x, y) : g.lineTo(x, y);
+      }
+      g.stroke();
+    }
+  }
+  grain(g, 1024, 1024, 14000, 0.035);
+  return c;
+}
+function matCanvas() {
+  const [c, g] = canvas2d(2048, 1489);
+  g.fillStyle = "#e2e5e6"; g.fillRect(0, 0, 2048, 1489);
+  // soft window-light patches: blurred four-pane shapes, warm and very quiet
+  g.save();
+  g.filter = "blur(30px)";
+  g.fillStyle = "rgba(255,228,176,0.46)";
+  for (const [cx, cy, rot] of [[820, 720, -0.28], [1430, 600, -0.28]]) {
+    g.save(); g.translate(cx, cy); g.rotate(rot);
+    for (let i = 0; i < 2; i++) for (let j = 0; j < 2; j++) {
+      g.fillRect((i - 0.5) * 230 - 105, (j - 0.5) * 250 - 115, 200, 220);
+    }
+    g.restore();
+  }
+  g.restore();
+  // regular dot grid, one spacing = 0.15 world units
+  const step = (2048 / 22) * 0.15;
+  g.fillStyle = "#c6ced6";
+  for (let y = step / 2; y < 1489; y += step) {
+    for (let x = step / 2; x < 2048; x += step) {
+      g.beginPath(); g.arc(x, y, 1.75, 0, Math.PI * 2); g.fill();
+    }
+  }
+  grain(g, 2048, 1489, 26000, 0.03);
+  return c;
+}
+function phoneCanvas() {
+  const [c, g] = canvas2d(1024, 1310);
+  g.clearRect(0, 0, 1024, 1310);
+  g.beginPath(); g.roundRect(16, 16, 992, 1278, 70);
+  g.fillStyle = "#f7f6f1"; g.fill();
+  g.strokeStyle = "#e3e0d8"; g.lineWidth = 2; g.stroke();
+  g.fillStyle = INK; g.textBaseline = "alphabetic";
+  g.font = `500 30px ${MONO}`; g.letterSpacing = "2px"; g.fillText("9:41", 72, 90);
+  for (let i = 0; i < 4; i++) g.fillRect(872 + i * 20, 86 - i * 7, 11, 10 + i * 7);
+  g.font = `600 27px ${MONO}`; g.letterSpacing = "7px"; g.fillStyle = MUTE;
+  g.fillText("INBOX", 72, 182);
+  g.letterSpacing = "0px"; g.fillStyle = INK;
+  g.font = `700 88px ${CJK}`; g.fillText("收件箱", 68, 286);
+  g.fillStyle = ACCENT; g.beginPath(); g.arc(930, 258, 10, 0, Math.PI * 2); g.fill();
+  g.fillStyle = LINE; g.fillRect(72, 326, 880, 2);
+  const rows = [
+    ["ORDER 1042", "pack the next card", "9:41", false],
+    ["SYNC 3 FILES", "from the desk queue", "9:40", true],
+    ["SEND 12 ITEMS", "to pipeline", "9:38", false],
+    ["PRINT CARD", "at the far stop", "9:37", false],
+  ];
+  rows.forEach(([t, s, tm, on], i) => {
+    const y = 392 + i * 176;
+    g.strokeStyle = on ? ACCENT : MUTE; g.lineWidth = 3;
+    g.beginPath(); g.roundRect(72, y - 44, 52, 52, 12);
+    if (on) { g.fillStyle = ACCENT; g.fill(); g.strokeStyle = "#fff"; g.lineWidth = 5;
+      g.beginPath(); g.moveTo(87, y - 18); g.lineTo(97, y - 6); g.lineTo(114, y - 30); g.stroke();
+    } else g.stroke();
+    g.fillStyle = INK; g.font = `600 37px ${SANS}`; g.fillText(t, 160, y - 8);
+    g.fillStyle = MUTE; g.font = `400 27px ${MONO}`; g.fillText(s, 160, y + 32);
+    g.fillStyle = MUTE; g.font = `400 25px ${MONO}`; g.textAlign = "right";
+    g.fillText(tm, 950, y - 8); g.textAlign = "left";
+    g.fillStyle = LINE; g.fillRect(72, y + 76, 880, 2);
+  });
+  g.beginPath(); g.roundRect(72, 1122, 880, 112, 46);
+  g.fillStyle = ACCENT; g.fill();
+  g.fillStyle = "#fff"; g.font = `600 34px ${MONO}`; g.letterSpacing = "6px";
+  g.textAlign = "center"; g.fillText("START ROUTE", 512, 1194);
+  g.textAlign = "left"; g.letterSpacing = "0px";
+  grain(g, 1024, 1310, 9000, 0.022);
+  return c;
+}
+function dashCanvas() {
+  const [c, g] = canvas2d(1024, 654);
+  g.fillStyle = PAPER; g.fillRect(0, 0, 1024, 654);
+  g.fillStyle = INK;
+  g.font = `600 26px ${MONO}`; g.letterSpacing = "7px"; g.fillStyle = MUTE;
+  g.fillText("PIPELINE", 64, 92);
+  g.letterSpacing = "0px"; g.fillStyle = INK;
+  g.font = `700 66px ${CJK}`; g.fillText("流程", 60, 172);
+  g.fillStyle = LINE; g.fillRect(60, 204, 904, 2);
+  // printed chart under the rising 3D bars
+  g.strokeStyle = INK; g.lineWidth = 4;
+  [[100, 92], [188, 128], [276, 168]].forEach(([x, h]) => {
+    g.beginPath(); g.rect(x, 338 - h, 58, h); g.stroke();
+    g.fillStyle = "rgba(232,137,12,0.12)"; g.fillRect(x + 4, 342 - h, 50, h - 4);
+  });
+  g.fillStyle = MUTE; g.font = `500 23px ${MONO}`; g.letterSpacing = "3px";
+  g.fillText("THIS WEEK", 98, 386); g.letterSpacing = "0px";
+  // numbers, to the right of the chart
+  const cols = [["INGEST", "12"], ["DRAFT", "48"], ["SHIP", "06"]];
+  cols.forEach(([k, v], i) => {
+    const x = 452 + i * 188;
+    g.fillStyle = MUTE; g.font = `500 23px ${MONO}`; g.letterSpacing = "4px";
+    g.fillText(k, x, 300); g.letterSpacing = "0px";
+    g.fillStyle = INK; g.font = `700 78px ${SANS}`; g.fillText(v, x - 4, 382);
+    g.fillStyle = LINE; g.fillRect(x, 402, 150, 2);
+  });
+  g.fillStyle = MUTE; g.font = `400 24px ${MONO}`;
+  g.fillText("3 stops left  ·  one take", 64, 588);
+  grain(g, 1024, 654, 7000, 0.02);
+  return c;
+}
+function toolCanvas() {
+  const [c, g] = canvas2d(1024, 745);
+  g.fillStyle = PAPER; g.fillRect(0, 0, 1024, 745);
+  g.fillStyle = MUTE; g.font = `600 26px ${MONO}`; g.letterSpacing = "7px";
+  g.fillText("EXPORT", 64, 86);
+  g.letterSpacing = "0px"; g.fillStyle = INK;
+  g.font = `700 60px ${CJK}`; g.fillText("导出", 60, 154);
+  g.fillStyle = LINE; g.fillRect(60, 186, 900, 2);
+  g.fillStyle = ACCENT; g.font = `700 116px ${SANS}`; g.fillText("04", 60, 326);
+  g.fillStyle = MUTE; g.font = `500 22px ${MONO}`; g.letterSpacing = "3px";
+  g.fillText("CARDS IN QUEUE", 64, 366); g.letterSpacing = "0px";
+  g.fillStyle = MUTE; g.font = `400 23px ${MONO}`;
+  g.fillText("tap to print", 64, 690);
+  grain(g, 1024, 745, 6000, 0.02);
+  return c;
+}
+
+function renderDesk(stage) {
+  scene.clear();
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 0.9;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  scene.background = new THREE.Color(0xdfd8cc);
+  scene.fog = new THREE.FogExp2(0xdfd8cc, 0.010);
+  scene.environmentIntensity = 0.28;
+
+  stage.traverse((o) => {
+    if (!o.isMesh) return;
+    o.castShadow = true;
+    o.receiveShadow = true;
+    o.material.envMapIntensity = 0.5;
+  });
+  scene.add(stage);
+
+  const aniso = renderer.capabilities.getMaxAnisotropy();
+  function lay(canvas, w, h, x, y, z, rep) {
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = aniso;
+    if (rep) { tex.wrapS = tex.wrapT = THREE.RepeatWrapping; tex.repeat.set(rep[0], rep[1]); }
+    const m = new THREE.Mesh(
+      new THREE.PlaneGeometry(w, h),
+      new THREE.MeshStandardMaterial({ map: tex, roughness: 0.92, metalness: 0, transparent: false })
+    );
+    m.rotation.x = -Math.PI / 2;
+    m.position.set(x, y, z);
+    m.receiveShadow = true;
+    scene.add(m);
+    return m;
+  }
+  lay(woodCanvas(), 110, 80, 0, 0.002, 0, [3, 2]);
+  lay(matCanvas(), 22, 16, 0, 0.1208, 0);
+  lay(phoneCanvas(), 2.5, 3.2, -2.4, 0.223, 1.0).material.transparent = true;
+  lay(dashCanvas(), 3.4, 2.1, 1.9, 0.213, -2.0);
+  lay(toolCanvas(), 2.0, 1.4, -0.9, 0.203, -5.0);
+
+  // the pop's impact ring, flat on the paper
+  const ring = new THREE.Mesh(
+    new THREE.RingGeometry(0.44, 0.49, 64),
+    new THREE.MeshBasicMaterial({ color: 0xe8890c, transparent: true, opacity: 0.55, side: THREE.DoubleSide, depthWrite: false })
+  );
+  ring.rotation.x = -Math.PI / 2;
+  ring.position.set(-3.0, 0.224, 1.05);
+  scene.add(ring);
+
+  // one low warm sun from the back-left; cool sky fill; faint room for highlights
+  scene.add(new THREE.HemisphereLight(0xcfe3f2, 0xd8b98d, 0.42));
+  const sun = new THREE.DirectionalLight(0xffc487, 3.0);
+  sun.position.set(-14, 6.2, -12);
+  sun.castShadow = true;
+  sun.shadow.mapSize.set(4096, 4096);
+  sun.shadow.camera.near = 1;
+  sun.shadow.camera.far = 55;
+  sun.shadow.camera.left = -15; sun.shadow.camera.right = 15;
+  sun.shadow.camera.top = 15; sun.shadow.camera.bottom = -15;
+  sun.shadow.bias = -0.0005;
+  sun.shadow.normalBias = 0.02;
+  sun.shadow.radius = 3;
+  scene.add(sun);
+  scene.add(sun.target);
+
+  const cam = new THREE.PerspectiveCamera(32, W / H, 0.05, 200);
+  cam.position.set(4.0, 4.9, 8.2);
+  cam.lookAt(-0.4, 0.5, 0.7);
+  cam.updateMatrixWorld();
+
+  // Grade: warm the light, cool the shadows, a light vignette. One pass, no bloom
+  // (the sun and the amber bars already sit well under the clip point).
+  const rt = new THREE.WebGLRenderTarget(W, H, { minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, depthBuffer: true });
+  renderer.setRenderTarget(rt);
+  renderer.clear();
+  renderer.render(scene, cam);
+  renderer.setRenderTarget(null);
+  const post = new THREE.Mesh(
+    new THREE.PlaneGeometry(2, 2),
+    new THREE.ShaderMaterial({
+      uniforms: { tSrc: { value: rt.texture } },
+      vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`,
+      fragmentShader: `
+        uniform sampler2D tSrc; varying vec2 vUv;
+        void main(){
+          vec3 c = texture2D(tSrc, vUv).rgb;
+          float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+          c = mix(vec3(l), c, 1.07);
+          c = (c - 0.5) * 1.05 + 0.5;
+          c *= vec3(1.035, 1.0, 0.955);
+          c += (1.0 - smoothstep(0.0, 0.45, l)) * vec3(-0.006, 0.002, 0.012);
+          vec2 q = vUv - 0.5;
+          c *= 1.0 - 0.30 * dot(q, q);
+          float n = fract(sin(dot(vUv * vec2(1920.0, 1080.0), vec2(12.9898, 78.233))) * 43758.5453);
+          c += (n - 0.5) * 0.013;
+          gl_FragColor = vec4(max(c, 0.0), 1.0);
+          #include <colorspace_fragment>
+        }`,
+    })
+  );
+  const postScene = new THREE.Scene();
+  postScene.add(post);
+  renderer.render(postScene, new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1));
+  const url = renderer.domElement.toDataURL("image/png");
+  const div = document.createElement("div");
+  div.id = "frame";
+  div.textContent = url;
+  document.body.appendChild(div);
+  const gl = renderer.getContext();
+  const bw = gl.drawingBufferWidth, bh = gl.drawingBufferHeight;
+  const buf = new Uint8Array(bw * bh * 4);
+  gl.readPixels(0, 0, bw, bh, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+  let sum = 0, clip = 0, dark = 0;
+  for (let i = 0; i < buf.length; i += 4) {
+    const lum = (0.2126 * buf[i] + 0.7152 * buf[i + 1] + 0.0722 * buf[i + 2]) / 255;
+    sum += lum;
+    if (buf[i] > 250 && buf[i + 1] > 250 && buf[i + 2] > 250) clip += 1;
+    if (lum < 8 / 255) dark += 1;
+  }
+  document.title = `t=${t} mean:${(sum / (bw * bh)).toFixed(4)} clip:${(clip / (bw * bh)).toFixed(4)} dark:${(dark / (bw * bh)).toFixed(4)}`;
+}
+
+
+const camera = new THREE.PerspectiveCamera(32, W / H, 0.1, 200);
+
+// A slow dolly: the shot is the move, not the object.
+const z = 13.0 - t * 0.55;
+const y = 2.2 + t * 0.06;
+camera.position.set(Math.sin(t * 0.05) * 0.6, y, z);
+camera.lookAt(0, 2.9, 0);
+
+// Cold ambient fill, one warm key from behind the monolith, one cool rim from camera-left.
+scene.add(new THREE.HemisphereLight(0x3b4a63, 0x141018, 0.9));
+
+const key = new THREE.DirectionalLight(0xffb070, 1.9);
+key.position.set(2.5, 7.5, -5.5);
+key.castShadow = true;
+key.shadow.mapSize.set(1024, 1024);
+key.shadow.camera.near = 1;
+key.shadow.camera.far = 40;
+key.shadow.camera.left = -12; key.shadow.camera.right = 12;
+key.shadow.camera.top = 12; key.shadow.camera.bottom = -12;
+key.shadow.bias = -0.0012;
+scene.add(key);
+
+const rim = new THREE.DirectionalLight(0x6fa8ff, 1.1);
+rim.position.set(-6, 4, 6);
+scene.add(rim);
+
+const bounce = new THREE.PointLight(0xff7a3c, 5, 18, 2);
+bounce.position.set(0, 1.4, 3.2);
+scene.add(bounce);
+
+new GLTFLoader().load(set, (gltf) => {
+  const stage = gltf.scene;
+  if (DESK) { renderDesk(stage); return; }
+  // Sculta exports Z-up, three.js is Y-up. Without this the floor stands up as a wall
+  // and fills the frame with one flat surface - a bug no error message reports.
+  stage.rotation.x = 0; // Sculta exports glTF Y-up: the set is already oriented.
+  stage.traverse((o) => {
+    if (!o.isMesh) return;
+    o.castShadow = true;
+    o.receiveShadow = true;
+    o.material.envMapIntensity = 1.0;
+  });
+  scene.add(stage);
+  renderer.render(scene, camera);
+  // Harvest the frame as a data URL: screenshots race the compositor, the canvas does not.
+  const url = renderer.domElement.toDataURL("image/png");
+  const div = document.createElement("div");
+  div.id = "frame";
+  div.textContent = url;
+  document.body.appendChild(div);
+  // Measure the frame from the drawing buffer, not from opinion: exposure errors are
+  // invisible in code and obvious in pixels. Reported through the title because a
+  // headless Chrome with --dump-dom has no other channel back.
+  const gl = renderer.getContext();
+  const bw = gl.drawingBufferWidth, bh = gl.drawingBufferHeight;
+  const buf = new Uint8Array(bw * bh * 4);
+  gl.readPixels(0, 0, bw, bh, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+  let sum = 0, clip = 0, dark = 0;
+  for (let i = 0; i < buf.length; i += 4) {
+    const lum = (0.2126 * buf[i] + 0.7152 * buf[i + 1] + 0.0722 * buf[i + 2]) / 255;
+    sum += lum;
+    if (buf[i] > 250 && buf[i + 1] > 250 && buf[i + 2] > 250) clip += 1;
+    if (lum < 8 / 255) dark += 1;
+  }
+  const n = bw * bh;
+  document.title = `t=${t} mean:${(sum / n).toFixed(4)} clip:${(clip / n).toFixed(4)} dark:${(dark / n).toFixed(4)}`;
+}, undefined, (err) => {
+  document.title = "LOAD FAILED: " + err.message;
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${err.message}</pre>`);
+});
+</script></body></html>

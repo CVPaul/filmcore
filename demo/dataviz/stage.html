@@ -1,0 +1,422 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>html,body{margin:0;background:#000;overflow:hidden}canvas{display:block}</style>
+<script type="importmap">
+{ "imports": {
+  "three": "/three/build/three.module.js",
+  "three/addons/": "/three/examples/jsm/"
+} }
+</script>
+</head>
+<body><canvas id="c"></canvas>
+<script type="module">
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+
+const W = 1280, H = 720;
+const p = new URLSearchParams(location.search);
+const t = Number(p.get("t") || 0);
+const set = p.get("set") || "/film/sets/hall.glb";
+
+function finish(renderer, t) {
+  const url = renderer.domElement.toDataURL("image/png");
+  const div = document.createElement("div");
+  div.id = "frame";
+  div.textContent = url;
+  document.body.appendChild(div);
+  const gl = renderer.getContext();
+  const bw = gl.drawingBufferWidth, bh = gl.drawingBufferHeight;
+  const buf = new Uint8Array(bw * bh * 4);
+  gl.readPixels(0, 0, bw, bh, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+  let sum = 0, clip = 0, dark = 0;
+  for (let i = 0; i < buf.length; i += 4) {
+    const lum = (0.2126 * buf[i] + 0.7152 * buf[i + 1] + 0.0722 * buf[i + 2]) / 255;
+    sum += lum;
+    if (buf[i] > 250 && buf[i + 1] > 250 && buf[i + 2] > 250) clip += 1;
+    if (lum < 8 / 255) dark += 1;
+  }
+  const n = bw * bh;
+  document.title = `t=${t} mean:${(sum / n).toFixed(4)} clip:${(clip / n).toFixed(4)} dark:${(dark / n).toFixed(4)}`;
+}
+
+if (set.includes("dataviz")) {
+  // -------------------------------------------------------------------------
+  // Data Storytelling, frame 0. The chart is the film: 52 Sundays of daylight at
+  // one window, one dot per Sunday, drawn in red-blue pencil on cream paper.
+  // The style is flat paper, so it is painted 1:1 in Canvas2D and shown through
+  // an orthographic camera. No image assets.
+  //
+  // Data (real and reproducible): geometric day length at lat 39.9N, 2025,
+  // weekly on Sundays. declination from the NOAA fractional-year series; the
+  // sun is at -0.833 deg (refraction + solar radius) at rise and set.
+  // Every value below is computed from that formula in this file.
+  // -------------------------------------------------------------------------
+  const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById("c"), antialias: false, preserveDrawingBuffer: true });
+  renderer.setPixelRatio(1);
+  renderer.setSize(W, H, false);
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  renderer.toneMapping = THREE.NoToneMapping;
+
+  const S = 2, TAU = Math.PI * 2;
+  const cv = document.createElement("canvas");
+  cv.width = W * S; cv.height = H * S;
+  const g = cv.getContext("2d");
+  g.scale(S, S);
+
+  // --- palette -------------------------------------------------------------
+  const PAPER = "#F2EADB", INK = "#2B241C", INK2 = "#6E6454";
+  const GRID = "#D3C5AF", GRAPHITE = "#57503F";
+  const BLUE = "#2E5F9E", RED = "#B03A2B", MID = "#E6DAC4";
+  const SERIF = 'Georgia,"Times New Roman",serif';
+  const MONO = '"Cascadia Mono","Consolas","Courier New",monospace';
+  const HAND = '"Segoe Print","Segoe Script","Bradley Hand","Comic Sans MS",cursive';
+
+  function mulberry32(a) {
+    return function () {
+      a |= 0; a = (a + 0x6D2B79F5) | 0;
+      let r = Math.imul(a ^ (a >>> 15), 1 | a);
+      r = (r + Math.imul(r ^ (r >>> 7), 61 | r)) ^ r;
+      return ((r ^ (r >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+  const rnd = mulberry32(20251212);
+
+  const hx = (h) => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)];
+  const hex = (a) => "#" + a.map((v) => Math.round(Math.max(0, Math.min(255, v))).toString(16).padStart(2, "0")).join("");
+  const mix = (a, b, k) => hex(hx(a).map((v, i) => v + (hx(b)[i] - v) * k));
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+
+  // --- data ----------------------------------------------------------------
+  const LAT = 39.9, YEAR = 2025;
+  const RAD = Math.PI / 180;
+  function declination(N) {
+    const G = TAU / 365 * (N - 1 + 0.5);
+    return 0.006918 - 0.399912 * Math.cos(G) + 0.070257 * Math.sin(G)
+      - 0.006758 * Math.cos(2 * G) + 0.000907 * Math.sin(2 * G)
+      - 0.002697 * Math.cos(3 * G) + 0.00148 * Math.sin(3 * G);
+  }
+  function dayLength(N) {
+    const d = declination(N), phi = LAT * RAD;
+    const c = (Math.sin(-0.833 * RAD) - Math.sin(phi) * Math.sin(d)) / (Math.cos(phi) * Math.cos(d));
+    return 24 / Math.PI * Math.acos(clamp(c, -1, 1));
+  }
+  const T0 = Date.UTC(YEAR, 0, 5);
+  const DATA = Array.from({ length: 52 }, (_, i) => {
+    const dt = new Date(T0 + i * 7 * 864e5);
+    const N = Math.floor((dt - Date.UTC(YEAR, 0, 0)) / 864e5);
+    return { i, month: dt.getUTCMonth(), v: dayLength(N) };
+  });
+  const VMAX = Math.max(...DATA.map((d) => d.v));
+  const VMIN = Math.min(...DATA.map((d) => d.v));
+  const VLAST = DATA[51].v;
+  const fmt = (v) => {
+    const m = Math.round(v * 60);
+    return `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, "0")}m`;
+  };
+
+  // --- geometry of the frame ----------------------------------------------
+  const X0 = 150, X1 = 1140, YB = 560, YT = 210, V0 = 8.6, V1 = 15.6;
+  const px = (i) => X0 + (X1 - X0) * i / 51;
+  const py = (v) => YB - (v - V0) / (V1 - V0) * (YB - YT);
+  const ramp = (v) => {
+    const k = clamp((v - 12) / 3, -1, 1);
+    return k < 0 ? mix(MID, BLUE, Math.pow(-k, 0.85)) : mix(MID, RED, Math.pow(k, 0.85));
+  };
+
+  // --- paper ---------------------------------------------------------------
+  g.fillStyle = PAPER; g.fillRect(0, 0, W, H);
+  // fibre noise, fixed seed
+  for (let i = 0; i < 5200; i++) {
+    const x = rnd() * W, y = rnd() * H, l = 2 + rnd() * 13, a = (rnd() - 0.5) * 0.32;
+    g.strokeStyle = `rgba(96,80,56,${0.018 + rnd() * 0.03})`;
+    g.lineWidth = 0.5 + rnd() * 0.5;
+    g.beginPath(); g.moveTo(x, y); g.lineTo(x + Math.cos(a) * l, y + Math.sin(a) * l); g.stroke();
+  }
+  for (let i = 0; i < 900; i++) {
+    g.fillStyle = `rgba(110,92,64,${0.015 + rnd() * 0.025})`;
+    g.beginPath(); g.arc(rnd() * W, rnd() * H, 0.5 + rnd() * 1.1, 0, TAU); g.fill();
+  }
+  // faint dot grid in world space
+  for (let y = 14; y < H; y += 24) {
+    for (let x = 12 + ((y / 24) % 2) * 12; x < W; x += 24) {
+      g.fillStyle = "rgba(92,76,52,0.075)";
+      g.beginPath(); g.arc(x, y, 0.75, 0, TAU); g.fill();
+    }
+  }
+
+  // --- type helpers --------------------------------------------------------
+  function mono(str, x, y, size, color, ls = 0, align = "left") {
+    g.save();
+    g.font = `${size}px ${MONO}`;
+    g.letterSpacing = ls + "px";
+    g.textAlign = align; g.textBaseline = "alphabetic";
+    g.fillStyle = color; g.fillText(str, x, y);
+    g.restore();
+  }
+  function serif(str, x, y, size, color, align = "left") {
+    g.save();
+    g.font = `${size}px ${SERIF}`;
+    g.textAlign = align; g.textBaseline = "alphabetic";
+    g.fillStyle = color; g.fillText(str, x, y);
+    g.restore();
+  }
+  // Handwriting: per-glyph jitter, pressure doubled like graphite on paper.
+  function hand(str, x, y, size, color, align = "left") {
+    g.save();
+    g.font = `${size}px ${HAND}`;
+    g.textBaseline = "alphabetic";
+    const widths = [...str].map((ch) => g.measureText(ch).width);
+    const total = widths.reduce((a, b) => a + b, 0) + size * 0.02 * (str.length - 1);
+    let cx = align === "center" ? x - total / 2 : align === "right" ? x - total : x;
+    for (let i = 0; i < str.length; i++) {
+      const ch = str[i], w = widths[i];
+      g.save();
+      g.translate(cx + w / 2, y + (rnd() - 0.5) * 1.4);
+      g.rotate((rnd() - 0.5) * 0.045);
+      g.globalAlpha = 0.82; g.fillStyle = color;
+      g.fillText(ch, -w / 2, 0);
+      g.globalAlpha = 0.22;
+      g.fillText(ch, -w / 2 + 0.55, -0.45);
+      g.restore();
+      cx += w + size * 0.02 + (rnd() - 0.5) * 0.6;
+    }
+    g.restore();
+    return total;
+  }
+  function leader(x1, y1, x2, y2, color, lw = 1.2) {
+    const mx = (x1 + x2) / 2 + (rnd() - 0.5) * 16;
+    const my = (y1 + y2) / 2 + (rnd() - 0.5) * 16;
+    g.save(); g.strokeStyle = color; g.lineWidth = lw; g.lineCap = "round";
+    g.beginPath(); g.moveTo(x1, y1); g.quadraticCurveTo(mx, my, x2, y2); g.stroke();
+    g.restore();
+  }
+  function ring(cx, cy, r, color, lw = 1.4) {
+    const a0 = rnd() * TAU;
+    g.save(); g.strokeStyle = color; g.lineWidth = lw; g.lineCap = "round";
+    g.beginPath(); g.arc(cx, cy, r, a0, a0 + Math.PI * 1.84); g.stroke();
+    g.restore();
+  }
+
+  // --- title ---------------------------------------------------------------
+  mono("ONE WINDOW  ·  39.9°N", 104, 86, 10.5, INK2, 3.2);
+  serif("The year, measured in daylight", 102, 140, 41, INK);
+
+  // --- axes ----------------------------------------------------------------
+  g.save();
+  g.strokeStyle = "rgba(43,36,28,0.82)"; g.lineWidth = 1.3; g.lineCap = "round";
+  g.beginPath(); g.moveTo(X0, YT); g.lineTo(X0, YB); g.lineTo(X1, YB); g.stroke();
+  g.restore();
+  for (const v of [9, 12, 15]) {
+    const y = py(v);
+    g.save();
+    g.strokeStyle = v === 12 ? "rgba(142,124,100,0.72)" : "rgba(160,143,117,0.52)";
+    g.lineWidth = v === 12 ? 1.1 : 0.9;
+    if (v !== 12) g.setLineDash([2, 4]);
+    g.beginPath(); g.moveTo(X0, y); g.lineTo(X1, y); g.stroke();
+    g.restore();
+    mono(`${v}h`, X0 - 13, y + 3.5, 10, INK2, 0.4, "right");
+  }
+  // one tick per Sunday, and month names
+  const MONTHS = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
+  for (const d of DATA) {
+    const x = px(d.i);
+    g.save(); g.strokeStyle = "rgba(43,36,28,0.30)"; g.lineWidth = 0.9;
+    g.beginPath(); g.moveTo(x, YB); g.lineTo(x, YB + (d.i % 4 === 0 ? 6 : 3.4)); g.stroke(); g.restore();
+    if (d.month !== DATA[d.i - 1]?.month) mono(MONTHS[d.month], x, YB + 26, 9.5, INK2, 1.2, "center");
+  }
+
+  // --- the pencil line, then the marks ------------------------------------
+  function lineTo(a, b, color, lw, alpha) {
+    const wob = (rnd() - 0.5) * 2.6;
+    const mx = (a[0] + b[0]) / 2 + (rnd() - 0.5) * 3.2;
+    const my = (a[1] + b[1]) / 2 + wob;
+    g.save(); g.strokeStyle = color; g.globalAlpha = alpha; g.lineWidth = lw; g.lineCap = "round";
+    g.beginPath(); g.moveTo(a[0], a[1]); g.quadraticCurveTo(mx, my, b[0], b[1]); g.stroke();
+    g.restore();
+  }
+  const PTS = DATA.map((d) => [px(d.i), py(d.v)]);
+  for (let i = 0; i < PTS.length - 1; i++) {
+    lineTo(PTS[i], PTS[i + 1], GRAPHITE, 1.55, 0.72);
+    lineTo(PTS[i], PTS[i + 1], GRAPHITE, 0.7, 0.30);
+  }
+  for (const d of DATA) {
+    const [x, y] = PTS[d.i];
+    g.save();
+    g.fillStyle = ramp(d.v);
+    g.beginPath(); g.arc(x, y, 4.3, 0, TAU); g.fill();
+    g.strokeStyle = "rgba(43,36,28,0.9)"; g.lineWidth = 1.1;
+    g.beginPath(); g.arc(x, y, 4.3, 0, TAU); g.stroke();
+    g.restore();
+  }
+  // the mark just made: a thin ripple, blue lead
+  const LAST = PTS[51];
+  for (const [r, a] of [[8, 0.24], [12, 0.10]]) {
+    g.save(); g.strokeStyle = BLUE; g.globalAlpha = a; g.lineWidth = 1;
+    g.beginPath(); g.arc(LAST[0], LAST[1], r, 0, TAU); g.stroke(); g.restore();
+  }
+
+  // --- notes, pinned in data space ---------------------------------------
+  const PEAK = PTS[24];   // Sun 22 Jun, the longest Sunday
+  const FIRST = PTS[0];
+  ring(PEAK[0], PEAK[1], 9.2, RED, 1.35);
+  leader(662, 224, PEAK[0] + 7, PEAK[1] - 7, "rgba(176,58,43,0.75)");
+  hand(`the longest Sunday · ${fmt(VMAX)}`, 668, 226, 17, RED);
+  hand("we ate outside that week", 690, 252, 14.5, BLUE);
+
+  hand("equal light · 12h 00m", 168, 376, 15.5, BLUE);
+  leader(322, 371, 368, 390, "rgba(46,95,158,0.6)", 1);
+  ring(FIRST[0], FIRST[1], 8.4, BLUE, 1.15);
+  hand("the year opens at 9h 27m", 186, 546, 14, BLUE);
+  leader(188, 539, FIRST[0] + 6, FIRST[1] + 7, "rgba(46,95,158,0.55)", 0.95);
+
+  ring(LAST[0], LAST[1], 10.5, RED, 1.4);
+  // a long leader sags under the last marks instead of crossing them
+  g.save(); g.strokeStyle = "rgba(176,58,43,0.75)"; g.lineWidth = 1.15; g.lineCap = "round";
+  g.beginPath(); g.moveTo(972, 520); g.bezierCurveTo(1016, 548, 1072, 546, LAST[0] - 9, LAST[1] - 3); g.stroke();
+  g.restore();
+  hand(`the last Sunday · ${fmt(VLAST)}`, 780, 520, 16.5, RED);
+
+  // --- the performer: red-blue hex pencil, tip at the last mark -----------
+  function pencil(tipX, tipY) {
+    const ANG = 0.60;
+    // lifted shadow: farther and softer than the body
+    for (const [dx, dy, blur, alpha] of [[9, 17, 15, 0.13], [4, 8, 6, 0.10]]) {
+      g.save();
+      g.translate(tipX + dx, tipY + dy); g.rotate(ANG);
+      g.filter = `blur(${blur}px)`;
+      g.fillStyle = `rgba(58,44,28,${alpha})`;
+      g.beginPath();
+      g.moveTo(0, 0); g.lineTo(12, -5); g.lineTo(300, -12); g.lineTo(300, 12); g.lineTo(12, 5);
+      g.closePath(); g.fill(); g.restore();
+    }
+    g.save();
+    g.translate(tipX, tipY); g.rotate(ANG);
+    // sharpened wood cone
+    const wg = g.createLinearGradient(0, -12, 0, 12);
+    wg.addColorStop(0, "#E7C99B"); wg.addColorStop(0.55, "#D8B183"); wg.addColorStop(1, "#BE9162");
+    g.fillStyle = wg;
+    g.beginPath(); g.moveTo(1.5, 0); g.lineTo(12, -3.8); g.lineTo(50, -12); g.lineTo(50, 12); g.lineTo(12, 3.8); g.closePath(); g.fill();
+    g.strokeStyle = "rgba(84,60,36,0.35)"; g.lineWidth = 0.9; g.stroke();
+    g.strokeStyle = "rgba(255,245,224,0.4)"; g.lineWidth = 0.8;
+    g.beginPath(); g.moveTo(5, -1.2); g.lineTo(48, -9.5); g.stroke();
+    g.strokeStyle = "rgba(96,66,36,0.22)";
+    g.beginPath(); g.moveTo(6, 1.2); g.lineTo(48, 9.5); g.stroke();
+    // graphite tip
+    const tg = g.createLinearGradient(0, -4, 0, 4);
+    tg.addColorStop(0, "#5A5F68"); tg.addColorStop(0.5, "#333842"); tg.addColorStop(1, "#22262D");
+    g.fillStyle = tg;
+    g.beginPath(); g.moveTo(0, 0); g.lineTo(13, -3.7); g.lineTo(13, 3.7); g.closePath(); g.fill();
+    // hex body: blue half / red half, dark seam between
+    g.beginPath(); g.moveTo(50, -12); g.lineTo(330, -12); g.lineTo(330, 12); g.lineTo(50, 12); g.closePath();
+    g.fillStyle = BLUE; g.fill();
+    g.beginPath(); g.rect(50, 0, 280, 12); g.fillStyle = "#B14733"; g.fill();
+    g.strokeStyle = "rgba(38,32,25,0.55)"; g.lineWidth = 1.15;
+    g.beginPath(); g.moveTo(50, 0); g.lineTo(330, 0); g.stroke();
+    g.strokeStyle = "rgba(38,32,25,0.42)"; g.lineWidth = 1;
+    g.strokeRect(50, -12, 280, 24);
+    g.strokeStyle = "rgba(130,158,198,0.55)"; g.lineWidth = 0.9;
+    g.beginPath(); g.moveTo(52, -10.4); g.lineTo(329, -10.4); g.stroke();
+    g.strokeStyle = "rgba(120,44,32,0.55)";
+    g.beginPath(); g.moveTo(52, 10.4); g.lineTo(329, 10.4); g.stroke();
+    g.strokeStyle = "rgba(255,255,255,0.10)"; g.lineWidth = 0.8;
+    for (const y of [-4, 4]) { g.beginPath(); g.moveTo(50, y); g.lineTo(330, y); g.stroke(); }
+    g.restore();
+    // where the lead meets the paper
+    g.save(); g.fillStyle = "rgba(32,38,48,0.92)";
+    g.beginPath(); g.arc(tipX + 0.5, tipY, 2.1, 0, TAU); g.fill();
+    g.fillStyle = "rgba(46,95,158,0.35)";
+    g.beginPath(); g.arc(tipX - 1.8, tipY - 1.2, 1.2, 0, TAU); g.fill();
+    g.restore();
+  }
+  pencil(LAST[0] + 3, LAST[1] + 4);
+
+  // --- caption band --------------------------------------------------------
+  g.save();
+  g.strokeStyle = "rgba(43,36,28,0.34)"; g.lineWidth = 1;
+  g.beginPath(); g.moveTo(104, 602); g.lineTo(1176, 602); g.stroke();
+  g.restore();
+  mono(`2025  ·  52 SUNDAYS  ·  ${fmt(VMAX).toUpperCase()}  →  ${fmt(VMIN).toUpperCase()}`, 104, 624, 10, INK2, 2.2);
+  serif("Fifty-two Sundays at the same window. The light climbed", 104, 658, 23, INK);
+  serif("for twenty-five weeks, then handed it back.", 104, 688, 23, INK);
+  mono("day length from solar declination  ·  lat 39.9°N", 1176, 704, 8.5, "rgba(110,100,84,0.75)", 1.0, "right");
+
+  // --- present -------------------------------------------------------------
+  const tex = new THREE.CanvasTexture(cv);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+  const scene = new THREE.Scene();
+  scene.add(new THREE.Mesh(
+    new THREE.PlaneGeometry(2, 2),
+    new THREE.MeshBasicMaterial({ map: tex, toneMapped: false, depthTest: false })
+  ));
+  const cam = new THREE.OrthographicCamera(-1, 1, 1, -1, -1, 1);
+  renderer.render(scene, cam);
+  finish(renderer, t);
+} else {
+
+const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById("c"), antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1);
+renderer.setSize(W, H, false);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.05;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x05060a);
+scene.fog = new THREE.FogExp2(0x05060a, 0.035);
+
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environmentIntensity = 0.35;
+
+const camera = new THREE.PerspectiveCamera(32, W / H, 0.1, 200);
+const z = 13.0 - t * 0.55;
+const y = 2.2 + t * 0.06;
+camera.position.set(Math.sin(t * 0.05) * 0.6, y, z);
+camera.lookAt(0, 2.9, 0);
+
+scene.add(new THREE.HemisphereLight(0x3b4a63, 0x141018, 0.9));
+
+const key = new THREE.DirectionalLight(0xffb070, 1.9);
+key.position.set(2.5, 7.5, -5.5);
+key.castShadow = true;
+key.shadow.mapSize.set(1024, 1024);
+key.shadow.camera.near = 1;
+key.shadow.camera.far = 40;
+key.shadow.camera.left = -12; key.shadow.camera.right = 12;
+key.shadow.camera.top = 12; key.shadow.camera.bottom = -12;
+key.shadow.bias = -0.0012;
+scene.add(key);
+
+const rim = new THREE.DirectionalLight(0x6fa8ff, 1.1);
+rim.position.set(-6, 4, 6);
+scene.add(rim);
+
+const bounce = new THREE.PointLight(0xff7a3c, 5, 18, 2);
+bounce.position.set(0, 1.4, 3.2);
+scene.add(bounce);
+
+new GLTFLoader().load(set, (gltf) => {
+  const stage = gltf.scene;
+  stage.rotation.x = 0;
+  stage.traverse((o) => {
+    if (!o.isMesh) return;
+    o.castShadow = true;
+    o.receiveShadow = true;
+    o.material.envMapIntensity = 1.0;
+  });
+  scene.add(stage);
+  renderer.render(scene, camera);
+  finish(renderer, t);
+}, undefined, (err) => {
+  document.title = "LOAD FAILED: " + err.message;
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${err.message}</pre>`);
+});
+
+}
+</script></body></html>

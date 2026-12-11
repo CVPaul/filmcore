@@ -1,0 +1,241 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>html,body{margin:0;background:#1D2052;overflow:hidden}canvas{display:block}</style>
+</head>
+<body><canvas id="c" width="1280" height="720"></canvas>
+<script type="module">
+// ---------------------------------------------------------------------------
+// Flat Scale Explainer, frame 0. The style is a flat screen-print system: solid
+// shapes, one shade step, hard ring glows, a guide with a lens eye, a next-stop
+// ring, and a corner ribbon reading the camera's field of view. It is genuinely
+// two-dimensional, so the whole frame is rebuilt in Canvas2D (no textures, no
+// image assets) and exported 1:1. The pipe declares only the night substrate.
+// One camera: screen = p. The FOV is 12 cm across 1280 px -> 1 cm = 106.7 px.
+// ---------------------------------------------------------------------------
+const W = 1280, H = 720, S = 2, TAU = Math.PI * 2;
+window.addEventListener("error", (e) => {
+  document.title = "JS ERROR: " + (e.message || e.error);
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${e.message}</pre>`);
+});
+const t = Number(new URLSearchParams(location.search).get("t") || 0);
+
+const NIGHT = "#1D2052", RING1 = "#252A63", RING2 = "#30367C";
+const BLUE = "#4D7CFE", BLUE_S = "#3A5FD9";
+const MINT = "#3FD8AE", MINT_S = "#22B38C";
+const CORAL = "#FF6B5E";
+const SUN = "#FFC84A", SUN_S = "#F2A12F";
+const CREAM = "#FFF4E2", CREAM_S = "#F0DCC0";
+const MIST = "#9298D4";
+const SANS = '"Jost","Century Gothic","Futura","Segoe UI",sans-serif';
+const HAN = '"Microsoft YaHei","Noto Sans SC",sans-serif';
+
+// Deterministic PRNG: the frame is a pure function of the seed, never the clock.
+let seed = 20261211;
+function rnd() {
+  seed |= 0; seed = (seed + 0x6D2B79F5) | 0;
+  let x = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+  x = (x + Math.imul(x ^ (x >>> 7), 61 | x)) ^ x;
+  return ((x ^ (x >>> 14)) >>> 0) / 4294967296;
+}
+
+const cv = document.createElement("canvas");
+cv.width = W * S; cv.height = H * S;
+const g = cv.getContext("2d");
+g.scale(S, S);
+
+const cap = (c) => { g.lineCap = "round"; g.lineJoin = "round"; g.strokeStyle = c; };
+function disc(x, y, r, c) { g.fillStyle = c; g.beginPath(); g.arc(x, y, r, 0, TAU); g.fill(); }
+function ring(x, y, r, w, c) { g.strokeStyle = c; g.lineWidth = w; g.beginPath(); g.arc(x, y, r, 0, TAU); g.stroke(); }
+function bar(pts, w, c) {
+  cap(c); g.lineWidth = w; g.beginPath(); g.moveTo(pts[0][0], pts[0][1]);
+  for (let i = 1; i < pts.length; i++) g.lineTo(pts[i][0], pts[i][1]); g.stroke();
+}
+// One shade step: whole shape in shade, base colour on a copy shifted toward the
+// light (upper left) and clipped to the shape. The lower right stays shade.
+function twoToneCircle(x, y, r, base, shade, dx = -7, dy = -9) {
+  disc(x, y, r, shade);
+  g.save(); g.beginPath(); g.arc(x, y, r, 0, TAU); g.clip();
+  disc(x + dx, y + dy, r, base); g.restore();
+}
+
+// 1. Night ground and stars: mist, cream, sun dots. Dots never flicker.
+g.fillStyle = NIGHT; g.fillRect(0, 0, W, H);
+for (let i = 0; i < 130; i++) {
+  const x = 24 + rnd() * (W - 48), y = 24 + rnd() * (H - 48);
+  if (Math.hypot(x - 830, y - 330) < 305) continue;       // subject glow
+  if (x > 1120 && y > 120 && y < 620) continue;           // ribbon column
+  if (x < 720 && y > 600) continue;                       // subtitle band
+  const r = 1.1 + Math.pow(rnd(), 1.7) * 2.3;
+  disc(x, y, r, [MIST, MIST, CREAM, SUN][Math.floor(rnd() * 4)]);
+}
+// Four-point sparkles breathe in motion; in a still they are just crisp.
+function sparkle(x, y, r, c) {
+  g.fillStyle = c; g.beginPath();
+  for (let i = 0; i < 8; i++) {
+    const a = -Math.PI / 2 + i * Math.PI / 4, rr = i % 2 ? r * 0.2 : r;
+    g[i ? "lineTo" : "moveTo"](x + Math.cos(a) * rr, y + Math.sin(a) * rr);
+  }
+  g.closePath(); g.fill();
+}
+sparkle(246, 132, 15, CREAM); sparkle(1084, 566, 11, SUN); sparkle(147, 452, 8, MIST);
+
+// 2. Two hard ring glows behind the subject, one and two steps off the ground.
+disc(830, 330, 262, RING1);
+disc(830, 330, 214, RING2);
+
+// 3. The subject, at true scale: a leaf 4.2 cm long (450 px). Mint plus one step.
+const B = [640, 440], T = [1040, 250];
+const dv = [T[0] - B[0], T[1] - B[1]], dlen = Math.hypot(dv[0], dv[1]);
+const u = [dv[0] / dlen, dv[1] / dlen], n = [-u[1], u[0]];
+function leafOutline(inset = 0) {
+  g.beginPath();
+  for (let i = 0; i <= 30; i++) {
+    const s = i / 30, w = (101 - inset) * Math.pow(Math.sin(Math.PI * s), 0.62);
+    g[i ? "lineTo" : "moveTo"](B[0] + dv[0] * s + n[0] * w, B[1] + dv[1] * s + n[1] * w);
+  }
+  for (let i = 30; i >= 0; i--) {
+    const s = i / 30, w = (101 - inset) * Math.pow(Math.sin(Math.PI * s), 0.62);
+    g.lineTo(B[0] + dv[0] * s - n[0] * w, B[1] + dv[1] * s - n[1] * w);
+  }
+  g.closePath();
+}
+bar([[648, 432], [618, 466], [604, 492]], 7, MINT_S);      // stem, shade step
+g.fillStyle = MINT_S; leafOutline(); g.fill();             // shade
+g.save(); leafOutline(); g.clip();
+g.translate(-13, -11); g.fillStyle = MINT; leafOutline(); g.fill(); g.restore();
+// Midrib and side veins in the shade step, thin round caps.
+bar([B, T], 3.2, MINT_S);
+for (let s = 0.16; s < 0.9; s += 0.13) {
+  const p = [B[0] + dv[0] * s, B[1] + dv[1] * s];
+  const w = 96 * Math.pow(Math.sin(Math.PI * (s + 0.06)), 0.62);
+  const q = [B[0] + dv[0] * (s + 0.07) + n[0] * w, B[1] + dv[1] * (s + 0.07) + n[1] * w];
+  bar([p, q], 2.6, MINT_S);
+  bar([[p[0], p[1]], [p[0] - n[0] * w * 0.74, p[1] - n[1] * w * 0.74]], 2.6, MINT_S);
+}
+
+// 4. Next-stop ring: sun disc, dashed outer ring, leader, two-line label.
+const NX = 880, NY = 315;
+disc(NX, NY, 11, SUN);
+g.save(); g.strokeStyle = SUN; g.lineWidth = 2.6; g.setLineDash([6, 7]);
+g.beginPath(); g.arc(NX, NY, 27, 0, TAU); g.stroke(); g.restore();
+bar([[896, 339], [926, 390]], 2.5, CREAM);
+g.textBaseline = "alphabetic"; g.textAlign = "left";
+g.fillStyle = SUN; g.font = `600 16px ${SANS}`;
+if ("letterSpacing" in g) g.letterSpacing = "3px";
+g.fillText("NEXT STOP", 932, 404);
+if ("letterSpacing" in g) g.letterSpacing = "0px";
+g.fillStyle = CREAM; g.font = `600 28px ${SANS}`;
+g.fillText("one cell", 932, 436);
+
+// 5. The guide: a sun-yellow round body, a lens for one eye, a pointing arm.
+const GX = 505, GY = 470, GR = 63;
+// dotted sight line fired from the lens to the ring (drawn under the guide)
+{
+  const L = [GX + 40, GY - 26], Rr = [NX, NY];
+  const dd = Math.hypot(Rr[0] - L[0], Rr[1] - L[1]);
+  const sx = L[0] + (Rr[0] - L[0]) * 26 / dd, sy = L[1] + (Rr[1] - L[1]) * 26 / dd;
+  const ex = L[0] + (Rr[0] - L[0]) * (dd - 31) / dd, ey = L[1] + (Rr[1] - L[1]) * (dd - 31) / dd;
+  g.save(); cap(SUN); g.lineWidth = 3.2; g.setLineDash([0.1, 12]);
+  g.beginPath(); g.moveTo(sx, sy); g.lineTo(ex, ey); g.stroke(); g.restore();
+}
+// feet
+for (const fx of [-26, 26]) {
+  g.fillStyle = SUN_S; g.beginPath();
+  g.roundRect(GX + fx - 14, GY + 50, 28, 13, 6.5); g.fill();
+}
+twoToneCircle(GX, GY, GR, SUN, SUN_S, -8, -10);            // body
+bar([[GX + 54, GY - 8], [GX + 92, GY - 38]], 9, SUN_S);    // pointing arm
+disc(GX + 96, GY - 41, 6, SUN);
+disc(GX - 31, GY + 22, 8, CORAL); disc(GX + 27, GY + 24, 8, CORAL); // cheeks
+// lens eye: cream barrel, blue glass, cream glint
+twoToneCircle(GX + 40, GY - 26, 19, BLUE, BLUE_S, -4, -5);
+ring(GX + 40, GY - 26, 19, 5, CREAM);
+disc(GX + 34, GY - 33, 5, CREAM);
+
+// 6. Scale bar: 1 cm at this frame's scale = 106.7 px. True scale, stated.
+{
+  const x0 = 742, y0 = 600, cm = W / 12;
+  bar([[x0, y0], [x0 + cm, y0]], 2.5, CREAM);
+  bar([[x0, y0 - 6], [x0, y0 + 6]], 2.5, CREAM);
+  bar([[x0 + cm, y0 - 6], [x0 + cm, y0 + 6]], 2.5, CREAM);
+  g.fillStyle = MIST; g.font = `600 17px ${SANS}`; g.textAlign = "center";
+  if ("letterSpacing" in g) g.letterSpacing = "2px";
+  g.fillText("1 CM", x0 + cm / 2, y0 - 14);
+  if ("letterSpacing" in g) g.letterSpacing = "0px";
+  g.textAlign = "left";
+}
+
+// 7. Corner instrument: field-of-view readout above a log ribbon of stops.
+g.textAlign = "right";
+g.fillStyle = MIST; g.font = `600 16px ${SANS}`;
+if ("letterSpacing" in g) g.letterSpacing = "3px";
+g.fillText("FIELD OF VIEW", 1216, 44);
+if ("letterSpacing" in g) g.letterSpacing = "0px";
+g.fillStyle = CREAM; g.font = `700 48px ${SANS}`;
+g.fillText("12 cm", 1216, 88);
+g.fillStyle = MIST; g.font = `600 15px ${SANS}`;
+if ("letterSpacing" in g) g.letterSpacing = "1.5px";
+g.fillText("ACROSS THE FRAME", 1216, 110);
+if ("letterSpacing" in g) g.letterSpacing = "0px";
+g.textAlign = "left";
+
+const RX = 1202, RTOP = 148, RBOT = 596;
+bar([[RX, RTOP], [RX, RBOT]], 3, MIST);
+const stops = [
+  { y: 168, label: "10 m", icon: "tree" },
+  { y: 300, label: "1 m", icon: "leaf" },
+  { y: 432, label: "10 cm", icon: "cell", now: true },
+  { y: 564, label: "1 mm", icon: "molecule" },
+];
+for (const s of stops) {
+  const c = s.now ? SUN : MIST;
+  g.textAlign = "right"; g.fillStyle = c; g.font = `600 16px ${SANS}`;
+  if ("letterSpacing" in g) g.letterSpacing = "2px";
+  g.fillText(s.label, 1148, s.y + 5);
+  if ("letterSpacing" in g) g.letterSpacing = "0px";
+  g.textAlign = "left";
+  bar([[RX - 7, s.y], [RX + 7, s.y]], 2.5, c);
+  // stop icons, 13 px tall
+  const ix = 1172;
+  if (s.icon === "tree") {
+    bar([[ix, s.y + 6], [ix, s.y - 4]], 2.4, c); disc(ix, s.y - 5, 5.5, c);
+  } else if (s.icon === "leaf") {
+    g.save(); g.translate(ix, s.y); g.rotate(-0.6); g.fillStyle = c;
+    g.beginPath(); g.ellipse(0, 0, 8, 4.2, 0, 0, TAU); g.fill(); g.restore();
+  } else if (s.icon === "cell") {
+    ring(ix, s.y, 6.5, 2.2, c); disc(ix, s.y, 2.4, c);
+  } else {
+    bar([[ix - 5, s.y + 4], [ix, s.y], [ix + 5, s.y + 4]], 1.8, c);
+    disc(ix - 5, s.y + 4, 2.4, c); disc(ix, s.y, 2.4, c); disc(ix + 5, s.y + 4, 2.4, c);
+  }
+}
+disc(RX, 432, 6, SUN);                                      // you are here
+
+// 8. Subtitle band, bottom left: sun bar, one Chinese line, one English line.
+g.fillStyle = SUN; g.fillRect(72, 620, 5, 62);
+g.fillStyle = CREAM; g.font = `700 36px ${HAN}`;
+g.fillText("每一帧，都有它自己的尺度。", 94, 656);
+g.fillStyle = MIST; g.font = `600 26px ${SANS}`;
+g.fillText("Every frame carries its own scale.", 94, 690);
+
+// 9. Export 1:1 and measure from the pixels, not from opinion.
+const out = document.createElement("canvas");
+out.width = W; out.height = H;
+const og = out.getContext("2d", { willReadFrequently: true });
+og.drawImage(cv, 0, 0, W, H);
+const div = document.createElement("div");
+div.id = "frame";
+div.textContent = out.toDataURL("image/png");
+document.body.appendChild(div);
+
+const id = og.getImageData(0, 0, W, H).data;
+let sum = 0, clip = 0, dark = 0;
+for (let i = 0; i < id.length; i += 4) {
+  const lum = (0.2126 * id[i] + 0.7152 * id[i + 1] + 0.0722 * id[i + 2]) / 255;
+  sum += lum;
+  if (id[i] > 250 && id[i + 1] > 250 && id[i + 2] > 250) clip += 1;
+  if (lum < 8 / 255) dark += 1;
+}
+const npix = W * H;
+document.title = `t=${t} mean:${(sum / npix).toFixed(4)} clip:${(clip / npix).toFixed(4)} dark:${(dark / npix).toFixed(4)}`;
+</script></body></html>

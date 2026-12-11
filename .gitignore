@@ -2,4 +2,7 @@ node_modules/
 out/
 *.tgz
 .state/
-*.tgz
+demo/styles/
+film/sets/demo-*.glb
+demo/run.log
+demo/last-run.log

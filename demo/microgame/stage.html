@@ -1,0 +1,422 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>html,body{margin:0;background:#000;overflow:hidden}canvas{display:block}</style>
+<script type="importmap">
+{ "imports": {
+  "three": "/three/build/three.module.js",
+  "three/addons/": "/three/examples/jsm/"
+} }
+</script>
+</head>
+<body><canvas id="c"></canvas>
+<script type="module">
+// Microgame Frenzy - home stage, frame 0. A show stage drawn flat toon: thick
+// near-black outline, flat fills, one hard shade. The fixed furniture is all here:
+// the frame-within-a-frame (a TV showing one pixel-art microgame), the lives board
+// (top left), the stage badge (top right), a trigger button (bottom right) and the
+// host. The command word is the subtitle, slammed in and skewed. Everything is
+// Canvas 2D on an orthographic camera - this style is 2D material, not 3D.
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+
+const W = 1280, H = 720;
+const p = new URLSearchParams(location.search);
+const t = Number(p.get("t") || 0);
+const set = p.get("set") || "/film/sets/demo-microgame.glb";
+
+// ---------------------------------------------------------------- the home palette
+// A deep violet ground behind a rotating sunburst, three loud accents, and a fixed
+// success / fail pair that only stamps and the lives board may touch.
+const C = {
+  ground: "#2a0f5c", rayA: "#321570", rayB: "#250f52",
+  ink: "#1a0e26", shadow: "#170a30",
+  magenta: "#ff2e88", magentaShade: "#b81760",
+  gold: "#ffc928", goldShade: "#cf8f0e",
+  cyan: "#1fd1d1", cyanShade: "#128f96",
+  cream: "#fff6e8", skin: "#ffd9b0", skinShade: "#d9a077",
+  success: "#3ef07a", fail: "#ff3b52",
+  pants: "#4a3f8f", pantsShade: "#332a6b",
+  white: "#ffffff",
+};
+
+const cv = document.createElement("canvas"); cv.width = W; cv.height = H;
+const ctx = cv.getContext("2d");
+ctx.lineJoin = "round"; ctx.lineCap = "round";
+const FONT_ROUND = '"Arial Rounded MT Bold","Segoe UI",Arial,sans-serif';
+const FONT_DISPLAY = 'Impact,"Arial Black","Segoe UI Black",sans-serif';
+
+// ---------------------------------------------------------------- drawing helpers
+function rrect(x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+function shape(fill, stroke = C.ink, lw = 7) {
+  ctx.fillStyle = fill; ctx.fill();
+  if (stroke) { ctx.lineWidth = lw; ctx.strokeStyle = stroke; ctx.stroke(); }
+}
+// One hard shade: fill the silhouette in the shade colour, clip to it, refill the
+// silhouette in the base colour shifted up-left. The leftover crescent bottom-right
+// is the only shading this look allows.
+function cel(pathFn, base, shade) {
+  ctx.save();
+  pathFn(); ctx.fillStyle = shade; ctx.fill();
+  ctx.save();
+  pathFn(); ctx.clip();
+  ctx.translate(-7, -7);
+  pathFn(); ctx.fillStyle = base; ctx.fill();
+  ctx.restore();
+  ctx.restore();
+}
+function card(x, y, w, h, r, fill, ring = C.ink) {
+  ctx.save(); ctx.translate(10, 11); rrect(x, y, w, h, r); shape(C.shadow, null); ctx.restore();
+  rrect(x, y, w, h, r); shape(fill, ring, 7);
+}
+function star(cx, cy, spikes, ro, ri, rot, fill, lw = 7) {
+  ctx.beginPath();
+  for (let i = 0; i < spikes * 2; i++) {
+    const a = rot + (i * Math.PI) / spikes, r = i % 2 ? ri : ro;
+    const x = cx + Math.cos(a) * r, y = cy + Math.sin(a) * r;
+    i ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+  }
+  ctx.closePath(); shape(fill, C.ink, lw);
+}
+function heartPath(x, y, s) {
+  ctx.beginPath();
+  ctx.moveTo(x, y + s * 0.32);
+  ctx.bezierCurveTo(x - s * 0.95, y - s * 0.28, x - s * 0.55, y - s * 0.78, x, y - s * 0.32);
+  ctx.bezierCurveTo(x + s * 0.55, y - s * 0.78, x + s * 0.95, y - s * 0.28, x, y + s * 0.32);
+  ctx.closePath();
+}
+function band(x, y, w, h, fill, lw = 6) { rrect(x, y, w, h, h / 2); shape(fill, C.ink, lw); }
+
+// ---------------------------------------------------------------- ground + sunburst
+ctx.fillStyle = C.ground; ctx.fillRect(0, 0, W, H);
+const SCX = 700, SCY = 356;
+for (let i = 0; i < 32; i++) {
+  const a0 = (i / 32) * Math.PI * 2 - 0.14, a1 = a0 + Math.PI / 32;
+  ctx.beginPath(); ctx.moveTo(SCX, SCY);
+  ctx.arc(SCX, SCY, 1050, a0, a1); ctx.closePath();
+  ctx.fillStyle = i % 2 ? C.rayA : C.rayB; ctx.fill();
+}
+// a thin ring of cyan bulbs behind the cabinet
+for (let i = 0; i < 44; i++) {
+  const a = (i / 44) * Math.PI * 2;
+  ctx.beginPath(); ctx.arc(SCX + Math.cos(a) * 432, SCY + Math.sin(a) * 432, 5, 0, 7);
+  ctx.fillStyle = C.cyan; ctx.fill();
+}
+
+// ---------------------------------------------------------------- confetti
+const confetti = [
+  [118, 132, "r", C.gold, 0.5], [300, 82, "t", C.cyan, 0.9], [372, 138, "c", C.magenta, 0],
+  [1012, 96, "r", C.magenta, -0.4], [1196, 196, "t", C.cyan, 1.8], [60, 420, "r", C.cyan, 0.2],
+  [88, 330, "c", C.gold, 0], [1140, 404, "t", C.gold, -0.7], [1218, 330, "r", C.cream, 0.35],
+  [1240, 500, "c", C.magenta, 0], [150, 90, "c", C.magenta, 0], [350, 470, "r", C.gold, 1.1],
+];
+for (const [x, y, k, col, rot] of confetti) {
+  ctx.save(); ctx.translate(x, y); ctx.rotate(rot);
+  if (k === "r") { rrect(-11, -6, 22, 12, 3); shape(col, C.ink, 4); }
+  else if (k === "t") {
+    ctx.beginPath(); ctx.moveTo(0, -12); ctx.lineTo(12, 9); ctx.lineTo(-12, 9); ctx.closePath();
+    shape(col, C.ink, 4);
+  } else { ctx.beginPath(); ctx.arc(0, 0, 8, 0, 7); shape(col, C.ink, 4); }
+  ctx.restore();
+}
+
+// ---------------------------------------------------------------- stage floor
+ctx.fillStyle = C.magenta; ctx.fillRect(0, 612, W, 108);
+ctx.fillStyle = C.magentaShade; ctx.fillRect(0, 612, W, 10);
+ctx.fillStyle = C.cyan; ctx.fillRect(0, 626, W, 7);
+ctx.lineWidth = 8; ctx.strokeStyle = C.ink; ctx.beginPath();
+ctx.moveTo(0, 612); ctx.lineTo(W, 612); ctx.stroke();
+// hard stage shadow under everything
+ctx.fillStyle = "rgba(26,14,38,0.28)";
+ctx.beginPath(); ctx.ellipse(650, 646, 330, 26, 0, 0, 7); ctx.fill();
+
+// ---------------------------------------------------------------- lives board
+card(36, 30, 286, 96, 20, C.magenta);
+ctx.fillStyle = C.cream; ctx.font = `700 24px ${FONT_ROUND}`;
+ctx.textAlign = "left"; ctx.textBaseline = "middle";
+ctx.fillText("LIVES", 60, 80);
+for (let i = 0; i < 4; i++) {
+  const hx = 158 + i * 40, hy = 79;
+  heartPath(hx, hy, 30);
+  if (i === 3) {
+    // the lost life: split, an ink crack through it
+    ctx.save(); heartPath(hx, hy, 30); ctx.clip();
+    ctx.fillStyle = C.fail; ctx.fillRect(hx - 20, hy - 26, 42, 52);
+    ctx.fillStyle = "#a3183a"; ctx.fillRect(hx + 6, hy - 26, 30, 52);
+    ctx.restore();
+    heartPath(hx, hy, 30); ctx.lineWidth = 6; ctx.strokeStyle = C.ink; ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(hx + 2, hy - 22); ctx.lineTo(hx - 4, hy - 4); ctx.lineTo(hx + 4, hy + 2); ctx.lineTo(hx - 2, hy + 22);
+    ctx.lineWidth = 3.5; ctx.strokeStyle = C.ink; ctx.stroke();
+  } else {
+    heartPath(hx, hy, 30); shape(C.fail, C.ink, 6);
+    ctx.beginPath(); ctx.arc(hx - 8, hy - 8, 4, 0, 7); ctx.fillStyle = "rgba(255,255,255,0.55)"; ctx.fill();
+  }
+}
+
+// ---------------------------------------------------------------- stage badge
+card(1024, 30, 220, 96, 20, C.gold);
+ctx.save(); ctx.translate(1062, 79); ctx.rotate(-0.15);
+star(0, 0, 5, 22, 9, 0, C.magenta, 5);
+ctx.restore();
+ctx.fillStyle = C.ink; ctx.textAlign = "left";
+ctx.font = `700 20px ${FONT_ROUND}`;
+ctx.fillText("STAGE", 1102, 58);
+ctx.font = `900 46px ${FONT_DISPLAY}`;
+ctx.fillText("1", 1104, 96);
+
+// ---------------------------------------------------------------- cabinet + stand
+// console the TV sits on
+ctx.save(); ctx.translate(12, 8); rrect(464, 540, 552, 100, 18); shape(C.shadow, null); ctx.restore();
+cel(() => rrect(464, 540, 552, 100, 18), C.magenta, C.magentaShade);
+rrect(464, 540, 552, 100, 18); ctx.lineWidth = 8; ctx.strokeStyle = C.ink; ctx.stroke();
+ctx.fillStyle = C.gold; ctx.fillRect(482, 610, 516, 12);
+ctx.lineWidth = 5; ctx.strokeStyle = C.ink; ctx.strokeRect(482, 610, 516, 12);
+ctx.fillStyle = C.ink;
+for (let i = 0; i < 3; i++) { rrect(520 + i * 44, 580, 30, 8, 4); ctx.fill(); }
+
+// ---------------------------------------------------------------- TV = frame within frame
+const TV = { x: 444, y: 112, w: 568, h: 448 };
+ctx.save(); ctx.translate(14, 12); rrect(TV.x, TV.y, TV.w, TV.h, 28); shape(C.shadow, null); ctx.restore();
+cel(() => rrect(TV.x, TV.y, TV.w, TV.h, 28), C.gold, C.goldShade);
+rrect(TV.x, TV.y, TV.w, TV.h, 28); ctx.lineWidth = 9; ctx.strokeStyle = C.ink; ctx.stroke();
+ctx.beginPath(); ctx.moveTo(TV.x + 26, TV.y + 15); ctx.lineTo(TV.x + TV.w - 48, TV.y + 15);
+ctx.lineWidth = 5; ctx.strokeStyle = "rgba(255,246,232,0.55)"; ctx.stroke();
+
+// bezel
+const SC = { x: 488, y: 154, w: 480, h: 360 };
+rrect(472, 140, 512, 392, 22); shape(C.ink, C.ink, 0);
+rrect(482, 150, 492, 374, 18); shape("#2a1240", C.ink, 5);
+
+// ---------------------------------------------------------------- the microgame screen
+// The screen medium is a low-res indexed buffer (160x120) scaled up 3x, with an
+// auto outline and a limited palette. It is a crayon-free pixel world: the game's
+// own palette, not the home palette.
+const PW = 160, PH = 120;
+const pcv = document.createElement("canvas"); pcv.width = PW; pcv.height = PH;
+const pc = pcv.getContext("2d");
+const P = (x, y, w, h, col) => { pc.fillStyle = col; pc.fillRect(x, y, w, h); };
+const PK = { ink: "#12121f", deep: "#232346", mid: "#3a3a63", hi: "#6b6b9e", pale: "#cfcfe8",
+  toast: "#f2c14e", crust: "#c98b2e", hot: "#ffe29a", red: "#e8433f" };
+P(0, 0, PW, PH, PK.deep);
+// dithered back wall rows
+for (let y = 6; y < 46; y += 4) for (let x = (y / 4) % 2 ? 1 : 0; x < PW; x += 4) P(x, y, 2, 1, "#2b2b56");
+// table
+P(0, 86, PW, 34, PK.mid); P(0, 86, PW, 3, PK.hi); P(0, 89, PW, 1, PK.ink);
+// toast: stepped pixel silhouette, crust then crumb
+P(58, 54, 44, 4, PK.crust); P(56, 58, 48, 34, PK.crust); P(60, 92, 40, 4, PK.crust);
+P(58, 58, 44, 32, PK.toast); P(60, 58, 40, 3, PK.hot);
+P(66, 74, 12, 6, "#fff6e8"); P(68, 72, 8, 3, "#fff6e8");
+// fly sitting on the toast
+P(77, 65, 12, 7, PK.ink); P(75, 64, 4, 3, PK.red);
+P(83, 56, 11, 3, PK.pale); P(81, 59, 10, 2, PK.pale); P(69, 57, 9, 2, PK.pale); P(70, 60, 8, 1, PK.pale);
+P(78, 72, 1, 3, PK.ink); P(86, 72, 1, 3, PK.ink); P(80, 67, 2, 2, "#3d3d66");
+// swatter coming down from the top right
+const disc = (cx, cy, r, col) => {
+  for (let y = -r; y <= r; y++) for (let x = -r; x <= r; x++)
+    if (x * x + y * y <= r * r) P(cx + x, cy + y, 1, 1, col);
+};
+const pline = (x0, y0, x1, y1, w, col) => {
+  const n = Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0));
+  for (let i = 0; i <= n; i++) {
+    const x = Math.round(x0 + ((x1 - x0) * i) / n), y = Math.round(y0 + ((y1 - y0) * i) / n);
+    P(x - (w >> 1), y - (w >> 1), w, w, col);
+  }
+};
+pline(145, 1, 116, 29, 9, PK.ink); pline(145, 1, 116, 29, 5, PK.hi);
+disc(106, 44, 18, PK.ink); disc(106, 44, 15, PK.pale);
+for (const [hx, hy] of [[-9, -5], [0, -9], [9, -5], [-5, 4], [5, 4], [0, 0], [-9, 6], [9, 6]]) P(106 + hx, 44 + hy, 2, 2, "#8f8fbd");
+// motion dashes and the accent: a vermilion wristband on the swatter
+P(126, 16, 8, 2, PK.pale); P(133, 25, 7, 2, PK.pale); P(80, 20, 9, 2, PK.pale); P(70, 30, 7, 2, PK.pale);
+P(111, 27, 6, 3, PK.red); P(116, 32, 5, 2, PK.red);
+// timer: four chunks, two left
+P(8, 103, 144, 13, PK.ink); P(10, 105, 140, 9, "#2f2f55");
+for (let i = 0; i < 4; i++) P(13 + i * 34, 106, 31, 7, i < 2 ? PK.toast : "#3d3d66");
+// a pixel star glint on the fly's doom
+P(78, 44, 2, 6, PK.pale); P(76, 46, 6, 2, PK.pale);
+
+ctx.save();
+rrect(SC.x, SC.y, SC.w, SC.h, 16); ctx.clip();
+ctx.imageSmoothingEnabled = false;
+ctx.drawImage(pcv, SC.x, SC.y, SC.w, SC.h);
+// CRT: scanlines, a soft vignette and one flat glare band
+ctx.fillStyle = "rgba(10,6,26,0.10)";
+for (let y = SC.y; y < SC.y + SC.h; y += 3) ctx.fillRect(SC.x, y, SC.w, 1);
+const vg = ctx.createRadialGradient(SC.x + SC.w / 2, SC.y + SC.h / 2, SC.h * 0.28, SC.x + SC.w / 2, SC.y + SC.h / 2, SC.h * 0.82);
+vg.addColorStop(0, "rgba(10,6,26,0)"); vg.addColorStop(1, "rgba(10,6,26,0.42)");
+ctx.fillStyle = vg; ctx.fillRect(SC.x, SC.y, SC.w, SC.h);
+ctx.beginPath(); ctx.moveTo(SC.x + 40, SC.y); ctx.lineTo(SC.x + 210, SC.y);
+ctx.lineTo(SC.x + 90, SC.y + SC.h); ctx.lineTo(SC.x + SC.w - 120, SC.y + SC.h);
+ctx.closePath(); ctx.fillStyle = "rgba(255,246,232,0.055)"; ctx.fill();
+ctx.restore();
+// screen edge
+rrect(SC.x, SC.y, SC.w, SC.h, 16); ctx.lineWidth = 7; ctx.strokeStyle = C.ink; ctx.stroke();
+// bezel detail: cyan vents and a magenta LED
+for (let i = 0; i < 3; i++) { rrect(540 + i * 26, 522, 18, 7, 3); shape(C.cyan, C.ink, 3); }
+ctx.beginPath(); ctx.arc(950, 526, 6, 0, 7); shape(C.magenta, C.ink, 4);
+// little feet under the cabinet
+ctx.fillStyle = C.ink; ctx.fillRect(500, 638, 36, 12); ctx.fillRect(944, 638, 36, 12);
+
+// ---------------------------------------------------------------- the host
+// Hero silhouette marks, kept across every medium: the tall hat, the magenta dot
+// on the chest, and a number on the chest.
+const HX = 224;
+ctx.fillStyle = "rgba(26,14,38,0.35)";
+ctx.beginPath(); ctx.ellipse(HX + 8, 648, 96, 18, 0, 0, 7); ctx.fill();
+// legs
+for (const lx of [HX - 34, HX + 4]) {
+  rrect(lx, 548, 32, 94, 14); shape(C.pants, C.ink, 7);
+}
+rrect(HX - 46, 632, 56, 24, 10); shape(C.ink, C.ink, 4);
+rrect(HX + 2, 632, 56, 24, 10); shape(C.ink, C.ink, 4);
+// back arm on the hip
+ctx.beginPath(); ctx.moveTo(HX - 42, 460); ctx.lineTo(HX - 72, 506); ctx.lineTo(HX - 38, 544);
+ctx.lineWidth = 30; ctx.strokeStyle = C.ink; ctx.stroke();
+ctx.beginPath(); ctx.moveTo(HX - 42, 460); ctx.lineTo(HX - 72, 506); ctx.lineTo(HX - 38, 544);
+ctx.lineWidth = 17; ctx.strokeStyle = C.cyanShade; ctx.stroke();
+// torso
+cel(() => rrect(HX - 62, 424, 124, 138, 30), C.cyan, C.cyanShade);
+rrect(HX - 62, 424, 124, 138, 30); ctx.lineWidth = 7; ctx.strokeStyle = C.ink; ctx.stroke();
+// chest number + accent dot
+ctx.fillStyle = C.ink; ctx.font = `900 54px ${FONT_DISPLAY}`;
+ctx.textAlign = "center"; ctx.textBaseline = "middle";
+ctx.fillText("1", HX - 4, 500);
+ctx.beginPath(); ctx.arc(HX + 38, 452, 11, 0, 7); shape(C.magenta, C.ink, 4);
+// pointing arm
+ctx.beginPath(); ctx.moveTo(HX + 44, 452); ctx.lineTo(HX + 92, 462); ctx.lineTo(HX + 110, 414);
+ctx.lineWidth = 28; ctx.strokeStyle = C.ink; ctx.stroke();
+ctx.beginPath(); ctx.moveTo(HX + 44, 452); ctx.lineTo(HX + 92, 462); ctx.lineTo(HX + 110, 414);
+ctx.lineWidth = 15; ctx.strokeStyle = C.cyan; ctx.stroke();
+ctx.beginPath(); ctx.arc(HX + 112, 408, 14, 0, 7); shape(C.skin, C.ink, 6);
+// neck
+rrect(HX - 16, 402, 34, 32, 10); shape(C.skinShade, C.ink, 6);
+// head
+cel(() => { ctx.beginPath(); ctx.arc(HX, 372, 56, 0, 7); }, C.skin, C.skinShade);
+ctx.beginPath(); ctx.arc(HX, 372, 56, 0, 7); ctx.lineWidth = 7; ctx.strokeStyle = C.ink; ctx.stroke();
+// face: shouting the command
+ctx.fillStyle = C.cream;
+ctx.beginPath(); ctx.ellipse(HX - 20, 360, 11, 13, 0, 0, 7); ctx.fill();
+ctx.beginPath(); ctx.ellipse(HX + 22, 360, 11, 13, 0, 0, 7); ctx.fill();
+ctx.fillStyle = C.ink;
+ctx.beginPath(); ctx.arc(HX - 16, 362, 5, 0, 7); ctx.fill();
+ctx.beginPath(); ctx.arc(HX + 26, 362, 5, 0, 7); ctx.fill();
+ctx.beginPath(); ctx.moveTo(HX - 36, 338); ctx.lineTo(HX - 8, 330);
+ctx.moveTo(HX + 8, 330); ctx.lineTo(HX + 36, 338); ctx.lineWidth = 6; ctx.strokeStyle = C.ink; ctx.stroke();
+ctx.beginPath(); ctx.ellipse(HX + 1, 402, 19, 22, 0, 0, 7); shape(C.ink, C.ink, 4);
+ctx.beginPath(); ctx.ellipse(HX + 1, 412, 10, 8, 0, 0, 7); ctx.fillStyle = C.fail; ctx.fill();
+// the hat: first silhouette mark
+ctx.save(); ctx.translate(HX, 336); ctx.rotate(-0.07); ctx.translate(-HX, -336);
+cel(() => rrect(HX - 66, 312, 132, 22, 10), C.gold, C.goldShade);
+rrect(HX - 66, 312, 132, 22, 10); ctx.lineWidth = 7; ctx.strokeStyle = C.ink; ctx.stroke();
+cel(() => rrect(HX - 42, 258, 84, 62, 9), C.gold, C.goldShade);
+rrect(HX - 42, 258, 84, 62, 9); ctx.lineWidth = 7; ctx.strokeStyle = C.ink; ctx.stroke();
+ctx.fillStyle = C.magenta; ctx.fillRect(HX - 42, 298, 84, 14);
+ctx.lineWidth = 5; ctx.strokeStyle = C.ink; ctx.strokeRect(HX - 42, 298, 84, 14);
+ctx.restore();
+
+// ---------------------------------------------------------------- trigger button
+// The prop that starts a microgame: a chunky magenta dome on a gold base.
+ctx.save(); ctx.translate(1200, 668); ctx.rotate(0.05); ctx.translate(-1200, -668);
+ctx.save(); ctx.translate(10, 10); rrect(1092, 622, 152, 90, 22); shape(C.shadow, null); ctx.restore();
+cel(() => rrect(1092, 622, 152, 90, 22), C.gold, C.goldShade);
+rrect(1092, 622, 152, 90, 22); ctx.lineWidth = 8; ctx.strokeStyle = C.ink; ctx.stroke();
+ctx.beginPath(); ctx.arc(1168, 626, 54, 0, 7); shape(C.ink, C.ink, 4);
+cel(() => { ctx.beginPath(); ctx.arc(1168, 620, 48, 0, 7); }, C.magenta, C.magentaShade);
+ctx.beginPath(); ctx.arc(1168, 620, 48, 0, 7); ctx.lineWidth = 7; ctx.strokeStyle = C.ink; ctx.stroke();
+ctx.beginPath(); ctx.ellipse(1150, 600, 16, 9, -0.6, 0, 7); ctx.fillStyle = "rgba(255,246,232,0.6)"; ctx.fill();
+ctx.restore();
+// speed marks around the button, because a trigger is always about to be hit
+ctx.beginPath(); ctx.moveTo(1056, 596); ctx.lineTo(1084, 596); ctx.moveTo(1048, 614); ctx.lineTo(1076, 614);
+ctx.lineWidth = 5; ctx.strokeStyle = C.cream; ctx.stroke();
+
+// ---------------------------------------------------------------- command word
+// The subtitle is the command: white, heavy, thick ink outline, a coloured drop
+// and a burst behind it, skewed a few degrees as it lands.
+const word = "SLAP!";
+ctx.save();
+ctx.translate(578, 222); ctx.rotate(-0.055);
+ctx.font = `900 118px ${FONT_DISPLAY}`;
+const tw = ctx.measureText(word).width;
+ctx.save(); ctx.scale(1, 0.58);
+star(0, 2, 14, tw * 0.66, tw * 0.5, 0.09, C.gold);
+star(0, 2, 10, tw * 0.61, tw * 0.475, 0.2, C.magenta, 9);
+ctx.restore();
+ctx.textAlign = "center"; ctx.textBaseline = "middle";
+ctx.font = `900 118px ${FONT_DISPLAY}`;
+ctx.lineWidth = 22; ctx.strokeStyle = C.ink; ctx.strokeText(word, 12, 16);
+ctx.fillStyle = C.cyan; ctx.fillText(word, 12, 16);
+ctx.lineWidth = 22; ctx.strokeStyle = C.ink; ctx.strokeText(word, 0, 0);
+ctx.fillStyle = C.cream; ctx.fillText(word, 0, 0);
+ctx.restore();
+// little knock-out bolts
+for (const [x, y, a] of [[368, 300, -0.4], [790, 268, 0.3], [820, 96, -0.3], [1180, 560, 0.9]]) {
+  ctx.save(); ctx.translate(x, y); ctx.rotate(a);
+  ctx.beginPath(); ctx.moveTo(0, -16); ctx.lineTo(7, -3); ctx.lineTo(16, 0); ctx.lineTo(7, 3);
+  ctx.lineTo(0, 16); ctx.lineTo(-7, 3); ctx.lineTo(-16, 0); ctx.lineTo(-7, -3); ctx.closePath();
+  shape(C.cream, C.ink, 3);
+  ctx.restore();
+}
+
+// ---------------------------------------------------------------- film stage
+const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById("c"), antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1); renderer.setSize(W, H, false);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.NoToneMapping;
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(C.ground);
+const camera = new THREE.OrthographicCamera(-8, 8, 4.5, -4.5, 0.1, 100);
+camera.position.set(0, 0, 8);
+
+const tex = new THREE.CanvasTexture(cv);
+tex.colorSpace = THREE.SRGBColorSpace;
+tex.minFilter = THREE.LinearFilter; tex.magFilter = THREE.LinearFilter; tex.generateMipmaps = false;
+const stageArt = new THREE.Mesh(
+  new THREE.PlaneGeometry(16, 9),
+  new THREE.MeshBasicMaterial({ map: tex, toneMapped: false, depthTest: false, depthWrite: false })
+);
+stageArt.position.z = 0; stageArt.renderOrder = 2;
+scene.add(stageArt);
+
+new GLTFLoader().load(set, (gltf) => {
+  gltf.scene.traverse((o) => {
+    if (!o.isMesh) return;
+    o.material = new THREE.MeshBasicMaterial({ color: 0x2a0f5c, depthWrite: false });
+    o.renderOrder = -10;
+  });
+  gltf.scene.position.z = -1.2;
+  scene.add(gltf.scene);
+  finish();
+}, undefined, (err) => {
+  document.title = "LOAD FAILED: " + err.message;
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${err.message}</pre>`);
+});
+
+function finish() {
+  renderer.render(scene, camera);
+  const url = renderer.domElement.toDataURL("image/png");
+  const div = document.createElement("div");
+  div.id = "frame"; div.textContent = url;
+  document.body.appendChild(div);
+  const gl = renderer.getContext();
+  const bw = gl.drawingBufferWidth, bh = gl.drawingBufferHeight;
+  const buf = new Uint8Array(bw * bh * 4);
+  gl.readPixels(0, 0, bw, bh, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+  let sum = 0, clip = 0, dark = 0;
+  for (let i = 0; i < buf.length; i += 4) {
+    const lum = (0.2126 * buf[i] + 0.7152 * buf[i + 1] + 0.0722 * buf[i + 2]) / 255;
+    sum += lum;
+    if (buf[i] > 250 && buf[i + 1] > 250 && buf[i + 2] > 250) clip += 1;
+    if (lum < 8 / 255) dark += 1;
+  }
+  const n = bw * bh;
+  document.title = `t=${t} mean:${(sum / n).toFixed(4)} clip:${(clip / n).toFixed(4)} dark:${(dark / n).toFixed(4)}`;
+}
+</script></body></html>

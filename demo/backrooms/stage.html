@@ -1,0 +1,256 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>html,body{margin:0;background:#000;overflow:hidden}canvas{display:block}</style>
+<script type="importmap">
+{ "imports": { "three": "/three/build/three.module.js", "three/addons/": "/three/examples/jsm/" } }
+</script>
+</head>
+<body><canvas id="c" width="1280" height="720"></canvas>
+<script type="module">
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
+import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
+import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js";
+import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
+
+window.addEventListener("error", (e) => {
+  document.title = "JS ERROR: " + (e.message || e.error);
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${e.message}</pre>`);
+});
+
+// ---------------------------------------------------------------------------
+// Liminal found footage, frame 0. A first-person camcorder in a mustard office
+// corridor: a rules notice on the wall, one doorway, and the same doorway again
+// down the hall. 3D renders at 720x540; the VHS camcorder pass upscales it into
+// a 4:3 pillarbox and adds tape damage. OSD, title and captions stay crisp on
+// top - they are the camera's and the TV's, not the tape's.
+// ---------------------------------------------------------------------------
+const W = 1280, H = 720, RW = 720, RH = 540, AW = 960, AX = (W - AW) / 2;
+const p = new URLSearchParams(location.search);
+const t = Number(p.get("t") || 0);
+const set = p.get("set") || "/film/sets/demo-backrooms.glb";
+
+const out = document.getElementById("c");
+const og = out.getContext("2d");
+const glCanvas = document.createElement("canvas");
+glCanvas.width = RW; glCanvas.height = RH;
+const renderer = new THREE.WebGLRenderer({ canvas: glCanvas, antialias: false, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1);
+renderer.setSize(RW, RH, false);
+renderer.shadowMap.enabled = false;                 // flat light, no occlusion, no shadows
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 0.72;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x070806);
+scene.fog = new THREE.FogExp2(0x0b0d08, 0.035);
+// Non-metals dominate, but PBR still wants something to reflect.
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environmentIntensity = 0.10;
+
+const camera = new THREE.PerspectiveCamera(50, RW / RH, 0.05, 80);
+camera.position.set(0.55, 1.50, 2.55);
+camera.lookAt(0.17, 1.56, 0.0);
+camera.rotateZ(0.018);                              // handheld, a degree off level
+
+// Fluorescent panels as practicals, a few % cool/green, a dead run past z=-14.
+scene.add(new THREE.HemisphereLight(0xb7bfa4, 0x14110a, 0.18));
+const practical = (x, y, z, c, i, d) => { const l = new THREE.PointLight(c, i, d, 2); l.position.set(x, y, z); scene.add(l); };
+practical(-0.50, 2.18, 2.40, 0xffeecb, 2.8, 8);
+practical( 1.20, 2.18, 3.00, 0xfff3d8, 1.8, 7);
+practical( 0.90, 2.12, -1.20, 0xf0f4dc, 1.1, 8);
+practical( 0.90, 2.12, -4.20, 0xfff0cd, 1.0, 8);
+practical( 0.90, 2.12, -10.2, 0xdfeed2, 1.0, 8);    // one greenish tube
+practical( 2.26, 1.80, -28.2, 0xff2014, 3.0, 5);    // the red lamp, the only colour
+
+function makeNotice() {
+  const cv = document.createElement("canvas"); cv.width = 512; cv.height = 664;
+  const g = cv.getContext("2d");
+  g.fillStyle = "#cdbd94"; g.fillRect(0, 0, 512, 664);
+  for (const [x, y, r, a] of [[440, 90, 160, 0.10], [70, 560, 200, 0.12], [380, 610, 120, 0.07]]) {
+    const gr = g.createRadialGradient(x, y, 0, x, y, r);
+    gr.addColorStop(0, `rgba(122,104,60,${a})`); gr.addColorStop(1, "rgba(122,104,60,0)");
+    g.fillStyle = gr; g.fillRect(0, 0, 512, 664);
+  }
+  g.fillStyle = "rgba(233,226,199,0.55)";            // two strips of tape
+  for (const [x, y, w, h, rot] of [[18, 16, 82, 26, -0.6], [470, 640, 78, 24, 0.5]]) {
+    g.save(); g.translate(x, y); g.rotate(rot); g.fillRect(-w / 2, -h / 2, w, h); g.restore();
+  }
+  g.strokeStyle = "rgba(44,37,20,0.38)"; g.lineWidth = 4;   // paper edge + shadow
+  g.strokeRect(2, 2, 508, 660);
+  g.strokeStyle = "rgba(70,60,35,0.22)"; g.lineWidth = 1;
+  g.strokeRect(7, 7, 498, 650);
+  g.fillStyle = "#1b1710";
+  g.font = 'bold 32px "Arial Narrow", "Arial", sans-serif'; g.textAlign = "left";
+  g.fillText("EAST WING", 44, 88);
+  g.font = 'bold 23px "Arial Narrow", "Arial", sans-serif';
+  g.fillText("VISITOR NOTICE", 44, 122);
+  g.fillStyle = "#3d382b"; g.font = '15px "Arial Narrow", "Arial", sans-serif';
+  g.fillText("Form 11-C  ·  Rev. 3  ·  Facilities", 44, 150);
+  g.strokeStyle = "#3a3529"; g.lineWidth = 2; g.beginPath(); g.moveTo(44, 166); g.lineTo(468, 166); g.stroke();
+  g.fillStyle = "#1b1710"; g.font = '600 25px "Arial Narrow", "Arial", sans-serif';
+  const rules = [
+    "1.  Keep to the marked route.",
+    "2.  Do not enter rooms that",
+    "     are already lit.",
+    "3.  If the corridor repeats,",
+    "     stop and wait where you are.",
+    "4.  Report any change in the",
+    "     ceiling tiles.",
+    "5.  Doors open outward. Do not",
+    "     hold them for anyone.",
+  ];
+  rules.forEach((s, i) => g.fillText(s, 44, 214 + i * 38));
+  g.strokeStyle = "#3a3529"; g.beginPath(); g.moveTo(44, 574); g.lineTo(468, 574); g.stroke();
+  g.font = 'italic 19px "Arial Narrow", "Arial", sans-serif';
+  g.fillText("Thank you for your cooperation.", 44, 606);
+  g.font = 'bold 16px "Arial Narrow", "Arial", sans-serif';
+  g.fillText("BUILDING MANAGEMENT", 44, 636);
+  g.fillStyle = "rgba(60,50,30,0.18)"; g.font = 'bold 13px monospace';
+  g.fillText("11C-R3", 410, 636);
+  const tex = new THREE.CanvasTexture(cv);
+  tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 8;
+  return tex;
+}
+
+new GLTFLoader().load(set, (gltf) => {
+  const stage = gltf.scene;
+  stage.traverse((o) => {
+    if (!o.isMesh) return;
+    const m = o.material, nm = (m && m.name) || "";
+    if (m) {
+      m.metalness = 0; m.roughness = Math.min(0.98, (m.roughness ?? 0.9));
+      m.envMapIntensity = 0.12;
+      if (nm === "panel_lit") { m.emissive = new THREE.Color(0xfff0c8); m.emissiveIntensity = 0.95; }
+      if (nm === "panel_dead") { m.emissiveIntensity = 0.0; }
+      if (nm === "signal_red") { m.emissive = new THREE.Color(0xff1608); m.emissiveIntensity = 14.0; m.fog = false; }
+    }
+  });
+  scene.add(stage);
+
+  const paper = new THREE.Mesh(new THREE.PlaneGeometry(0.85, 1.10),
+    new THREE.MeshStandardMaterial({ map: makeNotice(), roughness: 0.94, metalness: 0 }));
+  paper.position.set(-0.45, 1.47, 0.086);
+  paper.name = "notice";
+  scene.add(paper);
+
+  const composer = new EffectComposer(renderer);
+  composer.setSize(RW, RH);
+  composer.addPass(new RenderPass(scene, camera));
+  composer.addPass(new UnrealBloomPass(new THREE.Vector2(RW, RH), 0.50, 0.5, 2.0));
+  composer.addPass(new OutputPass());
+  composer.render();
+  vhs(og);
+  drawOsd(og);
+  drawCaption(og);
+
+  const n = W * H, buf = og.getImageData(0, 0, W, H).data;
+  let sum = 0, clip = 0, dark = 0;
+  for (let i = 0; i < buf.length; i += 4) {
+    const lum = (0.2126 * buf[i] + 0.7152 * buf[i + 1] + 0.0722 * buf[i + 2]) / 255;
+    sum += lum;
+    if (buf[i] > 250 && buf[i + 1] > 250 && buf[i + 2] > 250) clip++;
+    if (lum < 8 / 255) dark++;
+  }
+  const div = document.createElement("div");
+  div.id = "frame"; div.textContent = out.toDataURL("image/png");
+  document.body.appendChild(div);
+  document.title = `t=${t} mean:${(sum / n).toFixed(4)} clip:${(clip / n).toFixed(4)} dark:${(dark / n).toFixed(4)}`;
+}, undefined, (err) => {
+  document.title = "LOAD FAILED: " + err.message;
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${err.message}</pre>`);
+});
+
+// --- VHS camcorder pass: barrel, row jitter, tracking band, chroma smear, grain ---
+function vhs(g) {
+  g.globalCompositeOperation = "source-over"; g.globalAlpha = 1; g.filter = "none";
+  g.fillStyle = "#000"; g.fillRect(0, 0, W, H);
+  g.imageSmoothingEnabled = true; g.imageSmoothingQuality = "high";
+  const sh = RH / H;
+  for (let y = 0; y < H; y++) {
+    const v = (y / (H - 1)) * 2 - 1;
+    const k = 1 + 0.009 * (1 - v * v);
+    const tear = (y > 604 && y < 610) ? 12 : 0;
+    const dx = 0.55 * Math.sin(y * 0.052 + 0.7) + 0.22 * Math.sin(y * 0.23 + 2.1) + tear;
+    const dw = AW * k, ddx = AX + AW / 2 - dw / 2 + dx;
+    g.drawImage(glCanvas, 0, y * sh, RW, sh * 1.25, ddx, y, dw, 1.25);
+  }
+  // chroma bleeds to the right, luma does not
+  g.globalCompositeOperation = "lighter"; g.globalAlpha = 0.10;
+  g.filter = "saturate(2.4) sepia(0.12)";
+  g.drawImage(glCanvas, 0, 0, RW, RH, AX + 3, 0, AW, H);
+  g.filter = "none"; g.globalAlpha = 1;
+  // head-switching band at the foot of the frame
+  g.save(); g.beginPath(); g.rect(AX, 700, AW, 20); g.clip();
+  g.drawImage(glCanvas, 0, 502, RW, 16, AX - 22, 700, AW + 38, 20);
+  g.globalAlpha = 0.12; g.drawImage(glCanvas, 0, 0, RW, 40, AX + 30, 700, AW, 20);
+  g.restore(); g.globalAlpha = 1;
+  // dropouts: short dashes, and two thin tracking tears already displaced above
+  g.fillStyle = "rgba(235,232,214,0.62)";
+  for (const [x, y, w] of [[232, 96, 30], [905, 214, 18], [412, 433, 24], [781, 522, 13], [300, 646, 21]])
+    g.fillRect(x, y, w, 1);
+  // tape-rate grain
+  const nc = document.createElement("canvas"); nc.width = 240; nc.height = 180;
+  const ng = nc.getContext("2d"), id = ng.createImageData(240, 180);
+  let s = 0x9e3779b9 ^ (t * 2654435761 >>> 0);
+  for (let i = 0; i < id.data.length; i += 4) {
+    s = (s * 1664525 + 1013904223) >>> 0;
+    const v = 128 + ((s / 4294967296) - 0.5) * 150;
+    id.data[i] = id.data[i + 1] = id.data[i + 2] = v; id.data[i + 3] = 255;
+  }
+  ng.putImageData(id, 0, 0);
+  g.globalCompositeOperation = "overlay"; g.globalAlpha = 0.14;
+  g.imageSmoothingEnabled = false;
+  g.drawImage(nc, AX, 0, AW, H);
+  g.imageSmoothingEnabled = true;
+  // lifted blacks, drifting white balance, soft clip
+  g.globalCompositeOperation = "lighter"; g.fillStyle = "rgba(24,26,17,0.07)"; g.fillRect(AX, 0, AW, H);
+  g.globalCompositeOperation = "overlay"; g.fillStyle = "rgba(128,116,54,0.07)"; g.fillRect(AX, 0, AW, H);
+  g.globalCompositeOperation = "screen"; g.fillStyle = "rgba(255,248,226,0.02)"; g.fillRect(AX, 0, AW, H);
+  g.globalCompositeOperation = "source-over"; g.globalAlpha = 1;
+  // lens vignette, image only
+  const vg = g.createRadialGradient(W / 2, H / 2, H * 0.34, W / 2, H / 2, H * 0.78);
+  vg.addColorStop(0, "rgba(0,0,0,0)"); vg.addColorStop(1, "rgba(0,0,0,0.52)");
+  g.fillStyle = vg; g.fillRect(AX, 0, AW, H);
+}
+
+// --- OSD layer: same hand-made bitmap look for REC, battery, date, title ---
+function drawOsd(g) {
+  const od = document.createElement("canvas"); od.width = 480; od.height = 360;
+  const o = od.getContext("2d");
+  o.textBaseline = "alphabetic";
+  const txt = (s, x, y, px, align = "left", col = "#f2efe2") => {
+    o.font = `bold ${px}px "Courier New", "Consolas", monospace`;
+    o.textAlign = align; o.lineWidth = Math.max(1.4, px * 0.16); o.strokeStyle = "#000";
+    o.strokeText(s, x, y); o.fillStyle = col; o.fillText(s, x, y);
+  };
+  o.fillStyle = "#e03a25"; o.beginPath(); o.arc(22, 23, 5, 0, Math.PI * 2); o.fill();   // REC dot
+  txt("REC", 33, 29, 13);
+  // battery top-right
+  txt("2:14", 408, 29, 12, "right");
+  o.strokeStyle = "#f2efe2"; o.lineWidth = 1.6; o.strokeRect(412, 18, 22, 11);
+  o.fillStyle = "#f2efe2"; o.fillRect(434, 21, 2, 5); o.fillRect(414, 20, 14, 7);
+  txt("NOV 12 1997", 20, 345, 11);
+  txt("02:41:07", 460, 345, 11, "right");
+  // camcorder title generator
+  txt("MILLBROOK BUSINESS PARK", 22, 54, 9, "left", "#efe9d2");
+  txt("EAST WING / TAPE 04", 20, 80, 21, "left", "#f3efdd");
+  g.imageSmoothingEnabled = false;
+  g.drawImage(od, AX, 0, AW, H);
+  g.imageSmoothingEnabled = true;
+}
+
+// --- CEA-608 caption: crisp, above the OSD, decoded after the tape ---
+function drawCaption(g) {
+  const s = "[FLUORESCENT HUM]";
+  g.font = '600 26px "IBM Plex Mono", "Courier New", monospace';
+  g.textBaseline = "middle";
+  const w = g.measureText(s).width + 22;
+  g.fillStyle = "#000"; g.fillRect(W / 2 - w / 2, 622, w, 38);
+  g.fillStyle = "#fff"; g.textAlign = "center"; g.fillText(s, W / 2, 642);
+}
+</script></body></html>

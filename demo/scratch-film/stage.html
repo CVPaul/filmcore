@@ -1,0 +1,469 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>html,body{margin:0;background:#000;overflow:hidden}canvas{display:block}</style>
+</head>
+<body><canvas id="c"></canvas>
+<script>
+// ---------------------------------------------------------------------------
+// Scratch Film, frame 0. The stock itself is the world: warm black emulsion,
+// every bright mark a cut through it with a needle, colour lying in the grooves
+// as transparent dye. Drawn edge to edge on a 2D canvas - this style has no
+// third dimension to render, only a flat strip to scratch.
+// ---------------------------------------------------------------------------
+window.addEventListener("error", (e) => {
+  document.title = "JS ERROR: " + (e.message || e.error);
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${e.message}</pre>`);
+});
+
+const W = 1280, H = 720;
+const p = new URLSearchParams(location.search);
+const t = Number(p.get("t") || 0);
+const CREAM = "255,244,220";
+
+function rnd(seed) { let s = (seed >>> 0) || 1; return () => (s = (s * 1664525 + 1013904223) >>> 0) / 4294967296; }
+const clamp = (v) => v < 0 ? 0 : v > 255 ? 255 : v;
+
+// Catmull-Rom through the control points, resampled in screen space.
+function catmull(pts, closed, seed) {
+  const P = (i) => closed ? pts[(i + pts.length) % pts.length] : pts[Math.max(0, Math.min(pts.length - 1, i))];
+  const out = [];
+  const N = closed ? pts.length : pts.length - 1;
+  for (let i = 0; i < N; i++) {
+    const p0 = P(i - 1), p1 = P(i), p2 = P(i + 1), p3 = P(i + 2);
+    const d = Math.hypot(p2[0] - p1[0], p2[1] - p1[1]);
+    const n = Math.max(2, Math.ceil(d / 3));
+    for (let j = 0; j < n; j++) {
+      const u = j / n, u2 = u * u, u3 = u2 * u;
+      const f = (a, b, c, q) => 0.5 * (2 * b + (-a + c) * u + (2 * a - 5 * b + 4 * c - q) * u2 + (-a + 3 * b - 3 * c + q) * u3);
+      out.push([f(p0[0], p1[0], p2[0], p3[0]), f(p0[1], p1[1], p2[1], p3[1])]);
+    }
+  }
+  out.push(closed ? out[0] : pts[pts.length - 1]);
+  return out;
+}
+
+// One needle line: 2-3 passes with a fresh hand tremble, uneven width, skips,
+// and an overshoot tail. The tremble is in screen pixels so a close-up and a
+// wide shot both read as hand-cut.
+function scratch(c, pts, o) {
+  o = o || {};
+  const w = o.w === undefined ? 1.3 : o.w;
+  const a = o.a === undefined ? 0.85 : o.a;
+  const passes = o.passes === undefined ? 2 : o.passes;
+  const tremble = o.tremble === undefined ? Math.min(5, 0.7 * w + 0.5) : o.tremble;
+  const rr = rnd(o.seed === undefined ? 11 : o.seed);
+  const base = catmull(pts, !!o.closed, o.seed || 11);
+  c.save();
+  c.lineCap = "round"; c.lineJoin = "round";
+  for (let pass = 0; pass < passes; pass++) {
+    const gx = (rr() - 0.5) * tremble * 0.9, gy = (rr() - 0.5) * tremble * 0.9;
+    for (let i = 0; i < base.length - 1; i++) {
+      if (rr() < 0.022) continue;                    // skips in the cut
+      const x0 = base[i][0], y0 = base[i][1], x1 = base[i + 1][0], y1 = base[i + 1][1];
+      const dx = x1 - x0, dy = y1 - y0, L = Math.hypot(dx, dy) || 1;
+      const nx = -dy / L, ny = dx / L, off = (rr() - 0.5) * tremble;
+      c.strokeStyle = `rgba(${CREAM},${a * (0.55 + 0.5 * rr())})`;
+      c.lineWidth = Math.max(0.45, w * (0.55 + 0.75 * rr()));
+      c.beginPath();
+      c.moveTo(x0 + nx * off + gx, y0 + ny * off + gy);
+      c.lineTo(x1 + nx * off + gx, y1 + ny * off + gy);
+      c.stroke();
+      // heavy lines shed small triangular chips
+      if (w > 1.7 && rr() < 0.007) chip(c, x0 + nx * off + gx, y0 + ny * off + gy, Math.atan2(dy, dx), 1 + rr() * 2.2, (o.seed || 11) * 997 + i);
+    }
+  }
+  if (o.tail !== false && !o.closed && base.length > 2) {
+    const A = base[base.length - 2], B = base[base.length - 1];
+    const dx = B[0] - A[0], dy = B[1] - A[1], L = Math.hypot(dx, dy) || 1;
+    const tl = o.tail === undefined ? 7 : o.tail;
+    c.strokeStyle = `rgba(${CREAM},${a * 0.65})`;
+    c.lineWidth = Math.max(0.4, w * 0.45);
+    c.beginPath(); c.moveTo(B[0], B[1]); c.lineTo(B[0] + dx / L * tl, B[1] + dy / L * tl); c.stroke();
+  }
+  c.restore();
+}
+
+function chip(c, x, y, ang, s, seed) {
+  const rr = rnd(seed);
+  c.fillStyle = `rgba(${CREAM},${0.45 + 0.45 * rr()})`;
+  c.beginPath();
+  c.moveTo(x + Math.cos(ang) * s * 2, y + Math.sin(ang) * s * 2);
+  c.lineTo(x + Math.cos(ang + 2.4) * s, y + Math.sin(ang + 2.4) * s);
+  c.lineTo(x + Math.cos(ang - 2.4) * s * 1.2, y + Math.sin(ang - 2.4) * s * 1.2);
+  c.closePath(); c.fill();
+}
+
+// Back-and-forth hatching that overshoots the outline, two angles, not bands.
+function hatch(c, cx, cy, R, angle, spacing, w, a, seed, clips) {
+  const rr = rnd(seed);
+  c.save();
+  (clips || []).forEach((cp) => { c.beginPath(); cp(c); c.clip(); });
+  c.translate(cx, cy); c.rotate(angle);
+  c.strokeStyle = `rgba(${CREAM},1)`; c.lineCap = "round"; c.lineJoin = "round";
+  const rows = [];
+  for (let y = -R; y <= R; y += spacing) rows.push(y);
+  let i = 0;
+  while (i < rows.length) {
+    if (rr() < 0.10) { i++; continue; }
+    const run = [];
+    let j = i;
+    while (j < rows.length && run.length < 26 && rr() > 0.085) { run.push(rows[j]); j++; }
+    if (run.length < 2) { i = j; continue; }
+    c.beginPath();
+    let dir = 1, first = true;
+    for (const y of run) {
+      const xa = dir === 1 ? -R - 8 : R + 8;
+      const xb = dir === 1 ? R + 8 : -R - 8;
+      const yj = y + (rr() - 0.5) * 0.7;
+      if (first) { c.moveTo(xa, yj); first = false; } else { c.lineTo(xa, yj); }
+      for (let k = 1; k <= 5; k++) c.lineTo(xa + (xb - xa) * k / 5, yj + (rr() - 0.5) * 0.8);
+      dir *= -1;
+    }
+    c.globalAlpha = a * (0.65 + 0.4 * rr());
+    c.lineWidth = w * (0.6 + 0.8 * rr());
+    c.stroke();
+    i = j;
+  }
+  c.restore();
+}
+
+// Dye: 4-8 thin translucent bristles along a path, tapered at both ends.
+function bristles(c, pts, rgb, alpha, n, seed, width) {
+  const rr = rnd(seed);
+  const base = catmull(pts, false, seed + 7);
+  for (let k = 0; k < n; k++) {
+    const off = (rr() - 0.5) * width;
+    const taper = 0.45 + rr() * 0.9;
+    c.strokeStyle = `rgba(${rgb},${alpha * (0.4 + 0.6 * rr())})`;
+    c.lineCap = "round"; c.lineWidth = 0.5 + rr() * 1.5;
+    c.beginPath();
+    for (let i = 0; i < base.length; i++) {
+      const q = base[Math.min(base.length - 1, i + 1)];
+      const dx = q[0] - base[i][0], dy = q[1] - base[i][1], L = Math.hypot(dx, dy) || 1;
+      const s = Math.sin(Math.PI * i / (base.length - 1)) * taper;
+      const x = base[i][0] + (-dy / L) * off * s, y = base[i][1] + (dx / L) * off * s;
+      i ? c.lineTo(x, y) : c.moveTo(x, y);
+    }
+    c.stroke();
+  }
+}
+
+// Words are cuts too: cream letters with thin skips sliced through them.
+function cutText(c, text, x, y, font, size, seed, spacing) {
+  const rr = rnd(seed);
+  c.save();
+  c.font = font; c.fillStyle = `rgba(${CREAM},0.94)`; c.textBaseline = "alphabetic";
+  let wid = 0;
+  if (spacing) {
+    for (const ch of text) { c.fillText(ch, x + wid, y); wid += c.measureText(ch).width + spacing; }
+    wid -= spacing;
+  } else {
+    c.fillText(text, x, y); wid = c.measureText(text).width;
+  }
+  c.globalCompositeOperation = "destination-out";
+  for (let i = 0; i < 15; i++) {
+    const sy = y - size * 0.8 + rr() * size * 0.88;
+    const sx = x - 4 + rr() * wid * 0.55;
+    c.fillRect(sx, sy, 10 + rr() * wid * 0.8, 0.7 + rr() * 1.5);
+  }
+  for (let i = 0; i < 13; i++) {
+    const sx = x + rr() * wid, sy = y - size * 0.74 + rr() * size * 0.82, s = 1 + rr() * 2.6;
+    c.beginPath(); c.moveTo(sx, sy); c.lineTo(sx + s, sy - s * 0.4); c.lineTo(sx + s * 0.2, sy + s * 0.8); c.closePath(); c.fill();
+  }
+  c.restore();
+  return wid;
+}
+
+// ---------------------------------------------------------------------------
+// 1. Emulsion plate. Warm black, never grey, with brown and blue mottles from a
+//    rotating set of four.
+// ---------------------------------------------------------------------------
+const plate = document.createElement("canvas"); plate.width = W; plate.height = H;
+const g = plate.getContext("2d");
+g.fillStyle = "#050403"; g.fillRect(0, 0, W, H);
+const re = rnd(4242 + (Math.floor(t * 15) & 3) * 977);
+for (let i = 0; i < 20; i++) {
+  const x = re() * W, y = re() * H, r = 40 + re() * 240;
+  const warm = re() < 0.6;
+  const gr = g.createRadialGradient(x, y, 0, x, y, r);
+  gr.addColorStop(0, warm ? `rgba(34,24,14,${0.10 + re() * 0.13})` : `rgba(10,16,26,${0.08 + re() * 0.12})`);
+  gr.addColorStop(1, "rgba(5,4,3,0)");
+  g.fillStyle = gr; g.fillRect(x - r, y - r, r * 2, r * 2);
+}
+
+// ---------------------------------------------------------------------------
+// 2. Dye. Teal is the sea, yellow the moon and its road, blue the living night.
+//    Hand-laid transparent strokes; cream cuts always sit on top.
+// ---------------------------------------------------------------------------
+const dc = document.createElement("canvas"); dc.width = W; dc.height = H;
+const d = dc.getContext("2d");
+const rd = rnd(5150);
+
+// teal water, denser toward the horizon
+for (let i = 0; i < 100; i++) {
+  const y = 404 + Math.pow(rd(), 1.45) * 302;
+  const len = 40 + (y - 400) * 1.4 * (0.4 + rd());
+  const x = rd() * (W - len);
+  const sag = (rd() - 0.5) * 5;
+  bristles(d, [[x, y], [x + len * 0.5, y + sag], [x + len, y - sag * 0.4]], "31,179,154",
+    0.22 + 0.32 * rd(), 5, 900 + i, 7 + (y - 400) * 0.025);
+}
+// teal gathered under the horizon
+for (let i = 0; i < 10; i++) {
+  const y = 399 + rd() * 9, x = rd() * W;
+  bristles(d, [[x, y], [x + 120 + rd() * 200, y]], "31,179,154", 0.12 + 0.12 * rd(), 4, 1500 + i, 5);
+}
+
+// yellow dye inside the moon: a warm ground wash with broad grooves over it
+d.save();
+d.beginPath(); d.arc(952, 286, 110, 0, 7); d.clip();
+const mw = d.createRadialGradient(922, 322, 6, 952, 286, 112);
+mw.addColorStop(0, "rgba(255,200,28,0.30)");
+mw.addColorStop(0.65, "rgba(255,200,28,0.14)");
+mw.addColorStop(1, "rgba(255,200,28,0.03)");
+d.fillStyle = mw; d.beginPath(); d.arc(952, 286, 112, 0, 7); d.fill();
+for (let i = 0; i < 30; i++) {
+  const px = 952 + (rd() - 0.5) * 178, py = 286 + (rd() - 0.5) * 178;
+  if (Math.hypot(px - 952, py - 286) > 100) continue;
+  const a = rd() * 6.283, len = 14 + rd() * 42;
+  bristles(d, [[px - Math.cos(a) * len / 2, py - Math.sin(a) * len / 2], [px + Math.cos(a) * len / 2, py + Math.sin(a) * len / 2]],
+    "255,200,28", 0.34 + 0.26 * rd(), 4, 2100 + i, 15);
+}
+d.restore();
+
+// yellow road on the water
+for (let i = 0; i < 30; i++) {
+  const y = 405 + Math.pow(rd(), 1.3) * 240;
+  const half = 16 + (y - 405) * 0.55;
+  const cx = 952 + (rd() - 0.5) * half;
+  const len = 8 + rd() * 50;
+  bristles(d, [[cx - len / 2, y], [cx + len / 2, y]], "255,200,28", 0.20 + 0.32 * rd(), 4, 2300 + i, 6);
+}
+
+// blue night breathing around the moon: broken dashes, not ruled rings
+for (let i = 0; i < 60; i++) {
+  const a = rd() * 6.283, rad = 122 + Math.pow(rd(), 0.8) * 190;
+  const x = 952 + Math.cos(a) * rad, y = 286 + Math.sin(a) * rad * 0.92;
+  if (y > 392) continue;
+  const len = 4 + rd() * 17, ang = (rd() - 0.5) * 0.8;
+  bristles(d, [[x - Math.cos(ang) * len / 2, y - Math.sin(ang) * len / 2], [x + Math.cos(ang) * len / 2, y + Math.sin(ang) * len / 2]],
+    "47,134,255", 0.08 + 0.13 * rd(), 3, 2600 + i, 6);
+}
+
+// ---------------------------------------------------------------------------
+// 3. Cuts. All cream: stars, the moon's dense hatch, the horizon, crests, the
+//    skiff, the title.
+// ---------------------------------------------------------------------------
+const cc = document.createElement("canvas"); cc.width = W; cc.height = H;
+const c = cc.getContext("2d");
+const rc = rnd(7311);
+
+// stars: short chips of cut, a few crossed
+for (let i = 0; i < 34; i++) {
+  const x = rc() * W, y = 18 + rc() * 355;
+  if (Math.hypot(x - 952, y - 286) < 148) continue;
+  const s = 0.9 + rc() * 2.4;
+  scratch(c, [[x - s, y], [x + s, y]], { w: 0.75 + rc() * 0.55, a: 0.28 + rc() * 0.5, passes: 1, tremble: 0.5, seed: 3000 + i });
+  if (rc() < 0.32) scratch(c, [[x, y - s * 0.8], [x, y + s * 0.8]], { w: 0.65, a: 0.2 + rc() * 0.35, passes: 1, tremble: 0.4, seed: 3100 + i });
+}
+
+// sparse cream dashes ringing the moon: a gradient built of stacked hatch layers
+for (let i = 0; i < 84; i++) {
+  const a = rc() * 6.283, rad = 120 + Math.pow(rc(), 0.7) * 210;
+  const x = 952 + Math.cos(a) * rad, y = 286 + Math.sin(a) * rad * 0.92;
+  if (y > 392 || y < 4) continue;
+  const len = 3 + rc() * 15, ang = (rc() - 0.5) * 0.9;
+  const fall = Math.max(0.04, 0.18 * (1 - (rad - 118) / 210));
+  scratch(c, [[x - Math.cos(ang) * len / 2, y - Math.sin(ang) * len / 2], [x + Math.cos(ang) * len / 2, y + Math.sin(ang) * len / 2]],
+    { w: 0.7, a: fall, passes: 1, tremble: 0.4, seed: 3200 + i, tail: false });
+}
+
+// moon: three sparse hatch angles stacked into a light mass, then a dense
+// fresh-cut crescent at the lower-left rim where the needle has just opened it.
+const moonClip = (q) => q.arc(952, 286, 112, 0, 7);
+hatch(c, 952, 286, 122, -0.58, 3.1, 1.15, 0.82, 4101, [moonClip]);
+hatch(c, 952, 286, 122, 0.38, 5.5, 1.0, 0.45, 4102, [moonClip]);
+hatch(c, 952, 286, 122, 1.52, 7.4, 0.9, 0.32, 4103, [moonClip]);
+hatch(c, 952, 286, 122, 0.95, 9.0, 0.8, 0.22, 4105, [moonClip]);
+hatch(c, 928, 322, 60, -0.30, 2.2, 1.05, 0.85, 4104, [moonClip, (q) => q.arc(928, 322, 60, 0, 7)]);
+
+// the moon's cut outline: an almost-closed circle with the seam at the hot point
+const moonPts = [];
+for (let i = 0; i <= 46; i++) {
+  const a = 2.42 + (i / 46) * 5.89;
+  const r = 112 + (rc() - 0.5) * 8;
+  moonPts.push([952 + Math.cos(a) * r, 286 + Math.sin(a) * r]);
+}
+scratch(c, moonPts, { w: 2.7, a: 0.82, passes: 3, tremble: 2.2, seed: 4200, tail: 22 });
+scratch(c, moonPts.map((q) => [q[0] + 2, q[1] - 1]), { w: 0.9, a: 0.22, passes: 1, tremble: 1.8, seed: 4201, tail: 10 });
+// chips knocked off the rim
+for (let i = 0; i < 9; i++) {
+  const a = rc() * 6.283, rad = 112 + (rc() - 0.5) * 8;
+  chip(c, 952 + Math.cos(a) * rad, 286 + Math.sin(a) * rad, a, 1.4 + rc() * 3.2, 4210 + i);
+}
+
+// horizon: one heavy cut, broken by the hand, and one lighter echo
+scratch(c, [[0, 400], [120, 398.6], [240, 400.4], [360, 399.1], [420, 400.7], [452, 399.5]], { w: 1.9, a: 0.82, passes: 2, tremble: 1.6, seed: 4300, tail: 10 });
+scratch(c, [[470, 399.9], [600, 400.9], [744, 399.3], [862, 400.2], [892, 399.6]], { w: 1.8, a: 0.8, passes: 2, tremble: 1.7, seed: 4302, tail: 8 });
+scratch(c, [[918, 400.4], [1040, 399.1], [1160, 400.5], [1280, 399.5]], { w: 1.8, a: 0.8, passes: 2, tremble: 1.7, seed: 4303, tail: 14 });
+scratch(c, [[0, 403.6], [260, 403.1], [560, 404.0], [820, 403.4], [1080, 404.1], [1280, 403.5]], { w: 0.9, a: 0.32, passes: 1, tremble: 1.4, seed: 4301 });
+
+// sea: sparse crests, brighter in the moon's column
+for (let i = 0; i < 90; i++) {
+  const y = 404 + Math.pow(rc(), 1.8) * 296;
+  const x = rc() * W, len = 6 + rc() * 72;
+  const near = Math.max(0, 1 - Math.abs(x - 952) / 250);
+  const a = 0.18 + rc() * 0.42 + near * 0.24;
+  scratch(c, [[x, y], [x + len * 0.5, y + (rc() - 0.5) * 2], [x + len, y]],
+    { w: 0.75 + rc() * 0.65, a, passes: rc() < 0.35 ? 2 : 1, tremble: 0.6, seed: 4400 + i });
+}
+
+// the road: broken cream streaks in the yellow column
+for (let i = 0; i < 48; i++) {
+  const y = 405 + Math.pow(rc(), 1.35) * 238;
+  const half = 14 + (y - 405) * 0.6;
+  const cx = 952 + (rc() - 0.5) * half * 2;
+  const len = 6 + rc() * 40;
+  const edge = Math.abs(cx - 952) / Math.max(1, half);
+  const a = Math.max(0.22, 0.84 + 0.24 * (1 - edge) - 0.30 * (y - 405) / 238);
+  scratch(c, [[cx - len / 2, y], [cx + len / 2, y + (rc() - 0.5) * 1.6]],
+    { w: 0.95 + rc() * 0.85, a, passes: 2, tremble: 0.8, seed: 4500 + i });
+}
+
+// ---------------------------------------------------------------------------
+// 4. The skiff. Small enough to need the moon, cut in outline with the light
+//    side hatched; the oar stirs one cream fleck.
+// ---------------------------------------------------------------------------
+const hull = [[252, 462], [276, 457], [332, 456], [398, 459], [424, 464], [406, 485], [372, 496], [336, 499], [300, 492], [268, 478]];
+c.save();
+c.beginPath();
+c.moveTo(hull[0][0], hull[0][1]);
+for (let i = 1; i < hull.length; i++) c.lineTo(hull[i][0], hull[i][1]);
+c.closePath(); c.clip();
+hatch(c, 338, 478, 150, 0.18, 4.2, 0.7, 0.30, 5101);
+c.restore();
+scratch(c, hull, { w: 2.2, a: 0.95, passes: 3, tremble: 1.45, closed: true, seed: 5100, tail: false });
+scratch(c, [[404, 470], [378, 477], [350, 481], [322, 479]], { w: 1.1, a: 0.5, passes: 1, tremble: 0.7, seed: 5102 });
+// rim light along the moon-facing gunwale
+scratch(c, [[332, 456], [366, 457.5], [398, 459], [424, 464]], { w: 2.0, a: 0.95, passes: 2, tremble: 0.9, seed: 5103 });
+
+// rower
+scratch(c, [[350, 412], [357, 414], [358, 421], [352, 427], [344, 425], [341, 418], [344, 413], [350, 412]], { w: 1.4, a: 0.8, passes: 2, tremble: 0.8, closed: true, seed: 5104, tail: false });
+scratch(c, [[345, 428], [339, 439], [335, 453]], { w: 1.5, a: 0.85, passes: 2, tremble: 0.8, seed: 5105 });
+scratch(c, [[341, 434], [356, 430], [364, 437]], { w: 1.2, a: 0.7, passes: 1, tremble: 0.6, seed: 5106 });
+scratch(c, [[362, 436], [405, 462], [446, 486]], { w: 1.5, a: 0.85, passes: 2, tremble: 0.9, seed: 5107 });
+scratch(c, [[446, 486], [455, 491], [451, 483]], { w: 1.9, a: 0.75, passes: 1, tremble: 0.5, seed: 5108, tail: 7 });
+// a small bundle in the bows
+scratch(c, [[286, 463], [292, 458], [306, 457], [312, 461]], { w: 1.0, a: 0.55, passes: 1, tremble: 0.6, seed: 5109 });
+// water disturbed at the blade
+for (let i = 0; i < 4; i++) scratch(c, [[443 + i * 4, 490 - i], [452 + i * 6, 492 - i]], { w: 0.8, a: 0.45, passes: 1, tremble: 0.5, seed: 5110 + i, tail: false });
+
+// ---------------------------------------------------------------------------
+// 5. Title, cut into the dark above the sea.
+// ---------------------------------------------------------------------------
+cutText(c, "夜潮", 76, 160, '700 96px "Microsoft YaHei","SimHei","Noto Sans CJK SC",sans-serif', 96, 6101, 16);
+cutText(c, "NIGHT TIDE", 80, 203, '600 21px Consolas,"Courier New",monospace', 21, 6102, 9);
+scratch(c, [[78, 222], [220, 221], [258, 223], [388, 221]], { w: 1.5, a: 0.7, passes: 2, tremble: 0.8, seed: 6103, tail: 18 });
+
+// ---------------------------------------------------------------------------
+// 6. Composite: cut light, then the light pass (halation, hot point, dust,
+//    curls, falloff), then weaving and grain at mastering.
+// ---------------------------------------------------------------------------
+g.drawImage(dc, 0, 0);
+g.drawImage(cc, 0, 0);
+
+// halation: two blurred additive copies of the cuts
+g.save();
+g.globalCompositeOperation = "lighter";
+g.globalAlpha = 0.20; g.filter = "blur(6px)"; g.drawImage(cc, 0, 0);
+g.globalAlpha = 0.10; g.filter = "blur(19px)"; g.drawImage(cc, 0, 0);
+g.filter = "none"; g.restore();
+
+// the moon's light: a broad additive halo so the hatch reads as glow, not wire
+g.save();
+g.globalCompositeOperation = "lighter";
+const mg2 = g.createRadialGradient(922, 330, 8, 952, 286, 178);
+mg2.addColorStop(0, "rgba(255,238,190,0.17)");
+mg2.addColorStop(0.45, "rgba(255,222,150,0.09)");
+mg2.addColorStop(1, "rgba(255,220,150,0)");
+g.fillStyle = mg2; g.beginPath(); g.arc(952, 286, 178, 0, 7); g.fill();
+g.restore();
+
+// the visible cut: white core, glow, chips flying from the needle's exit
+const rr = rnd(7200);
+const hx = 868, hy = 360;
+g.save();
+g.fillStyle = `rgba(${CREAM},0.9)`;
+for (let i = 0; i < 12; i++) {
+  const a = 2.42 + (rr() - 0.5) * 1.7, rad = 10 + rr() * 44;
+  const s = 1.2 + rr() * 3.4;
+  chip(g, hx + Math.cos(a) * rad, hy + Math.sin(a) * rad, a, s, 7300 + i);
+}
+g.globalCompositeOperation = "lighter";
+const core = g.createRadialGradient(hx, hy, 0, hx, hy, 27);
+core.addColorStop(0, "rgba(255,252,240,0.95)");
+core.addColorStop(0.3, "rgba(255,244,220,0.52)");
+core.addColorStop(1, "rgba(255,244,220,0)");
+g.fillStyle = core; g.beginPath(); g.arc(hx, hy, 27, 0, 7); g.fill();
+g.restore();
+
+// dust specks and a few short curls, never long vertical hairlines
+const rq = rnd(8100);
+for (let i = 0; i < 18; i++) {
+  const x = rq() * W, y = rq() * H, r = 0.5 + rq() * 2.1;
+  g.fillStyle = rq() < 0.64 ? `rgba(200,180,150,${0.07 + rq() * 0.16})` : `rgba(0,0,0,${0.18 + rq() * 0.3})`;
+  g.beginPath(); g.arc(x, y, r, 0, 7); g.fill();
+}
+for (let i = 0; i < 4; i++) {
+  const x = rq() * W, y = rq() * H, r = 6 + rq() * 14, a0 = rq() * 6.28;
+  g.strokeStyle = `rgba(150,130,105,${0.09 + rq() * 0.12})`; g.lineWidth = 0.7;
+  g.beginPath(); g.arc(x, y, r, a0, a0 + 1.1 + rq() * 1.3); g.stroke();
+}
+
+// corner falloff
+const vg = g.createRadialGradient(W * 0.5, H * 0.48, H * 0.55, W * 0.5, H * 0.5, H * 1.06);
+vg.addColorStop(0, "rgba(0,0,0,0)");
+vg.addColorStop(0.70, "rgba(0,0,0,0.10)");
+vg.addColorStop(1, "rgba(0,0,0,0.56)");
+g.fillStyle = vg; g.fillRect(0, 0, W, H);
+const bg = g.createLinearGradient(0, H * 0.72, 0, H);
+bg.addColorStop(0, "rgba(0,0,0,0)"); bg.addColorStop(1, "rgba(0,0,0,0.34)");
+g.fillStyle = bg; g.fillRect(0, H * 0.72, W, H * 0.28);
+
+// weave ~1 px, then grain at mastering
+const fg = document.getElementById("c");
+fg.width = W; fg.height = H;
+const out = fg.getContext("2d");
+out.fillStyle = "#000"; out.fillRect(0, 0, W, H);
+out.save();
+out.translate(Math.sin(t * 37.1) * 0.5 + 0.15, Math.cos(t * 29.7) * 0.32);
+out.drawImage(plate, 0, 0);
+out.restore();
+
+const img = out.getImageData(0, 0, W, H);
+const data = img.data;
+const rg = rnd(9090 + Math.round(t * 15));
+for (let i = 0; i < data.length; i += 4) {
+  const n = (rg() - 0.5) * 12;
+  data[i] = clamp(data[i] + n + 0.5);
+  data[i + 1] = clamp(data[i + 1] + n);
+  data[i + 2] = clamp(data[i + 2] + n * 0.9);
+}
+out.putImageData(img, 0, 0);
+
+// Measure the frame from the drawing buffer, not from opinion.
+let sum = 0, clip = 0, dark = 0;
+for (let i = 0; i < data.length; i += 4) {
+  const lum = (0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2]) / 255;
+  sum += lum;
+  if (data[i] > 250 && data[i + 1] > 250 && data[i + 2] > 250) clip += 1;
+  if (lum < 8 / 255) dark += 1;
+}
+const n = W * H;
+document.title = `t=${t} mean:${(sum / n).toFixed(4)} clip:${(clip / n).toFixed(4)} dark:${(dark / n).toFixed(4)}`;
+
+const div = document.createElement("div");
+div.id = "frame";
+div.textContent = fg.toDataURL("image/png");
+document.body.appendChild(div);
+</script></body></html>

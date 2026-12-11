@@ -1,0 +1,450 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>html,body{margin:0;background:#000;overflow:hidden}canvas{display:block}</style>
+<script type="importmap">
+{ "imports": {
+  "three": "/three/build/three.module.js",
+  "three/addons/": "/three/examples/jsm/"
+} }
+</script>
+</head>
+<body><canvas id="c"></canvas>
+<script type="module">
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
+import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
+import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js";
+import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
+
+// ---------------------------------------------------------------------------
+// Radar-sweep documentary, frame 0. Nothing is lit by ambient light: the scene
+// is black until a scan plane reaches it. The scan is analytic — one function
+// in every material and every echo line — so the frame is a function of t only.
+// A second pass paints the instrument readings in 2D over the render.
+// ---------------------------------------------------------------------------
+window.addEventListener("error", (e) => {
+  document.title = "JS ERROR: " + (e.message || e.error);
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${e.message}</pre>`);
+});
+const W = 1280, H = 720;
+const p = new URLSearchParams(location.search);
+const t = Number(p.get("t") || 0);
+const set = p.get("set") || "/film/sets/demo-dark-documentary.glb";
+
+const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById("c"), antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1);
+renderer.setSize(W, H, false);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.05;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+const scene = new THREE.Scene();
+const ECHO = new THREE.Color(0xb3dbff);
+const WARM = new THREE.Color(0xf2c48d);
+const CAM = new THREE.Vector3(0.7, 3.2, 11.5);
+const LOOK = new THREE.Vector3(1.6, 2.4, -7.0);
+const camera = new THREE.PerspectiveCamera(38, W / H, 0.1, 400);
+camera.position.copy(CAM);
+camera.lookAt(LOOK);
+
+// one scan: S - dot(p, D); d<0 has been seen. The front is at d=0.
+const SHARED = {
+  uS: { value: -7.15 },
+  uD: { value: new THREE.Vector3(0.15, 0, 0.99) },
+  uEcho: { value: ECHO },
+  uWarmC: { value: WARM },
+  uCam: { value: CAM },
+};
+
+// ---------------------------------------------------------------------------
+// Sky: deep night. Static stars, a faint cold band at the horizon.
+// ---------------------------------------------------------------------------
+scene.add(new THREE.Mesh(
+  new THREE.SphereGeometry(280, 32, 24),
+  new THREE.ShaderMaterial({
+    side: THREE.BackSide, depthWrite: false, fog: false,
+    vertexShader: `varying vec3 vP; void main(){ vP = position; gl_Position = projectionMatrix*modelViewMatrix*vec4(position,1.0); }`,
+    fragmentShader: `
+      varying vec3 vP;
+      float h21(vec2 p){ p = fract(p*vec2(123.34,456.21)); p += dot(p,p+45.32); return fract(p.x*p.y); }
+      void main(){
+        vec3 d = normalize(vP);
+        vec3 col = mix(vec3(0.004,0.006,0.010), vec3(0.014,0.019,0.028), smoothstep(-0.15,0.55,d.y));
+        vec2 uv = vec2(atan(d.z,d.x)/6.28318+0.5, asin(clamp(d.y,-1.0,1.0))/3.14159+0.5);
+        vec2 gp = uv*vec2(300.0,150.0);
+        vec2 cell = floor(gp), f = fract(gp);
+        float h = h21(cell);
+        if(h > 0.973){
+          vec2 o = vec2(h21(cell+11.3), h21(cell+27.7));
+          float star = smoothstep(0.10, 0.0, length(f-o));
+          col += vec3(0.50,0.62,0.82)*star*smoothstep(0.973,1.0,h)*0.55;
+        }
+        gl_FragColor = vec4(col, 1.0);
+      }`
+  })
+));
+
+// ---------------------------------------------------------------------------
+// Surface material: black base, scan front, glow, slow trail, ghost fronts,
+// a cold fresnel rim, and the one warm material for the target feed.
+// ---------------------------------------------------------------------------
+const SURF_VS = `
+  varying vec3 vW; varying vec3 vN;
+  void main(){
+    vec4 wp = modelMatrix * vec4(position, 1.0);
+    vW = wp.xyz;
+    vN = normalize(mat3(modelMatrix) * normal);
+    gl_Position = projectionMatrix * viewMatrix * wp;
+  }`;
+const SURF_FS = `
+  uniform float uS; uniform vec3 uD; uniform vec3 uBase; uniform vec3 uEcho; uniform vec3 uWarmC;
+  uniform vec3 uCam; uniform float uWarm;
+  varying vec3 vW; varying vec3 vN;
+  void main(){
+    vec3 n = normalize(vN);
+    if(!gl_FrontFacing) n = -n;
+    vec3 v = normalize(uCam - vW);
+    float fres = pow(1.0 - max(dot(n,v),0.0), 3.0);
+    float d = uS - dot(vW, uD);
+    float front = exp(-d*d/0.34);
+    float seen = smoothstep(0.28, -0.45, d);
+    float glow = exp(min(d,0.0)/2.1) * seen;
+    float trail = exp(min(d,0.0)/14.0) * seen;
+    float ghost = (exp(-pow(d+2.6,2.0)/0.45)*0.30 + exp(-pow(d+5.2,2.0)/0.60)*0.15 + exp(-pow(d+7.8,2.0)/0.85)*0.07) * seen;
+    vec3 key = normalize(vec3(uD.x*0.9, 0.52, uD.z*0.9));
+    float lam = max(dot(n, key), 0.0);
+    float scan = front*1.25 + glow*0.55 + trail*0.30 + ghost*0.55 + seen*0.055;
+    vec3 col = uBase * (0.32 + 0.68*lam) * (scan + seen*0.045);
+    col += uEcho * fres * seen * (0.10 + front*1.35);
+    vec3 warmCol = uWarmC * (front*0.55 + glow*1.10 + trail*0.35 + seen*0.10) * (0.35 + 0.65*lam);
+    warmCol += uWarmC * fres * seen * 0.45;
+    col = mix(col, warmCol, uWarm);
+    float att = exp(-length(uCam - vW) * 0.006);
+    gl_FragColor = vec4(col * att, 1.0);
+  }`;
+
+// line material: echo geometry — contours, rings, grid, structure edges
+const LINE_VS = `varying vec3 vW; void main(){ vec4 wp = modelMatrix*vec4(position,1.0); vW = wp.xyz; gl_Position = projectionMatrix*viewMatrix*wp; }`;
+const LINE_FS = `
+  uniform float uS; uniform vec3 uD; uniform vec3 uEcho; uniform vec3 uCam; uniform float uGain;
+  varying vec3 vW;
+  void main(){
+    float d = uS - dot(vW, uD);
+    float front = exp(-d*d/0.30);
+    float seen = smoothstep(0.22, -0.45, d);
+    float glow = exp(min(d,0.0)/2.4) * seen;
+    float trail = exp(min(d,0.0)/14.0) * seen;
+    float ghost = (exp(-pow(d+2.6,2.0)/0.45)*0.55 + exp(-pow(d+5.2,2.0)/0.60)*0.28) * seen;
+    float b = front*1.55 + glow*0.6 + trail*0.30 + ghost*0.7 + seen*0.02;
+    float att = exp(-length(uCam - vW) * 0.007);
+    gl_FragColor = vec4(uEcho * b * uGain * att, 1.0);
+  }`;
+
+function surfaceMaterial(baseColor, warm) {
+  return new THREE.ShaderMaterial({
+    uniforms: { ...SHARED, uBase: { value: baseColor }, uWarm: { value: warm ? 1 : 0 } },
+    vertexShader: SURF_VS, fragmentShader: SURF_FS,
+  });
+}
+function lineMaterial(gain) {
+  return new THREE.ShaderMaterial({
+    uniforms: { ...SHARED, uGain: { value: gain } },
+    vertexShader: LINE_VS, fragmentShader: LINE_FS,
+    transparent: true, blending: THREE.AdditiveBlending, depthWrite: false,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Echo geometry helpers
+// ---------------------------------------------------------------------------
+function addLines(positions, gain) {
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+  const ls = new THREE.LineSegments(geo, lineMaterial(gain));
+  ls.frustumCulled = false;
+  scene.add(ls);
+  return ls;
+}
+
+// range rings + survey grid on the ground around the target
+{
+  const cx = 2.6, cz = -6.5, y = 0.78, pos = [];
+  for (const r of [3.5, 7, 10.5, 14, 17.5, 21, 24.5]) {
+    const seg = 160;
+    for (let i = 0; i < seg; i++) {
+      const a0 = (i / seg) * Math.PI * 2, a1 = ((i + 1) / seg) * Math.PI * 2;
+      pos.push(cx + Math.cos(a0) * r, y, cz + Math.sin(a0) * r, cx + Math.cos(a1) * r, y, cz + Math.sin(a1) * r);
+    }
+  }
+  // one sweep spoke, the reading's own bearing
+  const a = -1.10;
+  pos.push(cx, y, cz, cx + Math.cos(a) * 25, y, cz + Math.sin(a) * 25);
+  addLines(pos, 0.95);
+}
+{
+  const pos = [];
+  for (let x = -30; x <= 30; x += 5) pos.push(x, 0.72, -40, x, 0.72, 12);
+  for (let z = -40; z <= 12; z += 5) pos.push(-30, 0.72, z, 30, 0.72, z);
+  addLines(pos, 0.34);
+}
+// ghost wavefronts: the scan front's older copies, still lying on the ground
+{
+  const pos = [];
+  for (let k = 1; k <= 4; k++) {
+    const off = k * 3.4, gainY = 0.76;
+    for (let x = -36; x < 36; x += 4) {
+      const z0 = (-7.15 - 0.15 * x) / 0.99 + off;
+      const z1 = (-7.15 - 0.15 * (x + 4)) / 0.99 + off;
+      pos.push(x, gainY, z0, x + 4, gainY, z1);
+    }
+  }
+  addLines(pos, 0.42);
+}
+
+// ---------------------------------------------------------------------------
+// Terrain contours: marching triangles at fixed heights, from the real
+// geometry. This is the echo of the height field, not a texture.
+// ---------------------------------------------------------------------------
+function contourSegments(meshes, levels) {
+  const out = [];
+  const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
+  for (const m of meshes) {
+    const geo = m.geometry, pos = geo.attributes.position, idx = geo.index;
+    if (!pos) continue;
+    const triCount = idx ? idx.count / 3 : pos.count / 3;
+    for (let tri = 0; tri < triCount; tri++) {
+      const i0 = idx ? idx.getX(tri * 3) : tri * 3;
+      const i1 = idx ? idx.getX(tri * 3 + 1) : tri * 3 + 1;
+      const i2 = idx ? idx.getX(tri * 3 + 2) : tri * 3 + 2;
+      a.fromBufferAttribute(pos, i0).applyMatrix4(m.matrixWorld);
+      b.fromBufferAttribute(pos, i1).applyMatrix4(m.matrixWorld);
+      c.fromBufferAttribute(pos, i2).applyMatrix4(m.matrixWorld);
+      const ys = [a.y, b.y, c.y];
+      for (const lv of levels) {
+        if (lv < Math.min(...ys) || lv > Math.max(...ys)) continue;
+        const pts = [];
+        for (const [u, w] of [[a, b], [b, c], [c, a]]) {
+          const du = u.y - lv, dw = w.y - lv;
+          if ((du < 0 && dw >= 0) || (du >= 0 && dw < 0)) {
+            const f = du / (du - dw);
+            pts.push(new THREE.Vector3().lerpVectors(u, w, f));
+          }
+        }
+        if (pts.length === 2) out.push(pts[0].x, pts[0].y, pts[0].z, pts[1].x, pts[1].y, pts[1].z);
+      }
+    }
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// Load the set: replace every material with the scan shader, add contour and
+// structure-edge echoes.
+// ---------------------------------------------------------------------------
+let beacon = new THREE.Vector3(2.6, 6.05, -6.12);
+new GLTFLoader().load(set, (gltf) => {
+  const stage = gltf.scene;
+  stage.updateMatrixWorld(true);
+  const terrainMeshes = [], edgeMeshes = [], surfMats = new Map();
+  stage.traverse((o) => {
+    if (!o.isMesh) return;
+    const m = o.material;
+    const name = (m && m.name) || "";
+    const base = (m && m.color) ? m.color.clone() : new THREE.Color(0.3, 0.35, 0.4);
+    const key = name + "|" + base.getHexString();
+    if (!surfMats.has(key)) surfMats.set(key, surfaceMaterial(base, name === "warm"));
+    o.material = surfMats.get(key);
+    if (name === "terrain") terrainMeshes.push(o);
+    else if (name === "rig" || name === "marker" || name === "warm") edgeMeshes.push(o);
+  });
+  scene.add(stage);
+
+  // terrain contours at heights between the terrace levels
+  const contourPos = contourSegments(terrainMeshes, [0.42, 0.82, 1.22, 1.62, 2.02, 2.42]);
+  addLines(contourPos, 1.45);
+
+  // structure edges of the rig, the posts and the feed: wireframe echoed in time
+  const edgePos = [];
+  const cache = new Map();
+  for (const m of edgeMeshes) {
+    m.updateMatrixWorld(true);
+    let seg = cache.get(m.geometry);
+    if (!seg) {
+      const e = new THREE.EdgesGeometry(m.geometry, 22);
+      seg = e.attributes.position.array;
+      cache.set(m.geometry, seg);
+    }
+    const v = new THREE.Vector3();
+    for (let i = 0; i < seg.length; i += 3) {
+      v.set(seg[i], seg[i + 1], seg[i + 2]).applyMatrix4(m.matrixWorld);
+      edgePos.push(v.x, v.y, v.z);
+    }
+  }
+  addLines(edgePos, 0.9);
+
+  // frame
+  const composer = new EffectComposer(renderer);
+  composer.addPass(new RenderPass(scene, camera));
+  const bloom = new UnrealBloomPass(new THREE.Vector2(W, H), 0.75, 0.55, 0.72);
+  composer.addPass(bloom);
+  composer.addPass(new OutputPass());
+  composer.render();
+
+  // -------------------------------------------------------------------------
+  // Instrument layer. Drawn 2D, composited over the render. Every line of type
+  // is written by a scan bar: a left-to-right clip with a 1 px bright edge.
+  // -------------------------------------------------------------------------
+  const hc = document.createElement("canvas");
+  hc.width = W; hc.height = H;
+  const g = hc.getContext("2d");
+  const SANS = '"Segoe UI", "Helvetica Neue", Arial, sans-serif';
+  const MONO = '"Cascadia Mono", Consolas, "Courier New", monospace';
+  const ZH = '"Microsoft YaHei UI", "Microsoft YaHei", sans-serif';
+  const T1 = "#EEF2F6", T2 = "#C4CED8", T3 = "#96A2B0", WARMHEX = "#F2C48D";
+
+  function track(px) { try { g.letterSpacing = px + "px"; } catch (e) {} }
+  function write(text, x, y, p, style, font, px, align) {
+    g.save();
+    g.font = font; track(px || 0);
+    g.textAlign = align || "left"; g.textBaseline = "alphabetic";
+    const w = g.measureText(text).width;
+    const x0 = align === "right" ? x - w : x;
+    g.beginPath(); g.rect(x0 - 3, y - 90, (w + 6) * p, 120); g.clip();
+    g.fillStyle = style; g.fillText(text, x, y);
+    if (p < 0.999) { g.fillStyle = "rgba(238,246,255,0.95)"; g.fillRect(x0 + w * p, y - 48, 1.3, 56); }
+    g.restore();
+  }
+  function mono(text, x, y, style, size, p, align, px) {
+    write(text, x, y, p === undefined ? 1 : p, style, `300 ${size || 14}px ${MONO}`, px === undefined ? 1.8 : px, align);
+  }
+
+  // title: thin humanist sans, sentence case, never centred
+  write("Site sweep", 64, 104, 1, T1, `200 56px ${SANS}`, -0.4);
+  write("站址扫描", 64, 150, 1, T3, `300 36px ${ZH}`, 1.0);
+  mono("SECTOR 04  ·  PASS 02", 1216, 66, T2, 13, 1, "right", 2.0);
+  mono("FRAME 0000   02:14:06", 1216, 86, T3, 12, 1, "right", 1.6);
+  mono("SITE SWEEP / STATIC", 64, 176, T3, 11, 1, "left", 2.2);
+
+  // bearings beside the target: arc gauge, then the reading on a leader
+  const bp = beacon.clone().project(camera);
+  const bx = (bp.x * 0.5 + 0.5) * W, by = (-bp.y * 0.5 + 0.5) * H;
+  const r = 54;
+  g.save();
+  g.strokeStyle = "rgba(179,219,255,0.30)"; g.lineWidth = 1;
+  g.beginPath(); g.arc(bx, by, r, -Math.PI * 0.70, Math.PI * 0.70); g.stroke();
+  for (let deg = -120; deg <= 120; deg += 10) {
+    const a = (deg - 90) * Math.PI / 180;
+    const major = deg % 30 === 0;
+    g.strokeStyle = major ? "rgba(196,206,216,0.65)" : "rgba(150,162,176,0.35)";
+    g.beginPath();
+    g.moveTo(bx + Math.cos(a) * r, by + Math.sin(a) * r);
+    g.lineTo(bx + Math.cos(a) * (r - (major ? 9 : 5)), by + Math.sin(a) * (r - (major ? 9 : 5)));
+    g.stroke();
+  }
+  // the warm pointer is this reading's azimuth
+  const wa = (-104 - 90) * Math.PI / 180;
+  g.strokeStyle = WARMHEX; g.lineWidth = 2;
+  g.beginPath(); g.arc(bx, by, r - 1, wa - 0.05, wa + 0.05); g.stroke();
+  g.beginPath(); g.moveTo(bx + Math.cos(wa) * (r - 4), by + Math.sin(wa) * (r - 4));
+  g.lineTo(bx + Math.cos(wa) * (r + 10), by + Math.sin(wa) * (r + 10)); g.stroke();
+  g.restore();
+  write("347.2°", bx - r - 12, by + 8, 1, T1, `200 40px ${SANS}`, 0, "right");
+  mono("AZIMUTH", bx - r - 12, by + 28, T3, 11, 1, "right", 1.6);
+
+  const leadX = bx + r + 6, leadY = by - 4;
+  g.strokeStyle = "rgba(196,206,216,0.5)"; g.lineWidth = 1;
+  g.beginPath(); g.moveTo(leadX, leadY); g.lineTo(leadX + 30, leadY - 16); g.lineTo(leadX + 44, leadY - 16); g.stroke();
+  mono("RELAY MAST 04", leadX + 50, leadY - 12, T1, 14, 0.82, "left", 1.9);
+  mono("ELEV 8.4 M   GAIN 0.62", leadX + 50, leadY + 8, T3, 12, 0.82, "left", 1.4);
+
+  // left instrument: slant range, big number in thin sans, a bare ruler
+  mono("SLANT RANGE", 64, 398, T3, 12, 1, "left", 2.2);
+  write("23.6", 62, 474, 1, T1, `200 88px ${SANS}`, -1.0);
+  mono("M", 214, 472, T3, 24, 1, "left", 1.0);
+  g.strokeStyle = "rgba(196,206,216,0.45)"; g.lineWidth = 1;
+  g.beginPath(); g.moveTo(64, 492); g.lineTo(300, 492); g.stroke();
+  for (let i = 0; i <= 10; i++) {
+    const x = 64 + i * 23.6, hh = i % 5 === 0 ? 7 : 4;
+    g.beginPath(); g.moveTo(x, 492); g.lineTo(x, 492 + hh); g.stroke();
+  }
+  mono("0", 64, 514, T3, 10, 1, "left", 1.0);
+  mono("50 M", 300, 514, T3, 10, 1, "right", 1.2);
+
+  // echo trace with one threshold line: the scan return, decaying
+  const ex = 64, ey = 532, ew = 214, eh = 64;
+  g.strokeStyle = "rgba(150,162,176,0.22)"; g.lineWidth = 1;
+  g.strokeRect(ex + 0.5, ey + 0.5, ew, eh);
+  mono("ECHO / DECAY", ex + 8, ey + 16, T3, 10, 1, "left", 1.4);
+  g.strokeStyle = "rgba(150,162,176,0.35)";
+  g.setLineDash([3, 3]); g.beginPath(); g.moveTo(ex + 8, ey + 36); g.lineTo(ex + ew - 8, ey + 36); g.stroke();
+  g.setLineDash([]);
+  g.strokeStyle = "rgba(179,219,255,0.85)"; g.lineWidth = 1;
+  g.beginPath();
+  for (let i = 0; i <= 120; i++) {
+    const u = i / 120;
+    const y = ey + 36 + Math.sin(u * 46) * 15 * Math.exp(-u * 3.2) + Math.exp(-u * 8) * 11;
+    if (i === 0) g.moveTo(ex + 8 + u * (ew - 16), y); else g.lineTo(ex + 8 + u * (ew - 16), y);
+  }
+  g.stroke();
+
+  // bottom-left subtitle, one Chinese line; the timecode sits above it
+  mono("02:14:06:12   REC 00:41", 64, 648, T3, 12, 1, "left", 1.6);
+  write("扫描越过中继塔，回波开始衰减。", 64, 690, 1, T2, `300 30px ${ZH}`, 0.6);
+
+  // bottom-right: the pass's own state, quiet
+  mono("SWEEP 0.62   NOISE 0.011", 1216, 646, T3, 12, 1, "right", 1.7);
+  g.strokeStyle = "rgba(150,162,176,0.28)"; g.lineWidth = 1;
+  g.beginPath(); g.moveTo(1016, 666); g.lineTo(1216, 666); g.stroke();
+  for (let i = 0; i <= 20; i++) {
+    const x = 1016 + i * 10;
+    g.beginPath(); g.moveTo(x, 666); g.lineTo(x, 666 - (i % 5 === 0 ? 6 : 3)); g.stroke();
+  }
+  g.strokeStyle = WARMHEX; g.lineWidth = 2;
+  g.beginPath(); g.moveTo(1140, 662); g.lineTo(1140, 672); g.stroke();
+  mono("PASS 02", 1216, 690, T3, 10, 1, "right", 1.8);
+
+  // vignette: the frame falls away at the corners, never a visible ring
+  const vg = g.createRadialGradient(W * 0.5, H * 0.48, H * 0.34, W * 0.5, H * 0.48, H * 0.92);
+  vg.addColorStop(0, "rgba(0,0,0,0)"); vg.addColorStop(0.72, "rgba(0,0,0,0.18)"); vg.addColorStop(1, "rgba(0,0,0,0.62)");
+  g.fillStyle = vg; g.fillRect(0, 0, W, H);
+
+  // static sub-LSB dither against banding (fixed seed, never animated)
+  const seed = (x, y) => { let s = ((x * 73856093) ^ (y * 19349663)) >>> 0; s ^= s >>> 13; return (s >>> 0) % 3 - 1; };
+  g.fillStyle = "rgba(128,128,128,0.018)";
+  for (let y = 0; y < H; y += 2) for (let x = (y / 2) % 2; x < W; x += 2) if (seed(x, y) === 0) g.fillRect(x, y, 1, 1);
+
+  const tex = new THREE.CanvasTexture(hc);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.minFilter = THREE.LinearFilter;
+  const hudScene = new THREE.Scene();
+  const hudCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+  const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthTest: false, depthWrite: false, toneMapped: false }));
+  hudScene.add(quad);
+  renderer.setRenderTarget(null);
+  renderer.autoClear = false;
+  renderer.render(hudScene, hudCam);
+
+  const url = renderer.domElement.toDataURL("image/png");
+  const div = document.createElement("div");
+  div.id = "frame"; div.textContent = url;
+  document.body.appendChild(div);
+
+  const gl = renderer.getContext();
+  const bw = gl.drawingBufferWidth, bh = gl.drawingBufferHeight;
+  const buf = new Uint8Array(bw * bh * 4);
+  gl.readPixels(0, 0, bw, bh, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+  let sum = 0, clip = 0, dark = 0;
+  for (let i = 0; i < buf.length; i += 4) {
+    const lum = (0.2126 * buf[i] + 0.7152 * buf[i + 1] + 0.0722 * buf[i + 2]) / 255;
+    sum += lum;
+    if (buf[i] > 250 && buf[i + 1] > 250 && buf[i + 2] > 250) clip += 1;
+    if (lum < 8 / 255) dark += 1;
+  }
+  const n = bw * bh;
+  document.title = `t=${t} mean:${(sum / n).toFixed(4)} clip:${(clip / n).toFixed(4)} dark:${(dark / n).toFixed(4)}`;
+}, undefined, (err) => {
+  document.title = "LOAD FAILED: " + err.message;
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${err.message}</pre>`);
+});
+</script></body></html>

@@ -1,0 +1,7 @@
+# Flow-field wind lines, frame 0. The style is printed, not photographed: paper,
+# engraved streamlines, a magnitude ramp. The whole chart (field, coast, relief,
+# legend) is drawn at 1:1 with Canvas 2D in web/stage.html and carried by an
+# orthographic camera. This pipe is only the substrate: an upright sheet of warm
+# paper and the blue-black ink register rail along its foot.
+sheet = box(16, 0.03, 9) | mat("warm_paper", color=(0.925, 0.878, 0.769), metallic=0.0, roughness=0.97)
+rail  = box(15.6, 0.05, 0.09) | move(0, -0.04, -4.15) | mat("blue_black_ink", color=(0.149, 0.173, 0.220), metallic=0.0, roughness=0.72)

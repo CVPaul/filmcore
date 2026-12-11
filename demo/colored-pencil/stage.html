@@ -1,0 +1,356 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>html,body{margin:0;background:#000;overflow:hidden}canvas{display:block}</style>
+<script type="importmap">
+{ "imports": {
+  "three": "/three/build/three.module.js",
+  "three/addons/": "/three/examples/jsm/"
+} }
+</script>
+</head>
+<body><canvas id="c"></canvas>
+<script type="module">
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+
+window.__errs = [];
+const __ce = console.error.bind(console);
+console.error = (...a) => { window.__errs.push(a.map(String).join(" ")); __ce(...a); };
+
+// Colored-pencil science plate. The world is real 3D (a soil cutaway); the pencil
+// is a post pass. Two G-buffers are rendered - flat albedo and view normals - and
+// a full-screen shader redraws them as four pencil layers on toothed paper.
+const W = 1280, H = 720, SS = 2;
+const p = new URLSearchParams(location.search);
+const t = Number(p.get("t") || 0);
+const set = p.get("set") || "/film/sets/demo-colored-pencil.glb";
+
+const PAPER = new THREE.Color(0xF8F4EA);
+const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById("c"), antialias: false, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1);
+renderer.setSize(W, H, false);
+renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
+
+const scene = new THREE.Scene();
+scene.background = null;
+scene.fog = new THREE.FogExp2(0xF8F4EA, 0.018);
+
+// Sculta exports Y-up: the pipe's z is three.js y, and its +y cut face is -z.
+const camera = new THREE.PerspectiveCamera(34, W / H, 0.5, 150);
+camera.position.set(3.4, 5.2, -24.0);
+camera.lookAt(0, -1.55, 0);
+
+const SW = W * SS, SH = H * SS;
+const rtColor = new THREE.WebGLRenderTarget(SW, SH, { type: THREE.HalfFloatType });
+rtColor.texture.colorSpace = THREE.NoColorSpace;
+rtColor.texture.minFilter = THREE.LinearFilter;
+rtColor.texture.magFilter = THREE.LinearFilter;
+const rtNormal = new THREE.WebGLRenderTarget(SW, SH, { type: THREE.UnsignedByteType });
+rtNormal.texture.colorSpace = THREE.NoColorSpace;
+rtNormal.texture.minFilter = THREE.LinearFilter;
+rtNormal.texture.magFilter = THREE.LinearFilter;
+const normalMat = new THREE.MeshNormalMaterial();
+
+const quadCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+const quadScene = new THREE.Scene();
+const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), null);
+quad.frustumCulled = false;
+quadScene.add(quad);
+
+const uniforms = {
+  tColor: { value: rtColor.texture },
+  tNormal: { value: rtNormal.texture },
+  uRes: { value: new THREE.Vector2(W, H) },
+  uPaper: { value: new THREE.Vector3(0.973, 0.957, 0.918) },
+  uSky: { value: new THREE.Vector3(0.702, 0.831, 0.902) },
+  uSepia: { value: new THREE.Vector3(0.200, 0.141, 0.110) },
+};
+
+quad.material = new THREE.ShaderMaterial({
+  uniforms,
+  vertexShader: /* glsl */`
+    varying vec2 vUv;
+    void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }
+  `,
+  fragmentShader: /* glsl */`
+    precision highp float;
+    varying vec2 vUv;
+    uniform sampler2D tColor, tNormal;
+    uniform vec2 uRes;
+    uniform vec3 uPaper, uSky, uSepia;
+
+    float hash21(vec2 p){
+      p = fract(p * vec2(123.34, 456.21));
+      p += dot(p, p + 45.32);
+      return fract(p.x * p.y);
+    }
+    float vnoise(vec2 p){
+      vec2 i = floor(p), f = fract(p);
+      f = f * f * (3.0 - 2.0 * f);
+      float a = hash21(i), b = hash21(i + vec2(1,0));
+      float c = hash21(i + vec2(0,1)), d = hash21(i + vec2(1,1));
+      return mix(mix(a,b,f.x), mix(c,d,f.x), f.y);
+    }
+    // One pencil stroke field: parallel strokes with a wobble, broken along their length.
+    float stroke(vec2 p, float a, float sp, float w, float seed){
+      float c = cos(a), s = sin(a);
+      vec2 q = vec2(c * p.x - s * p.y, s * p.x + c * p.y);
+      q.y += (vnoise(vec2(q.x * 0.06, seed)) - 0.5) * sp * 1.7;
+      q.x += (vnoise(vec2(q.y * 0.11, seed + 3.7)) - 0.5) * 5.0;
+      float f = abs(fract(q.y / sp) - 0.5) * sp;
+      float line = 1.0 - smoothstep(w * 0.5, w * 0.5 + 1.15, f);
+      float brk = smoothstep(0.16, 0.48, vnoise(vec2(q.x * 0.07, floor(q.y / sp) * 1.7 + seed)));
+      return line * brk;
+    }
+    void main(){
+      vec2 px = vUv * uRes;
+      // The cut face is on -z; looking at it means looking along +z, which mirrors
+      // world x. Flip the sample so the plate reads as authored.
+      vec2 guv = vec2(1.0 - vUv.x, vUv.y);
+
+      vec3 albedo = pow(max(texture2D(tColor, guv).rgb, 0.0), vec3(0.4545));
+      vec3 nr = normalize(texture2D(tNormal, guv).xyz * 2.0 - 1.0);
+      // Sky is the red clear colour showing through: no surface albedo is pure red.
+      float sky = step(0.85, albedo.r) * step(albedo.g, 0.10) * step(albedo.b, 0.10);
+
+      // Paper: fixed tooth, laid fibres, soft mottling.
+      float fibre = vnoise(px * vec2(0.45, 0.14)) * 0.55 + vnoise(px * 0.9) * 0.2;
+      float toothRaw = hash21(floor(px) + 0.5);
+      vec3 paper = uPaper * (0.952 + 0.078 * fibre) + (toothRaw - 0.5) * 0.035;
+      float tooth = smoothstep(0.10, 0.70, toothRaw * 0.75 + hash21(floor(px * 0.5) + 7.0) * 0.25);
+
+      // Form from the normal buffer. Ambient-heavy, so colours stay true.
+      vec3 ld = normalize(vec3(-0.42, 0.55, 0.72));
+      float lam = clamp(dot(nr, ld) * 0.5 + 0.5, 0.0, 1.0);
+      float shade = 0.52 + 0.48 * lam;
+
+      float lum = dot(albedo, vec3(0.299, 0.587, 0.114));
+      albedo = clamp(mix(vec3(lum), albedo, 1.16), 0.0, 1.0);
+      lum = dot(albedo, vec3(0.299, 0.587, 0.114));
+      float sat = max(albedo.r, max(albedo.g, albedo.b)) - min(albedo.r, min(albedo.g, albedo.b));
+      float soil = smoothstep(0.03, 0.13, albedo.r - albedo.b) * (1.0 - smoothstep(0.52, 0.78, lum));
+
+      // L0: side of the lead. Paper shows through everywhere.
+      float press = clamp(0.50 + 0.60 * (1.0 - lum) + 0.20 * sat, 0.0, 1.0);
+      float cover = press * (0.42 + 0.58 * tooth);
+      vec3 col = mix(paper, albedo * shade, clamp(0.63 + 0.34 * cover, 0.0, 0.98));
+
+      // L1 local-colour hatching; L2 cool cross-hatch in shadow; L3 sepia accents.
+      float ptch = vnoise(px * 0.0055 + 3.0);
+      float na = atan(nr.y, nr.x);
+      float a1 = na * 0.55 + (ptch - 0.5) * 0.7 + 0.35;
+      float a2 = a1 + 1.05 + (vnoise(px * 0.004) - 0.5) * 0.4;
+      float a3 = a1 - 0.85;
+      float h1 = stroke(px, a1, 6.5, 1.65, 1.0) * tooth;
+      float h2 = stroke(px, a2, 5.0, 1.35, 7.0) * tooth;
+      float h3 = stroke(px, a3, 4.2, 1.10, 13.0) * tooth;
+      float sh = 1.0 - smoothstep(0.40, 0.92, lum * shade * 1.20);
+      col = mix(col, albedo * 0.86, h1 * 0.36 * cover);
+      col = mix(col, albedo * vec3(0.62, 0.68, 0.84), h2 * 0.42 * smoothstep(0.20, 0.85, sh));
+      col = mix(col, mix(uSepia, albedo * 0.35, 0.30), h3 * 0.40 * smoothstep(0.48, 0.95, sh));
+
+      // White pencil over dark soil: fine lines and grit.
+      float w = stroke(px, a1 + 0.9, 9.0, 1.0, 31.0) * tooth;
+      col = mix(col, vec3(0.988, 0.980, 0.941), w * 0.42 * smoothstep(0.30, 0.09, lum * shade) * soil);
+      float grit = smoothstep(0.80, 0.94, hash21(floor(px * 0.7) + 11.0));
+      col = mix(col, mix(col, paper, 0.40), grit * soil * 0.35);
+
+      // Graphite contour from normal breaks and colour breaks. Fog has already
+      // faded distant surfaces toward the paper, so their lines are weaker too.
+      vec2 texel = 1.0 / uRes;
+      vec2 wob = (vec2(vnoise(px * 0.08), vnoise(px * 0.08 + 23.0)) - 0.5) * 2.6 * texel;
+      vec2 u0 = guv + wob;
+      vec3 nL = texture2D(tNormal, u0 - vec2(texel.x, 0.0)).xyz * 2.0 - 1.0;
+      vec3 nR = texture2D(tNormal, u0 + vec2(texel.x, 0.0)).xyz * 2.0 - 1.0;
+      vec3 nU = texture2D(tNormal, u0 - vec2(0.0, texel.y)).xyz * 2.0 - 1.0;
+      vec3 nD = texture2D(tNormal, u0 + vec2(0.0, texel.y)).xyz * 2.0 - 1.0;
+      float ne = length(nL - nR) + length(nU - nD);
+      vec3 cL = pow(max(texture2D(tColor, u0 - vec2(texel.x, 0.0)).rgb, 0.0), vec3(0.4545));
+      vec3 cR = pow(max(texture2D(tColor, u0 + vec2(texel.x, 0.0)).rgb, 0.0), vec3(0.4545));
+      vec3 cU = pow(max(texture2D(tColor, u0 - vec2(0.0, texel.y)).rgb, 0.0), vec3(0.4545));
+      vec3 cD = pow(max(texture2D(tColor, u0 + vec2(0.0, texel.y)).rgb, 0.0), vec3(0.4545));
+      float ae = abs(dot(cL - cR, vec3(0.333))) + abs(dot(cU - cD, vec3(0.333)));
+      float edge = clamp(smoothstep(0.28, 0.95, ne) * 0.95
+                       + smoothstep(0.09, 0.28, ae) * 1.15, 0.0, 1.0);
+      edge *= (1.0 - sky) * smoothstep(0.12, 0.62, toothRaw);
+      col = mix(col, uSepia, edge * 0.82);
+
+      // Sky: a loose blue pencil wash, clouds left as paper.
+      float skyCov = stroke(px, -0.28 + ptch * 0.08, 8.5, 2.5, 3.0) * 0.65
+                   + stroke(px, -0.22, 13.0, 1.4, 9.0) * 0.35;
+      float cloud = smoothstep(0.30, 0.58, vnoise(px * 0.0022 + vec2(5.0, 2.0)));
+      skyCov *= cloud * 0.62;
+      vec3 skyCol = mix(paper, uSky, skyCov * tooth * 0.92);
+      col = mix(col, skyCol, sky);
+
+      col *= 1.0 - 0.05 * smoothstep(0.55, 1.10, length(vUv - 0.5) * 1.6);
+      gl_FragColor = vec4(col, 1.0);
+    }
+  `,
+});
+
+// ---------- 2D overlay: title and the one paper tag ----------
+function hash2(x, y) {
+  const s = Math.sin(x * 127.1 + y * 311.7) * 43758.5453;
+  return s - Math.floor(s);
+}
+function wobblePath(g, pts, jitter = 0.7) {
+  g.beginPath();
+  for (let i = 0; i < pts.length; i++) {
+    const x = pts[i][0] + (hash2(i, pts[i][1]) - 0.5) * jitter;
+    const y = pts[i][1] + (hash2(pts[i][0], i) - 0.5) * jitter;
+    if (i === 0) g.moveTo(x, y); else g.lineTo(x, y);
+  }
+  g.stroke();
+}
+function pencilText(g, text, x, y, size, family, rot = 0, weight = 600) {
+  g.save();
+  g.translate(x, y);
+  g.rotate(rot);
+  g.font = `${weight} ${size}px ${family}`;
+  g.textBaseline = "alphabetic";
+  g.fillStyle = "#33241C";
+  for (const [dx, dy, a] of [[0, 0, 0.55], [0.8, 0.5, 0.26], [-0.5, -0.35, 0.13]]) {
+    g.globalAlpha = a;
+    g.fillText(text, dx, dy);
+  }
+  g.restore();
+  g.globalAlpha = 1;
+}
+function drawOverlay() {
+  const ov = document.createElement("canvas");
+  ov.width = W; ov.height = H;
+  const g = ov.getContext("2d");
+  g.lineCap = "round";
+  g.lineJoin = "round";
+
+  // Title, pencilled on the sky with a hand-drawn underline.
+  pencilText(g, "UNDER THE MEADOW", 84, 136, 52, '"Segoe Print","Comic Sans MS",cursive');
+  pencilText(g, "草地之下", 90, 194, 45, '"KaiTi","STKaiti","SimSun",serif', 0, 400);
+  g.strokeStyle = "#33241C";
+  g.globalAlpha = 0.62;
+  g.lineWidth = 1.7;
+  const ul = [];
+  for (let i = 0; i <= 26; i++) ul.push([84 + i * 17.5, 152 + Math.sin(i * 0.7) * 1.6]);
+  wobblePath(g, ul, 1.4);
+  g.globalAlpha = 1;
+
+  // One label: a cream tag with a pencilled edge and a leader to the drain mouth.
+  // Sculta (-2.2, 4.06, -3.5) is three.js (-2.2, -3.5, -4.06); world x mirrors on screen.
+  const v = new THREE.Vector3(-2.2, -3.5, -4.06).project(camera);
+  const mx = (1.0 - (v.x * 0.5 + 0.5)) * W, my = (-v.y * 0.5 + 0.5) * H;
+  const tx = Math.max(58, Math.min(W - 300, mx - 300));
+  const ty = Math.max(230, Math.min(H - 150, my - 175));
+  const tw = 208, th = 78;
+
+  g.save();
+  g.translate(tx, ty);
+  g.rotate(-0.022);
+  g.fillStyle = "#F3EBD9";
+  g.globalAlpha = 0.95;
+  wobblePath(g, [[0,0],[tw,0],[tw,th],[0,th],[0,0]], 1.8);
+  g.fill();
+  g.globalAlpha = 0.55;
+  g.strokeStyle = "#33241C";
+  g.lineWidth = 1.3;
+  wobblePath(g, [[2,2],[tw-2,1],[tw-1,th-2],[1,th-1],[2,2]], 2.2);
+  g.restore();
+  pencilText(g, "FIELD DRAIN", tx + 22, ty + 35, 21, '"Segoe Print","Comic Sans MS",cursive', -0.022, 600);
+  pencilText(g, "旧田排水", tx + 24, ty + 64, 22, '"KaiTi","STKaiti","SimSun",serif', -0.022, 400);
+
+  // Leader with a pale paper halo so it never reads as another drawing line.
+  const ex = tx + tw - 8, ey = ty + th - 12;
+  const linePts = [];
+  for (let i = 0; i <= 12; i++) {
+    const k = i / 12;
+    linePts.push([ex + (mx - ex) * k + Math.sin(k * 3.1) * 9 * (1 - k), ey + (my - ey) * k + Math.sin(k * 5.3) * 5 * (1 - k)]);
+  }
+  g.strokeStyle = "#F8F4EA";
+  g.globalAlpha = 0.9;
+  g.lineWidth = 7;
+  wobblePath(g, linePts, 1.2);
+  g.strokeStyle = "#33241C";
+  g.globalAlpha = 0.7;
+  g.lineWidth = 1.5;
+  wobblePath(g, linePts, 1.6);
+  g.globalAlpha = 1;
+  g.fillStyle = "#33241C";
+  g.globalAlpha = 0.7;
+  g.beginPath(); g.arc(mx, my, 2.2, 0, Math.PI * 2); g.fill();
+  g.globalAlpha = 1;
+
+  // Share the paper tooth: pencil only lands on the raised grain.
+  const img = g.getImageData(0, 0, W, H), dd = img.data;
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const i = (y * W + x) * 4;
+      if (dd[i + 3] === 0) continue;
+      const n = hash2(x, y);
+      let a = dd[i + 3] * (0.52 + 0.48 * n);
+      if (n < 0.14) a *= 0.35;
+      dd[i + 3] = a;
+    }
+  }
+  g.putImageData(img, 0, 0);
+  return ov;
+}
+
+function report(canvas) {
+  const ctx = canvas.getContext("2d");
+  const buf = ctx.getImageData(0, 0, W, H).data;
+  let sum = 0, clip = 0, dark = 0;
+  for (let i = 0; i < buf.length; i += 4) {
+    const lum = (0.2126 * buf[i] + 0.7152 * buf[i + 1] + 0.0722 * buf[i + 2]) / 255;
+    sum += lum;
+    if (buf[i] > 250 && buf[i + 1] > 250 && buf[i + 2] > 250) clip += 1;
+    if (lum < 8 / 255) dark += 1;
+  }
+  const n = W * H;
+  const err = window.__errs.length ? " ERR:" + window.__errs.join(" /// ").slice(0, 900) : "";
+  document.title = `t=${t} mean:${(sum / n).toFixed(4)} clip:${(clip / n).toFixed(4)} dark:${(dark / n).toFixed(4)}${err}`;
+  const div = document.createElement("div");
+  div.id = "frame";
+  div.textContent = canvas.toDataURL("image/png");
+  document.body.appendChild(div);
+}
+
+new GLTFLoader().load(set, (gltf) => {
+  const stage = gltf.scene;
+  stage.traverse((o) => {
+    if (!o.isMesh) return;
+    const src = Array.isArray(o.material) ? o.material[0] : o.material;
+    o.material = new THREE.MeshBasicMaterial({ color: src.color ? src.color.clone() : new THREE.Color(0x888888) });
+  });
+  scene.add(stage);
+
+  // Normal buffer.
+  scene.overrideMaterial = normalMat;
+  renderer.setClearColor(new THREE.Color(0.5, 0.5, 1.0), 1);
+  renderer.setRenderTarget(rtNormal);
+  renderer.clear();
+  renderer.render(scene, camera);
+
+  // Albedo buffer. The red clear is the sky mask.
+  scene.overrideMaterial = null;
+  renderer.setClearColor(new THREE.Color(1.0, 0.0, 0.0), 1);
+  renderer.setRenderTarget(rtColor);
+  renderer.clear();
+  renderer.render(scene, camera);
+
+  // Redraw as pencil at screen resolution.
+  renderer.setRenderTarget(null);
+  renderer.setClearColor(PAPER, 1);
+  renderer.clear();
+  renderer.render(quadScene, quadCam);
+
+  const out = document.createElement("canvas");
+  out.width = W; out.height = H;
+  const ctx = out.getContext("2d");
+  ctx.drawImage(renderer.domElement, 0, 0, W, H);
+  ctx.drawImage(drawOverlay(), 0, 0);
+  report(out);
+}, undefined, (err) => {
+  document.title = "LOAD FAILED: " + err.message;
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${err.message}</pre>`);
+});
+</script></body></html>

@@ -1,0 +1,646 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>html,body{margin:0;background:#000;overflow:hidden}canvas{display:block}</style>
+<script type="importmap">
+{ "imports": {
+  "three": "/three/build/three.module.js",
+  "three/addons/": "/three/examples/jsm/"
+} }
+</script>
+</head>
+<body><canvas id="c"></canvas>
+<script type="module">
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+
+const W = 1280, H = 720;
+const p = new URLSearchParams(location.search);
+const t = Number(p.get("t") || 0);        // seconds into the shot
+const set = p.get("set") || "/film/sets/hall.glb";
+
+if (set.includes("ink-wash")) {
+  // ==========================================================================
+  // Chinese ink wash (水墨), frame 0. Rice paper, five ink tones, one vermilion.
+  // The style is two-dimensional by nature, so the painting is drawn with Canvas
+  // 2D and carried into the film by an orthographic camera.
+  // ==========================================================================
+  const PAPER = [242, 236, 222];
+  const TONE = { jiao: 0.96, nong: 0.82, zhong: 0.60, dan: 0.34, qing: 0.16 };
+
+  // ---------------------------------------------------------------- determinism
+  let seed = 0x1c0ffee;
+  const rand = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
+  const rnd = (a, b) => a + (b - a) * rand();
+  const clamp01 = (v) => Math.max(0, Math.min(1, v));
+  const h2 = (x, y, s) => { const n = Math.sin(x * 127.1 + y * 311.7 + s * 74.7) * 43758.5453123; return n - Math.floor(n); };
+  function vnoise(x, y, s) {
+    const xi = Math.floor(x), yi = Math.floor(y), xf = x - xi, yf = y - yi;
+    const u = xf * xf * (3 - 2 * xf), v = yf * yf * (3 - 2 * yf);
+    const a = h2(xi, yi, s), b = h2(xi + 1, yi, s), c = h2(xi, yi + 1, s), d = h2(xi + 1, yi + 1, s);
+    return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
+  }
+  // Ink only: cool grey at low density, warm black at full density.
+  const ink = (a, cool = 0.45) => {
+    const c = [20 + 42 * cool, 21 + 48 * cool, 21 + 60 * cool];
+    return `rgba(${c[0] | 0},${c[1] | 0},${c[2] | 0},${clamp01(a)})`;
+  };
+
+  // ---------------------------------------------------------------- paper
+  const page = document.createElement("canvas");
+  page.width = W; page.height = H;
+  const g = page.getContext("2d");
+
+  function drawPaper() {
+    g.fillStyle = `rgb(${PAPER[0]},${PAPER[1]},${PAPER[2]})`;
+    g.fillRect(0, 0, W, H);
+
+    // cloud mottling: coarse noise stretched over the sheet
+    const cw = 48, ch = 27;
+    const coarse = document.createElement("canvas"); coarse.width = cw; coarse.height = ch;
+    const cg = coarse.getContext("2d");
+    const cid = cg.createImageData(cw, ch);
+    for (let i = 0; i < cw * ch; i++) {
+      const v = 205 + 75 * h2(i % cw, Math.floor(i / cw), 1.7);
+      const k = i * 4;
+      cid.data[k] = v; cid.data[k + 1] = v * 0.975; cid.data[k + 2] = v * 0.93; cid.data[k + 3] = 255;
+    }
+    cg.putImageData(cid, 0, 0);
+    g.save(); g.globalAlpha = 0.30; g.imageSmoothingEnabled = true; g.drawImage(coarse, 0, 0, W, H); g.restore();
+
+    // warm stains and drying tide-marks
+    for (let i = 0; i < 22; i++) {
+      const x = rnd(0, W), y = rnd(0, H), r = rnd(140, 430), warm = rand() < 0.55;
+      const rg = g.createRadialGradient(x, y, 0, x, y, r);
+      rg.addColorStop(0, `rgba(${warm ? 206 : 190},${warm ? 174 : 184},${warm ? 128 : 172},${rnd(0.012, 0.028)})`);
+      rg.addColorStop(1, "rgba(0,0,0,0)");
+      g.fillStyle = rg; g.beginPath(); g.arc(x, y, r, 0, 6.283); g.fill();
+    }
+
+    // long fibres
+    g.lineCap = "round";
+    for (let i = 0; i < 300; i++) {
+      const x = rnd(-20, W + 20), y = rnd(-10, H + 10), len = rnd(16, 95), a = rnd(-0.26, 0.26), bend = rnd(-0.22, 0.22);
+      g.strokeStyle = `rgba(${156 + rnd(0, 22) | 0},${142 + rnd(0, 20) | 0},${116 + rnd(0, 18) | 0},${rnd(0.012, 0.042)})`;
+      g.lineWidth = rnd(0.4, 1.05);
+      const ex = x + Math.cos(a) * len, ey = y + Math.sin(a) * len;
+      g.beginPath(); g.moveTo(x, y);
+      g.quadraticCurveTo(x + Math.cos(a) * len * 0.5 - Math.sin(a) * bend * len,
+        y + Math.sin(a) * len * 0.5 + Math.cos(a) * bend * len, ex, ey);
+      g.stroke();
+    }
+
+    // pulp flecks
+    for (let i = 0; i < 500; i++) {
+      const r = rnd(0.25, 1.25);
+      g.fillStyle = `rgba(${125 + rnd(0, 60) | 0},${118 + rnd(0, 55) | 0},${100 + rnd(0, 48) | 0},${rnd(0.02, 0.085)})`;
+      g.beginPath(); g.ellipse(rnd(0, W), rnd(0, H), r, r * rnd(0.5, 1.6), rnd(0, 3.14), 0, 6.283); g.fill();
+    }
+
+    // grain: fine, faint; the paper should never look like a flat fill
+    const gn = document.createElement("canvas"); gn.width = W; gn.height = H;
+    const gg = gn.getContext("2d"); const gid = gg.createImageData(W, H);
+    for (let i = 0; i < W * H; i++) {
+      const v = rand(), k = i * 4;
+      gid.data[k] = gid.data[k + 1] = gid.data[k + 2] = v < 0.5 ? 0 : 255;
+      gid.data[k + 3] = Math.abs(v - 0.5) * 24;
+    }
+    gg.putImageData(gid, 0, 0);
+    g.save(); g.globalAlpha = 0.30; g.drawImage(gn, 0, 0); g.restore();
+  }
+
+  // ---------------------------------------------------------------- brushstroke
+  // centreline x pressure profile x width noise, plus bristles whose ink load drops
+  // along the stroke and breaks on long-scale noise (dry = flying white).
+  function tracePath(pts) {
+    const res = []; let total = 0;
+    for (let i = 0; i < pts.length - 1; i++) {
+      const [x0, y0] = pts[i], [x1, y1] = pts[i + 1];
+      const d = Math.hypot(x1 - x0, y1 - y0);
+      if (d < 0.01) continue;
+      const n = Math.max(1, Math.ceil(d / 2));
+      for (let k = 0; k < n; k++) { const u = k / n; res.push([x0 + (x1 - x0) * u, y0 + (y1 - y0) * u]); }
+      total += d;
+    }
+    res.push(pts[pts.length - 1]);
+    const out = []; let s = 0;
+    for (let i = 0; i < res.length; i++) {
+      const p = res[i], a = res[Math.max(0, i - 1)], b = res[Math.min(res.length - 1, i + 1)];
+      let tx = b[0] - a[0], ty = b[1] - a[1]; const l = Math.hypot(tx, ty) || 1; tx /= l; ty /= l;
+      if (i > 0) s += Math.hypot(p[0] - res[i - 1][0], p[1] - res[i - 1][1]);
+      out.push({ x: p[0], y: p[1], nx: -ty, ny: tx, s });
+    }
+    return { pts: out, total: s || 1 };
+  }
+
+  function drawRun(run, width, color) {
+    for (let i = 1; i < run.length; i++) {
+      const a = run[i][2];
+      g.strokeStyle = color ? color(a) : ink(a, 0.30 + 0.45 * (1 - a));
+      g.lineWidth = width * (0.7 + 0.5 * (i / run.length));
+      g.lineCap = "round";
+      g.beginPath(); g.moveTo(run[i - 1][0], run[i - 1][1]); g.lineTo(run[i][0], run[i][1]); g.stroke();
+    }
+  }
+
+  function brush(pts, o = {}) {
+    const width = o.width ?? 10, tone = o.tone ?? TONE.nong, dry = o.dry ?? 0.15;
+    const load = o.load ?? 0.7, s0 = o.seed ?? 0, press = o.press ?? null, color = o.color ?? null;
+    const info = tracePath(pts), L = info.total;
+    const N = o.bristles ?? Math.max(3, Math.round(width / 1.6));
+    const half = width / 2;
+    const env = (u) => {
+      const entry = Math.min(1, u / 0.10), exit = Math.min(1, (1 - u) / 0.16);
+      const body = Math.pow(Math.max(0.001, Math.sin(Math.PI * clamp01(0.04 + 0.96 * u))), 0.34);
+      return (press ? press(u) : 1) * (0.55 + 0.45 * Math.min(entry, exit)) * body;
+    };
+
+    // wet body: one ribbon so the stroke is ink, not a bundle of hairlines
+    if (dry < 0.55) {
+      const left = [], right = [];
+      for (const p of info.pts) {
+        const u = p.s / L, w = half * env(u) * (0.86 + 0.28 * vnoise(p.s * 0.018, s0, 1.3));
+        left.push([p.x + p.nx * w, p.y + p.ny * w]);
+        right.push([p.x - p.nx * w, p.y - p.ny * w]);
+      }
+      g.beginPath(); g.moveTo(left[0][0], left[0][1]);
+      for (const q of left) g.lineTo(q[0], q[1]);
+      for (let i = right.length - 1; i >= 0; i--) g.lineTo(right[i][0], right[i][1]);
+      g.closePath();
+      const a = tone * (0.48 + 0.52 * (1 - dry));
+      g.fillStyle = color ? color(a) : ink(a, (1 - tone) * 0.55);
+      g.fill();
+    }
+
+    // bristles: loaded darker on one side, ink running out toward the exit
+    for (let b = 0; b < N; b++) {
+      const q = N === 1 ? 0 : (b / (N - 1)) * 2 - 1;
+      const loadedSide = load * (q * 0.5 + 0.5);
+      let run = [];
+      for (const p of info.pts) {
+        const u = p.s / L;
+        const w = half * env(u) * (0.82 + 0.36 * vnoise(p.s * 0.02, s0 + b * 3.1, 2.2));
+        const off = q * w * (0.92 + 0.10 * load);
+        const x = p.x + p.nx * off, y = p.y + p.ny * off;
+        const gate = vnoise(p.s * 0.035, b * 7.3 + s0, 4.1);
+        const skip = dry < 0.18 ? 0 : gate < dry * 0.80 ? 1 : 0;
+        const loadDrop = 1 - 0.42 * u * (0.25 + 0.75 * dry);
+        const a = tone * (0.24 + 0.30 * (1 - Math.abs(q)) + loadedSide * 0.55)
+          * loadDrop * (1 - skip * 0.95) * (0.68 + 0.62 * vnoise(p.s * 0.12, b, 5.5));
+        if (a > 0.016) run.push([x, y, a]);
+        else if (run.length) { drawRun(run, Math.max(0.5, (width / N) * 1.35), color); run = []; }
+      }
+      if (run.length) drawRun(run, Math.max(0.5, (width / N) * 1.35), color);
+    }
+
+    // the loaded edge carries its own contour (没骨): darker, thin, following the shape
+    if (load > 0.35 && dry < 0.6) {
+      const edge = [];
+      for (const p of info.pts) {
+        const u = p.s / L, w = half * env(u);
+        edge.push([p.x + p.nx * w * 0.82, p.y + p.ny * w * 0.82]);
+      }
+      g.beginPath(); g.moveTo(edge[0][0], edge[0][1]);
+      for (const q of edge) g.lineTo(q[0], q[1]);
+      g.strokeStyle = color ? color(tone * 0.42) : ink(tone * 0.42, (1 - tone) * 0.45);
+      g.lineWidth = Math.max(0.7, width * 0.10);
+      g.lineCap = "round"; g.lineJoin = "round"; g.stroke();
+    }
+  }
+
+  // ---------------------------------------------------------------- mountains
+  function ridgeY(x, base, peaks) {
+    let y = base;
+    for (const [px, ph, pw] of peaks) y -= ph * Math.exp(-Math.pow((x - px) / pw, 2));
+    return y + 9 * (vnoise(x * 0.012, 7.7, 2.4) - 0.5) + 3.5 * (vnoise(x * 0.045, 3.1, 5.5) - 0.5)
+      + 2.2 * (vnoise(x * 0.11, 1.3, 9.1) - 0.5);
+  }
+  function ridge(x0, x1, base, peaks, step = 6) {
+    const top = [];
+    for (let x = x0; x <= x1; x += step) top.push([x, ridgeY(x, base, peaks)]);
+    return top;
+  }
+  function tracePts(pts) {
+    g.beginPath(); g.moveTo(pts[0][0], pts[0][1]);
+    for (let i = 1; i < pts.length; i++) g.lineTo(pts[i][0], pts[i][1]);
+    g.closePath();
+  }
+  function mossDot(x, y, n, size, tone) {
+    for (let i = 0; i < n; i++) {
+      g.fillStyle = ink(tone * rnd(0.65, 1.0), 0.18);
+      g.beginPath();
+      g.ellipse(x + rnd(-4.5, 4.5), y + rnd(-3.5, 3.5), rnd(1.0, size), rnd(0.7, size * 0.72), rnd(0, 3.14), 0, 6.283);
+      g.fill();
+    }
+  }
+
+  function mountain(top, opt) {
+    const { tone, cool = 0.55, bottomY = 520, texture = 0, dots = 0, crest = tone, blur = 0, n = 0 } = opt;
+    const pts = top.concat([[top[top.length - 1][0], H + 200], [top[0][0], H + 200]]);
+    let minY = Infinity; for (const p of top) minY = Math.min(minY, p[1]);
+    // wet bleed: a blurred underlay softens the silhouette into the paper; it fades
+    // out with the body, so no straight edge is left at the bottom of the mass
+    g.save();
+    g.filter = `blur(${blur + 5}px)`;
+    const hg = g.createLinearGradient(0, minY, 0, bottomY);
+    hg.addColorStop(0, ink(tone * 0.32, cool));
+    hg.addColorStop(0.45, ink(tone * 0.20, cool));
+    hg.addColorStop(0.82, ink(0, cool));
+    tracePts(pts); g.fillStyle = hg; g.fill();
+    g.restore();
+
+    // wash body: dark and wet at the crest, gone into the mist at the base
+    g.save();
+    if (blur) g.filter = `blur(${blur}px)`;
+    const grad = g.createLinearGradient(0, minY, 0, bottomY);
+    grad.addColorStop(0, ink(tone * 1.02, cool));
+    grad.addColorStop(0.38, ink(tone * 0.76, cool * 1.05));
+    grad.addColorStop(0.74, ink(tone * 0.20, cool * 1.25));
+    grad.addColorStop(1, ink(0, cool));
+    tracePts(pts); g.fillStyle = grad; g.fill();
+    g.restore();
+
+    g.save(); tracePts(pts); g.clip();
+    // pigment pooling near the crest: broad soft blooms, so the body is not a flat fill
+    for (let i = 0; i < Math.round(6 + texture * 0.06); i++) {
+      const x = rnd(top[0][0] + 10, top[top.length - 1][0] - 10);
+      const c = ridgeY(x, opt.base, opt.peaks);
+      const rx = rnd(40, 150), ry = rnd(25, 90), cy = c + rnd(8, 50);
+      const bg = g.createRadialGradient(x, cy, 0, x, cy, rx);
+      const a = tone * rnd(0.14, 0.40);
+      bg.addColorStop(0, ink(a, cool * 0.75));
+      bg.addColorStop(0.7, ink(a * 0.45, cool));
+      bg.addColorStop(1, ink(0, cool));
+      g.fillStyle = bg;
+      g.save(); g.translate(x, cy); g.scale(1, ry / rx); g.translate(-x, -cy);
+      g.beginPath(); g.arc(x, cy, rx, 0, 6.283); g.fill(); g.restore();
+    }
+    // granulation: dry paper tooth holding pigment
+    for (let i = 0; i < 1400; i++) {
+      const x = rnd(top[0][0], top[top.length - 1][0]);
+      const y = rnd(minY, bottomY);
+      g.fillStyle = ink(rnd(0.015, 0.07), cool);
+      g.beginPath(); g.arc(x, y, rnd(0.3, 1.2), 0, 6.283); g.fill();
+    }
+    // 披麻皴: short hemp-fibre strokes running down the slope, in clusters. They thin
+    // out with the wash below them, so no dark hairs float in the mist.
+    for (let i = 0; i < texture; i++) {
+      const tw = opt.texEnd ?? 0.95;
+      const t = rnd(0.03, tw);
+      const x = top[0][0] + (top[top.length - 1][0] - top[0][0]) * t;
+      const c = ridgeY(x, opt.base, opt.peaks);
+      const slope = (ridgeY(x + 8, opt.base, opt.peaks) - ridgeY(x - 8, opt.base, opt.peaks)) / 16;
+      const depth = rnd(4, 62);
+      const len = rnd(12, 38), drift = rnd(-9, 9);
+      const sx = x + rnd(-16, 16), sy = c + depth;
+      const dx = slope * len * 0.75 + drift;
+      const fade = Math.max(0.18, 1 - depth / 85);
+      brush([[sx, sy], [sx + dx * 0.45, sy + len * 0.55], [sx + dx, sy + len]],
+        { width: rnd(1.6, 3.4), tone: tone * rnd(0.42, 0.90) * fade, dry: rnd(0.40, 0.65), bristles: 3, load: 0.4, seed: i * 3.7 + n });
+    }
+    // a few short cross-strokes give the rock a fold
+    for (let i = 0; i < Math.round(texture * 0.16); i++) {
+      const x = rnd(top[0][0] + 20, top[top.length - 1][0] - 10);
+      const y = ridgeY(x, opt.base, opt.peaks) + rnd(30, 150);
+      brush([[x, y], [x + rnd(14, 34), y + rnd(-3, 5)]], { width: rnd(1.4, 3), tone: tone * 0.6, dry: rnd(0.45, 0.75), bristles: 2, seed: i + n });
+    }
+    g.restore();
+
+    // crest: the loaded dark edge, broken by dry paper
+    if (crest > 0) {
+      const segs = [];
+      let cur = [];
+      for (const p of top) {
+        const gate = vnoise(p[0] * 0.03, 2.2 + n, 6.7);
+        if (gate > 0.14) cur.push(p);
+        else if (cur.length > 3) { segs.push(cur); cur = []; }
+      }
+      if (cur.length > 2) segs.push(cur);
+      for (const s of segs) {
+        brush(s, { width: rnd(3.0, 5.2), tone: crest, dry: rnd(0.18, 0.42), bristles: 6, load: 0.95, seed: n + s.length });
+        if (rand() < 0.55) brush(s.map(([x, y]) => [x, y - rnd(1, 3)]), { width: rnd(1.2, 2.2), tone: crest * 0.45, dry: 0.7, bristles: 3, load: 0.5, seed: n + s.length + 9 });
+      }
+    }
+
+    // moss dots only on near ranges: they are the darkest marks in the frame
+    if (dots) {
+      const xr = top[0][0] + (top[top.length - 1][0] - top[0][0]) * (opt.dotEnd ?? 0.95);
+      for (let i = 0; i < dots; i++) {
+        const x = rnd(top[0][0] + 10, xr);
+        const y = ridgeY(x, opt.base, opt.peaks) + rnd(2, 34);
+        mossDot(x, y, Math.round(rnd(2, 6)), rnd(1.6, 3.4), TONE.jiao);
+      }
+    }
+  }
+
+  // ---------------------------------------------------------------- paint
+  drawPaper();
+
+  // far range: pale, soft, no texture
+  const farPeaks = [[210, 120, 250], [560, 92, 210], [800, 62, 160]];
+  const farTop = ridge(-40, 1320, 438, farPeaks);
+  mountain(farTop, { tone: TONE.qing * 0.72, cool: 0.8, bottomY: 640, blur: 1.4, base: 438, peaks: farPeaks, n: 1 });
+
+  // middle range: a slightly darker body, still mostly paper
+  const midPeaks = [[380, 150, 210], [700, 92, 150], [130, 70, 150]];
+  const midTop = ridge(-40, 1320, 470, midPeaks);
+  mountain(midTop, { tone: TONE.qing * 0.85, cool: 0.75, bottomY: 640, texture: 36, crest: 0, blur: 1.2, base: 470, peaks: midPeaks, n: 2 });
+
+  // near range: enters from the left edge, textured, its base dissolved in mist
+  const nearPeaks = [[40, 360, 180], [260, 130, 90], [430, 80, 60]];
+  const nearTop = ridge(-40, 600, 480, nearPeaks);
+  mountain(nearTop, { tone: TONE.dan * 1.05, cool: 0.42, bottomY: 660, texture: 260, texEnd: 0.64, crest: TONE.nong * 0.9, dots: 26, dotEnd: 0.62, base: 480, peaks: nearPeaks, n: 3 });
+
+  // mist bands: paper colour laid over the ink, so ranges dissolve into each other
+  function mist(y0, y1, a) {
+    const mg = g.createLinearGradient(0, y0, 0, y1);
+    mg.addColorStop(0, `rgba(${PAPER[0]},${PAPER[1]},${PAPER[2]},0)`);
+    mg.addColorStop(0.5, `rgba(${PAPER[0]},${PAPER[1]},${PAPER[2]},${a})`);
+    mg.addColorStop(1, `rgba(${PAPER[0]},${PAPER[1]},${PAPER[2]},0)`);
+    g.fillStyle = mg; g.fillRect(0, y0, W, y1 - y0);
+  }
+  mist(300, 470, 0.35);
+  mist(390, 580, 0.80);
+  // low mist over the water: hides the residue of the range bases and lets the
+  // shoreline exist only as a change in paper temperature
+  mist(490, 640, 0.55);
+  // a fog pocket swallows the near range's right end, so its edge never cuts the water
+  {
+    const fx = 590, fy = 520, fr = 230;
+    const fg = g.createRadialGradient(fx, fy, fr * 0.22, fx, fy, fr);
+    fg.addColorStop(0, `rgba(${PAPER[0]},${PAPER[1]},${PAPER[2]},0.58)`);
+    fg.addColorStop(1, `rgba(${PAPER[0]},${PAPER[1]},${PAPER[2]},0)`);
+    g.fillStyle = fg; g.beginPath(); g.arc(fx, fy, fr, 0, 6.283); g.fill();
+  }
+
+  // water is blank paper: a few dry streaks and open rings, nothing else
+  for (let i = 0; i < 9; i++) {
+    const y = rnd(548, 640), x0 = rnd(360, 820), len = rnd(120, 330);
+    const pts = [];
+    for (let x = x0; x <= x0 + len; x += 26) pts.push([x, y + 2.2 * Math.sin(x * 0.017 + i * 1.9) + 2 * (vnoise(x * 0.02, i, 3.3) - 0.5)]);
+    brush(pts, { width: rnd(1.2, 2.2), tone: TONE.dan * rnd(0.5, 0.85), dry: 0.85, bristles: 4, load: 0.2, seed: i + 40 });
+  }
+  const inkRing = (cx, cy, rx, ry, a, sd) => {
+    const pts = [];
+    for (let i = 0; i <= 44; i++) {
+      const th = (i / 44) * 6.283;
+      pts.push([cx + Math.cos(th) * rx + 1.5 * Math.sin(th * 3 + sd), cy + Math.sin(th) * ry]);
+    }
+    brush(pts, { width: 1.25, tone: a, dry: 0.55, bristles: 2, load: 0.25, seed: sd });
+  };
+  inkRing(930, 566, 54, 10, TONE.dan * 0.42, 21);
+  inkRing(934, 570, 82, 15, TONE.qing * 0.75, 22);
+  inkRing(772, 598, 38, 7, TONE.dan * 0.34, 23);
+  // Song parallel wave lines, dense only near the bottom edge
+  for (let i = 0; i < 8; i++) {
+    const y = 666 + i * 6.4 + rnd(-1.5, 1.5), x0 = 520 + rnd(-70, 70), len = 760 - i * 16 + rnd(-40, 40);
+    const pts = [];
+    for (let x = x0; x <= x0 + len; x += 26) pts.push([x, y + 2.4 * Math.sin(x * 0.018 + i * 1.4) + 4.5 * (vnoise(x * 0.007, i * 1.9, 8.1) - 0.5)]);
+    brush(pts, { width: rnd(1.1, 1.7), tone: TONE.dan * rnd(0.34, 0.55), dry: rnd(0.45, 0.7), bristles: 2, load: 0.3, seed: 70 + i });
+  }
+
+  // ---------------------------------------------------------------- boat + figure (xieyi)
+  // one pale body mass, two loaded strokes, burnt lines for limbs
+  g.save();
+  g.globalAlpha = 0.22;
+  g.fillStyle = ink(TONE.dan * 0.5, 0.6);
+  g.beginPath(); g.ellipse(892, 536, 96, 7, 0, 0, 6.283); g.fill();
+  g.restore();
+  // hull: two loaded strokes along its face, the lower one carrying the dark edge
+  brush([[810, 520], [848, 527], [892, 528], [934, 524]], { width: 4.6, tone: TONE.nong, dry: 0.12, bristles: 6, load: 0.95, seed: 101 });
+  brush([[818, 514], [860, 517], [910, 516]], { width: 2.6, tone: TONE.dan * 0.85, dry: 0.3, bristles: 4, load: 0.7, seed: 102 });
+  // pale hull body
+  g.save(); g.globalAlpha = 0.30; g.fillStyle = ink(TONE.dan * 0.6, 0.6);
+  g.beginPath(); g.moveTo(818, 515); g.quadraticCurveTo(870, 524, 930, 523); g.quadraticCurveTo(870, 520, 818, 515); g.fill(); g.restore();
+  // pole, burnt line, entering the water
+  brush([[872, 486], [906, 512], [938, 538]], { width: 2.0, tone: TONE.jiao, dry: 0.25, bristles: 3, load: 0.8, seed: 103 });
+  // figure: pale body wash, two loaded robe strokes, head, one arm
+  g.save(); g.globalAlpha = 0.34; g.fillStyle = ink(TONE.dan * 0.7, 0.5);
+  g.beginPath(); g.moveTo(864, 476); g.quadraticCurveTo(858, 500, 866, 517); g.lineTo(882, 517);
+  g.quadraticCurveTo(888, 498, 878, 476); g.closePath(); g.fill(); g.restore();
+  brush([[864, 478], [861, 500], [864, 515]], { width: 2.2, tone: TONE.jiao, dry: 0.18, bristles: 3, load: 0.9, seed: 104 });
+  brush([[878, 479], [881, 498], [880, 515]], { width: 1.8, tone: TONE.nong, dry: 0.25, bristles: 2, load: 0.75, seed: 105 });
+  brush([[868, 477], [874, 477]], { width: 1.4, tone: TONE.zhong, dry: 0.2, bristles: 2, seed: 106 });
+  g.fillStyle = ink(TONE.jiao, 0.1); g.beginPath(); g.arc(871, 472, 3.1, 0, 6.283); g.fill();
+  brush([[876, 486], [884, 494]], { width: 1.5, tone: TONE.jiao, dry: 0.2, bristles: 2, seed: 107 });
+  // the one vermilion accent: a small bundle at the bow, rhyming with the seal
+  g.save();
+  g.fillStyle = "rgba(176,46,34,0.92)";
+  g.beginPath(); g.ellipse(922, 517, 5.2, 4.2, -0.15, 0, 6.283); g.fill();
+  g.fillStyle = "rgba(140,32,24,0.30)";
+  g.beginPath(); g.ellipse(922, 522, 5.6, 1.6, 0, 0, 6.283); g.fill();
+  g.restore();
+
+  // ---------------------------------------------------------------- inscription + seal
+  // vertical column in the empty paper; ink-coloured, never red type
+  const text = "山遠墨未乾";
+  g.save();
+  g.textAlign = "center"; g.textBaseline = "alphabetic";
+  for (let i = 0; i < text.length; i++) {
+    g.save();
+    g.translate(1134 + rnd(-0.8, 0.8), 116 + i * 43);
+    g.rotate(rnd(-0.012, 0.012));
+    g.font = 'italic 36px "KaiTi","STKaiti","Kaiti SC","SimSun",serif';
+    g.fillStyle = ink(rnd(0.70, 0.84), 0.15);
+    g.fillText(text[i], 0, 0);
+    g.restore();
+  }
+  // a smaller side column, the way a colophon carries a second thought
+  const side = "無聲";
+  for (let i = 0; i < side.length; i++) {
+    g.font = 'italic 23px "KaiTi","STKaiti","Kaiti SC","SimSun",serif';
+    g.fillStyle = ink(rnd(0.58, 0.70), 0.2);
+    g.fillText(side[i], 1097, 200 + i * 27);
+  }
+  g.restore();
+
+  // 白文 seal: vermilion square, lines knocked out of it, ink-paste speckles
+  (function seal(cx, cy, size) {
+    const s = document.createElement("canvas"); s.width = size * 3; s.height = size * 3;
+    const q = s.getContext("2d");
+    q.translate(size * 1.5, size * 1.5);
+    const R = size * 0.52;
+    q.fillStyle = "#B02E22";
+    q.beginPath();
+    q.moveTo(-R, -R + rnd(-0.6, 0.6));
+    q.quadraticCurveTo(0, -R - 0.8, R, -R + rnd(-0.6, 0.6));
+    q.quadraticCurveTo(R + 0.9, 0, R - 0.4, R);
+    q.quadraticCurveTo(0, R + 0.9, -R + 0.4, R);
+    q.quadraticCurveTo(-R - 0.8, 0, -R, -R + rnd(-0.6, 0.6));
+    q.closePath(); q.fill();
+    // carved 山 as white lines: three uprights on a base
+    q.globalCompositeOperation = "destination-out";
+    q.strokeStyle = "rgba(0,0,0,0.96)"; q.lineCap = "square";
+    q.lineWidth = size * 0.145;
+    q.beginPath();
+    q.moveTo(-R * 0.54, -R * 0.46); q.lineTo(-R * 0.54, R * 0.50);
+    q.moveTo(0, -R * 0.46); q.lineTo(0, R * 0.50);
+    q.moveTo(R * 0.54, -R * 0.46); q.lineTo(R * 0.54, R * 0.50);
+    q.moveTo(-R * 0.72, R * 0.50); q.lineTo(R * 0.72, R * 0.50);
+    q.stroke();
+    // ink paste did not take evenly
+    for (let i = 0; i < 170; i++) {
+      q.fillStyle = `rgba(0,0,0,${rnd(0.15, 0.7)})`;
+      q.beginPath(); q.arc(rnd(-R, R), rnd(-R, R), rnd(0.15, 0.85), 0, 6.283); q.fill();
+    }
+    g.save(); g.translate(cx, cy); g.rotate(-0.03); g.globalAlpha = 0.90;
+    g.drawImage(s, -size * 1.5, -size * 1.5, size * 3, size * 3);
+    g.restore();
+  })(1122, 334, 34);
+
+  // ---------------------------------------------------------------- paper vignette
+  const vg = g.createRadialGradient(W * 0.48, H * 0.46, H * 0.32, W * 0.48, H * 0.46, H * 0.88);
+  vg.addColorStop(0, "rgba(92,74,50,0)");
+  vg.addColorStop(1, "rgba(92,74,50,0.10)");
+  g.fillStyle = vg; g.fillRect(0, 0, W, H);
+
+  // ---------------------------------------------------------------- film stage
+  const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById("c"), antialias: true, preserveDrawingBuffer: true });
+  renderer.setPixelRatio(1);
+  renderer.setSize(W, H, false);
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  renderer.toneMapping = THREE.NoToneMapping;
+
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0xf2ecde);
+  const camera = new THREE.OrthographicCamera(-6.4, 6.4, 3.6, -3.6, 0.1, 100);
+  camera.position.set(0, 0, 8);
+
+  const tex = new THREE.CanvasTexture(page);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.minFilter = THREE.LinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.generateMipmaps = false;
+  const print = new THREE.Mesh(
+    new THREE.PlaneGeometry(12.8, 7.2),
+    new THREE.MeshBasicMaterial({ map: tex, toneMapped: false, depthTest: false, depthWrite: false })
+  );
+  print.renderOrder = 2;
+  scene.add(print);
+
+  function finish() {
+    renderer.render(scene, camera);
+    const url = renderer.domElement.toDataURL("image/png");
+    const div = document.createElement("div");
+    div.id = "frame";
+    div.textContent = url;
+    document.body.appendChild(div);
+    const gl = renderer.getContext();
+    const bw = gl.drawingBufferWidth, bh = gl.drawingBufferHeight;
+    const buf = new Uint8Array(bw * bh * 4);
+    gl.readPixels(0, 0, bw, bh, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+    let sum = 0, clip = 0, dark = 0;
+    for (let i = 0; i < buf.length; i += 4) {
+      const lum = (0.2126 * buf[i] + 0.7152 * buf[i + 1] + 0.0722 * buf[i + 2]) / 255;
+      sum += lum;
+      if (buf[i] > 250 && buf[i + 1] > 250 && buf[i + 2] > 250) clip += 1;
+      if (lum < 8 / 255) dark += 1;
+    }
+    const n = bw * bh;
+    document.title = `t=${t} mean:${(sum / n).toFixed(4)} clip:${(clip / n).toFixed(4)} dark:${(dark / n).toFixed(4)}`;
+  }
+
+  new GLTFLoader().load(set, (gltf) => {
+    gltf.scene.traverse((o) => {
+      if (!o.isMesh) return;
+      o.material = new THREE.MeshBasicMaterial({ color: 0xf2ecde, depthWrite: false });
+      o.renderOrder = -10;
+    });
+    gltf.scene.position.z = -0.6;
+    scene.add(gltf.scene);
+    finish();
+  }, undefined, (err) => {
+    document.title = "LOAD FAILED: " + err.message;
+    document.body.insertAdjacentHTML("beforeend", `<pre id="err">${err.message}</pre>`);
+  });
+} else {
+const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById("c"), antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1);
+renderer.setSize(W, H, false);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.05;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x05060a);
+scene.fog = new THREE.FogExp2(0x05060a, 0.035);
+
+// A metal with no environment reflects nothing and renders black. This one line is
+// the difference between "brass ring" and "black ring".
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environmentIntensity = 0.35;
+
+const camera = new THREE.PerspectiveCamera(32, W / H, 0.1, 200);
+
+// A slow dolly: the shot is the move, not the object.
+const z = 13.0 - t * 0.55;
+const y = 2.2 + t * 0.06;
+camera.position.set(Math.sin(t * 0.05) * 0.6, y, z);
+camera.lookAt(0, 2.9, 0);
+
+// Cold ambient fill, one warm key from behind the monolith, one cool rim from camera-left.
+scene.add(new THREE.HemisphereLight(0x3b4a63, 0x141018, 0.9));
+
+const key = new THREE.DirectionalLight(0xffb070, 1.9);
+key.position.set(2.5, 7.5, -5.5);
+key.castShadow = true;
+key.shadow.mapSize.set(1024, 1024);
+key.shadow.camera.near = 1;
+key.shadow.camera.far = 40;
+key.shadow.camera.left = -12; key.shadow.camera.right = 12;
+key.shadow.camera.top = 12; key.shadow.camera.bottom = -12;
+key.shadow.bias = -0.0012;
+scene.add(key);
+
+const rim = new THREE.DirectionalLight(0x6fa8ff, 1.1);
+rim.position.set(-6, 4, 6);
+scene.add(rim);
+
+const bounce = new THREE.PointLight(0xff7a3c, 5, 18, 2);
+bounce.position.set(0, 1.4, 3.2);
+scene.add(bounce);
+
+new GLTFLoader().load(set, (gltf) => {
+  const stage = gltf.scene;
+  // Sculta exports Z-up, three.js is Y-up. Without this the floor stands up as a wall
+  // and fills the frame with one flat surface - a bug no error message reports.
+  stage.rotation.x = 0; // Sculta exports glTF Y-up: the set is already oriented.
+  stage.traverse((o) => {
+    if (!o.isMesh) return;
+    o.castShadow = true;
+    o.receiveShadow = true;
+    o.material.envMapIntensity = 1.0;
+  });
+  scene.add(stage);
+  renderer.render(scene, camera);
+  // Harvest the frame as a data URL: screenshots race the compositor, the canvas does not.
+  const url = renderer.domElement.toDataURL("image/png");
+  const div = document.createElement("div");
+  div.id = "frame";
+  div.textContent = url;
+  document.body.appendChild(div);
+  // Measure the frame from the drawing buffer, not from opinion: exposure errors are
+  // invisible in code and obvious in pixels. Reported through the title because a
+  // headless Chrome with --dump-dom has no other channel back.
+  const gl = renderer.getContext();
+  const bw = gl.drawingBufferWidth, bh = gl.drawingBufferHeight;
+  const buf = new Uint8Array(bw * bh * 4);
+  gl.readPixels(0, 0, bw, bh, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+  let sum = 0, clip = 0, dark = 0;
+  for (let i = 0; i < buf.length; i += 4) {
+    const lum = (0.2126 * buf[i] + 0.7152 * buf[i + 1] + 0.0722 * buf[i + 2]) / 255;
+    sum += lum;
+    if (buf[i] > 250 && buf[i + 1] > 250 && buf[i + 2] > 250) clip += 1;
+    if (lum < 8 / 255) dark += 1;
+  }
+  const n = bw * bh;
+  document.title = `t=${t} mean:${(sum / n).toFixed(4)} clip:${(clip / n).toFixed(4)} dark:${(dark / n).toFixed(4)}`;
+}, undefined, (err) => {
+  document.title = "LOAD FAILED: " + err.message;
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${err.message}</pre>`);
+});
+}
+</script></body></html>

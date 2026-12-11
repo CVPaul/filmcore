@@ -1,0 +1,653 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>html,body{margin:0;background:#000;overflow:hidden}canvas{display:block}</style>
+<script type="importmap">
+{ "imports": {
+  "three": "/three/build/three.module.js",
+  "three/addons/": "/three/addons/"
+} }
+</script>
+</head>
+<body><canvas id="c"></canvas>
+<script type="module">
+import * as THREE from "three";
+
+// ---------------------------------------------------------------------------
+// Circuit board, frame 0. The style is flat: a PCB seen from straight above.
+// Everything is painted 1:1 on a 2D canvas and shown through an orthographic
+// camera. The board is not a 3D set; Sculta holds only the physical slab.
+// Layers, bottom-up: laminate, copper pour with clearances, traces, gold,
+// silkscreen, light, then the screen-space pass (key, DOF, motes, vignette).
+// ---------------------------------------------------------------------------
+const W = 1280, H = 720, S = 2;
+window.addEventListener("error", (e) => {
+  document.title = "JS ERROR: " + (e.message || e.error);
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${e.message}</pre>`);
+});
+const p = new URLSearchParams(location.search);
+const t = Number(p.get("t") || 0);
+
+const LAM = "#05190F", POUR = "#1C6A44", RIM = "#4AA977", TRACE = "#31905F";
+const GOLD = "#D9B25B", GOLD_HI = "#F4DCA0", GOLD_DK = "#A87E33";
+const SILK = "#F2EEE1", HOLE = "#020B06";
+const MONO = 'Consolas, "Courier New", monospace';
+
+const cv = document.createElement("canvas");
+cv.width = W * S; cv.height = H * S;
+const g = cv.getContext("2d");
+g.scale(S, S);
+
+// deterministic randomness: one seed, the same board every run.
+let seed = 20261211;
+const rnd = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296);
+
+// ---- board footprint in the frame: bottom and right edges visible, two corners off
+const BX0 = -70, BY0 = -70, BX1 = 1195, BY1 = 640;
+
+function boardPath(c) {
+  const r = 20;
+  c.beginPath();
+  c.moveTo(BX0 + r, BY0);
+  c.arcTo(BX1, BY0, BX1, BY1, r);
+  c.arcTo(BX1, BY1, BX0, BY1, r);
+  c.arcTo(BX0, BY1, BX0, BY0, r);
+  c.arcTo(BX0, BY0, BX1, BY0, r);
+  c.closePath();
+}
+const rr = (c, x, y, w, h, r) => {
+  r = Math.min(r, w / 2, h / 2);
+  c.beginPath();
+  c.moveTo(x + r, y);
+  c.arcTo(x + w, y, x + w, y + h, r);
+  c.arcTo(x + w, y + h, x, y + h, r);
+  c.arcTo(x, y + h, x, y, r);
+  c.arcTo(x, y, x + w, y, r);
+  c.closePath();
+};
+function polyPath(c, pts, close = false) {
+  c.beginPath();
+  c.moveTo(pts[0][0], pts[0][1]);
+  for (let i = 1; i < pts.length; i++) c.lineTo(pts[i][0], pts[i][1]);
+  if (close) c.closePath();
+}
+function sample(pts, dist) {
+  let last = pts[0];
+  for (let i = 1; i < pts.length; i++) {
+    const a = pts[i - 1], b = pts[i];
+    const seg = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    if (dist <= seg) {
+      const k = dist / seg;
+      return [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k];
+    }
+    dist -= seg; last = b;
+  }
+  return last;
+}
+const pathLen = (pts) => pts.reduce((s, q, i) => i ? s + Math.hypot(q[0] - pts[i - 1][0], q[1] - pts[i - 1][1]) : 0, 0);
+
+// ---- 1. the desk the board sits on -----------------------------------------
+{
+  const bg = g.createLinearGradient(0, 0, W, H);
+  bg.addColorStop(0, "#0a0e0b"); bg.addColorStop(0.55, "#060907"); bg.addColorStop(1, "#0a0704");
+  g.fillStyle = bg; g.fillRect(0, 0, W, H);
+  // a soft warm window falling on the desk, bottom-right, just beyond the board
+  const wl = g.createLinearGradient(0, 0, W, H);
+  wl.addColorStop(0, "rgba(255,205,150,0)");
+  wl.addColorStop(0.75, "rgba(255,200,145,0.05)");
+  wl.addColorStop(1, "rgba(255,205,150,0.11)");
+  g.fillStyle = wl; g.fillRect(BX1, 0, W - BX1, H);
+  // the board's shadow on that desk
+  g.save();
+  g.shadowColor = "rgba(0,0,0,0.85)";
+  g.shadowBlur = 34; g.shadowOffsetX = 14; g.shadowOffsetY = 16;
+  boardPath(g); g.fillStyle = POUR; g.fill();
+  g.restore();
+}
+
+// ---- 2. laminate, solder mask, copper pour ---------------------------------
+g.save();
+boardPath(g); g.clip();
+
+g.fillStyle = POUR; g.fillRect(BX0, BY0, BX1 - BX0, BY1 - BY0);
+
+// glass-weave basket, two octaves so the texture never reads as one grid
+g.globalAlpha = 0.045; g.strokeStyle = "#9ee8bb"; g.lineWidth = 1;
+for (let x = BX0; x < BX1; x += 15) { g.beginPath(); g.moveTo(x, BY0); g.lineTo(x, BY1); g.stroke(); }
+for (let y = BY0; y < BY1; y += 15) { g.beginPath(); g.moveTo(BX0, y); g.lineTo(BX1, y); g.stroke(); }
+g.globalAlpha = 0.028;
+for (let x = BX0 + 7; x < BX1; x += 7.5) { g.beginPath(); g.moveTo(x, BY0); g.lineTo(x, BY1); g.stroke(); }
+g.globalAlpha = 1;
+
+// solder-mask mottling: only on the pour, never on silk or pads
+for (let i = 0; i < 2200; i++) {
+  const x = BX0 + rnd() * (BX1 - BX0), y = BY0 + rnd() * (BY1 - BY0);
+  const rad = 0.6 + rnd() * 7;
+  g.fillStyle = rnd() < 0.5 ? `rgba(255,255,255,${0.018 + rnd() * 0.03})` : `rgba(0,0,0,${0.03 + rnd() * 0.05})`;
+  g.beginPath(); g.arc(x, y, rad, 0, 7); g.fill();
+}
+
+// large keep-out lakes (bare laminate) that split the pour into regions.
+// rim pass then dark fill pass: every copper edge gets a bevelled lip.
+function lake(x, y, w, h, r) {
+  g.fillStyle = RIM; rr(g, x - 1.6, y - 1.6, w + 3.2, h + 3.2, r + 1.6); g.fill();
+  g.fillStyle = LAM; rr(g, x, y, w, h, r); g.fill();
+}
+lake(930, 222, 218, 216, 6);       // the module's keep-out island
+lake(15, 287, 74, 138, 7);         // connector keep-out
+lake(330, 366, 208, 118, 8);       // inductor keep-out
+lake(660, 236, 168, 158, 7);       // main IC keep-out
+lake(580, 144, 92, 160, 6);        // bulk caps keep-out
+// mounting hole: a round keep-out, not a black rectangle
+{
+  const x = 1140, y = 576;
+  g.fillStyle = RIM; g.beginPath(); g.arc(x, y, 37, 0, 7); g.fill();
+  g.fillStyle = LAM; g.beginPath(); g.arc(x, y, 35.4, 0, 7); g.fill();
+}
+
+// board edge: bare laminate margin under the router cut
+g.strokeStyle = LAM; g.lineWidth = 10; boardPath(g); g.stroke();
+g.strokeStyle = "#2B4A38"; g.lineWidth = 1.2; boardPath(g); g.stroke();
+g.restore(); // unclip
+
+// ---- 3. traces ------------------------------------------------------------
+// clearance channel (dark), then a rim on the pour side, then rim + fill.
+function trace(pts, w, clear = true) {
+  g.lineJoin = "round"; g.lineCap = "round";
+  g.strokeStyle = RIM; g.lineWidth = clear ? w + 12.4 : w + 2.4; polyPath(g, pts); g.stroke();
+  if (clear) { g.strokeStyle = LAM; g.lineWidth = w + 9.6; polyPath(g, pts); g.stroke(); }
+  g.strokeStyle = "#6FC79A"; g.lineWidth = w + 1.8; polyPath(g, pts); g.stroke();
+  g.strokeStyle = TRACE; g.lineWidth = w; polyPath(g, pts); g.stroke();
+}
+
+// power: connector -> choke -> main IC. Wide, eats its own clearance channel.
+const PWR = [[64, 344], [120, 344], [152, 376], [152, 404], [178, 430], [350, 430]];
+trace(PWR, 12);
+trace([[510, 430], [558, 430], [590, 398], [590, 360], [612, 338], [680, 338]], 9);
+// one thin trace crossing beneath as a second layer idiom: drawn as a dark
+// shadow gap under the wide trace is wrong on a board; instead it runs parallel.
+trace([[64, 306], [200, 306], [240, 266], [300, 266], [320, 246], [420, 246], [452, 214], [452, 134]], 2.6);
+
+// the differential pair into the module: one keep-out serves both
+g.lineJoin = "round"; g.lineCap = "round";
+g.strokeStyle = LAM; g.lineWidth = 34;
+polyPath(g, [[802, 311], [846, 311], [866, 331], [866, 333], [930, 333]]); g.stroke();
+polyPath(g, [[802, 333], [846, 333], [866, 353], [930, 353]]); g.stroke();
+trace([[802, 311], [846, 311], [866, 331], [866, 333], [930, 333]], 3.4, false);
+trace([[802, 333], [846, 333], [866, 353], [930, 353]], 3.4, false);
+
+// signal bundle: U1 -> out along the top -> module top edge
+trace([[760, 236], [760, 206], [796, 170], [1040, 170], [1040, 226]], 3.2);
+trace([[640, 290], [600, 290], [560, 330], [560, 470], [520, 510], [300, 510], [270, 540], [120, 540]], 2.6);
+trace([[120, 366], [120, 450], [90, 480], [90, 590]], 3.0);
+// ground stitching trace along the bottom
+trace([[120, 600], [880, 600], [900, 580], [1140, 580]], 4.2);
+// short stubs under the passives, each terminated in a via (a layer change,
+// not a line that stops in the air)
+for (const x of [150, 220]) {
+  trace([[x, 110], [x, 168]], 2.2);
+  via(x, 168 + 0, 2.6);
+}
+for (const x of [290, 360]) {
+  trace([[x, 132], [x, 168]], 2.2);
+  via(x, 168, 2.6);
+}
+trace([[438, 106], [420, 130], [420, 160]], 2.0);
+via(420, 160, 2.6);
+// a small part below the main IC, its pin going back to U1
+padRect(630, 430, 11, 15, false, 1.2);
+padRect(658, 430, 11, 15, false, 1.2);
+trace([[658, 430], [678, 430], [690, 418], [690, 384]], 2.2);
+via(690, 384, 2.6);
+
+// ---- 4. vias (stitching + fence), before traces above them are painted -----
+function via(x, y, r = 3.0) {
+  g.fillStyle = RIM; g.beginPath(); g.arc(x, y, r + 2.4, 0, 7); g.fill();
+  g.fillStyle = LAM; g.beginPath(); g.arc(x, y, r + 1.3, 0, 7); g.fill();
+  g.fillStyle = GOLD_DK; g.beginPath(); g.arc(x, y, r, 0, 7); g.fill();
+  g.fillStyle = GOLD; g.beginPath(); g.arc(x - 0.4, y - 0.4, r * 0.78, 0, 7); g.fill();
+  g.fillStyle = HOLE; g.beginPath(); g.arc(x, y, r * 0.40, 0, 7); g.fill();
+}
+const keep = [
+  [8, 282, 118, 146], [328, 360, 214, 128], [658, 232, 174, 166],
+  [578, 140, 96, 168], [928, 220, 222, 222], [1092, 528, 96, 96],
+  [130, 88, 420, 70], [438, 88, 90, 116], [610, 410, 100, 50],
+];
+const blocked = (x, y) => keep.some(([a, b, w, h]) => x > a && x < a + w && y > b && y < b + h);
+function stitch(x0, y0, x1, y1, sx, sy) {
+  for (let y = y0; y < y1; y += sy)
+    for (let x = x0; x < x1; x += sx)
+      if (!blocked(x, y)) via(x + (rnd() - 0.5) * 0.8, y + (rnd() - 0.5) * 0.8);
+}
+stitch(100, 476, 1160, 588, 30, 26);     // bottom field
+stitch(812, 60, 1150, 200, 30, 26);      // top-right field
+stitch(96, 616, 1080, 634, 34, 18);      // edge fence, bottom
+stitch(1170, 120, 1188, 500, 18, 34);    // edge fence, right
+// a via fence flanking the differential pair
+for (const x of [812, 836, 858]) { via(x, 296); via(x, 366); }
+
+// ---- 5. exposed metal: pads ------------------------------------------------
+function padRect(x, y, w, h, drill = true, r = 2.5) {
+  const cl = 3.2;
+  g.fillStyle = RIM; rr(g, x - w / 2 - cl - 1.2, y - h / 2 - cl - 1.2, w + 2 * cl + 2.4, h + 2 * cl + 2.4, r + cl + 1.2); g.fill();
+  g.fillStyle = LAM; rr(g, x - w / 2 - cl, y - h / 2 - cl, w + 2 * cl, h + 2 * cl, r + cl); g.fill();
+  const grad = g.createLinearGradient(0, y - h / 2, 0, y + h / 2);
+  grad.addColorStop(0, GOLD_HI); grad.addColorStop(0.42, GOLD); grad.addColorStop(1, GOLD_DK);
+  g.fillStyle = grad; rr(g, x - w / 2, y - h / 2, w, h, r); g.fill();
+  // sheen band on the top third, key light from upper left
+  g.save(); rr(g, x - w / 2, y - h / 2, w, h, r); g.clip();
+  g.fillStyle = "rgba(255,246,212,0.34)";
+  g.fillRect(x - w / 2, y - h / 2, w, h * 0.34);
+  g.restore();
+  if (drill && w > 9 && h > 9) {
+    g.fillStyle = HOLE;
+    g.beginPath(); g.ellipse(x, y + 0.6, w * 0.17, h * 0.17, 0, 0, 7); g.fill();
+  }
+}
+function padRound(x, y, r, drill = true) {
+  g.fillStyle = RIM; g.beginPath(); g.arc(x, y, r + 4.2, 0, 7); g.fill();
+  g.fillStyle = LAM; g.beginPath(); g.arc(x, y, r + 2.8, 0, 7); g.fill();
+  const grad = g.createLinearGradient(x, y - r, x, y + r);
+  grad.addColorStop(0, GOLD_HI); grad.addColorStop(0.45, GOLD); grad.addColorStop(1, GOLD_DK);
+  g.fillStyle = grad; g.beginPath(); g.arc(x, y, r, 0, 7); g.fill();
+  g.fillStyle = "rgba(255,246,212,0.34)";
+  g.beginPath(); g.arc(x, y - r * 0.42, r * 0.78, Math.PI, 2 * Math.PI); g.fill();
+  if (drill) {
+    g.fillStyle = HOLE; g.beginPath(); g.arc(x, y, r * 0.38, 0, 7); g.fill();
+  }
+}
+
+// PWR connector: three heavy tabs at the left edge
+for (const y of [306, 344, 382]) padRect(44, y, 44, 24, false, 2);
+// choke L1: the one bare-copper accent on the board. Salmon, brushed, no mask.
+function copperPad(x, y, w, h) {
+  const cl = 3.2;
+  g.fillStyle = RIM; rr(g, x - w / 2 - cl - 1.2, y - h / 2 - cl - 1.2, w + 2 * cl + 2.4, h + 2 * cl + 2.4, 3 + cl + 1.2); g.fill();
+  g.fillStyle = LAM; rr(g, x - w / 2 - cl, y - h / 2 - cl, w + 2 * cl, h + 2 * cl, 3 + cl); g.fill();
+  const grad = g.createLinearGradient(0, y - h / 2, 0, y + h / 2);
+  grad.addColorStop(0, "#E7A476"); grad.addColorStop(0.45, "#C97C4E"); grad.addColorStop(1, "#9E5C36");
+  g.fillStyle = grad; rr(g, x - w / 2, y - h / 2, w, h, 3); g.fill();
+  g.save(); rr(g, x - w / 2, y - h / 2, w, h, 3); g.clip();
+  for (let i = 0; i < 9; i++) {
+    const px = x - w / 2 + 3 + i * (w - 6) / 8;
+    g.strokeStyle = i % 2 ? "rgba(255,226,196,0.13)" : "rgba(90,40,20,0.14)";
+    g.lineWidth = 1.1; g.beginPath(); g.moveTo(px, y - h / 2); g.lineTo(px, y + h / 2); g.stroke();
+  }
+  g.fillStyle = "rgba(255,236,210,0.20)";
+  g.fillRect(x - w / 2, y - h / 2, w, h * 0.28);
+  g.restore();
+}
+copperPad(350, 430, 34, 66);
+copperPad(510, 430, 34, 66);
+// bulk caps C1..C3: two big pads each, body silk between
+const caps = [[170, "C1"], [214, "C2"], [258, "C3"]];
+for (const [y] of caps) {
+  padRect(602, y, 24, 32, false, 2);
+  padRect(642, y, 24, 32, false, 2);
+}
+// QFN U1: 9 pads per side, an exposed pad in the middle
+for (let i = 0; i < 9; i++) {
+  const o = -44 + i * 11;
+  padRect(740 + o, 253, 7, 17, false, 1);
+  padRect(740 + o, 367, 7, 17, false, 1);
+  padRect(681, 310 + o, 17, 7, false, 1);
+  padRect(799, 310 + o, 17, 7, false, 1);
+}
+g.fillStyle = LAM; rr(g, 726, 296, 28, 28, 3); g.fill();
+g.fillStyle = GOLD_DK; rr(g, 728, 298, 24, 24, 2); g.fill();
+// passives, top band: two pads each
+const passives = [
+  [150, 110, "R1", 1], [220, 110, "R2", 1], [290, 110, "R3", 0], [360, 110, "R4", 0],
+];
+for (const [x, y, name, horiz] of passives) {
+  if (horiz) { padRect(x - 14, y, 11, 15, false, 1); padRect(x + 14, y, 11, 15, false, 1); }
+  else { padRect(x, y - 14, 15, 11, false, 1); padRect(x, y + 14, 15, 11, false, 1); }
+}
+// small SOT U2
+padRect(438, 100, 10, 12, false, 1);
+padRect(468, 100, 10, 12, false, 1);
+padRect(453, 128, 12, 10, false, 1);
+// module MOD-B: castellated pads around the daughterboard footprint
+const MOD = { x: 930, y: 222, w: 218, h: 216 };
+for (let i = 0; i < 8; i++) {
+  const x = 952 + i * 23;
+  padRect(x, 234, 11, 12, false, 1);
+  padRect(x, 426, 11, 12, false, 1);
+}
+for (const y of [267, 289, 311, 333, 355, 377, 399, 421]) {
+  padRect(942, y, 12, 11, false, 1);
+  padRect(1136, y, 12, 11, false, 1);
+}
+// inside the module: its own smaller board, same language at a finer pitch
+function padMini(x, y, w, h) {
+  g.fillStyle = RIM; rr(g, x - w / 2 - 1.6, y - h / 2 - 1.6, w + 3.2, h + 3.2, 1); g.fill();
+  g.fillStyle = LAM; rr(g, x - w / 2 - 0.8, y - h / 2 - 0.8, w + 1.6, h + 1.6, 1); g.fill();
+  const gr = g.createLinearGradient(0, y - h / 2, 0, y + h / 2);
+  gr.addColorStop(0, GOLD_HI); gr.addColorStop(0.5, GOLD); gr.addColorStop(1, GOLD_DK);
+  g.fillStyle = gr; rr(g, x - w / 2, y - h / 2, w, h, 1); g.fill();
+}
+for (let i = 0; i < 6; i++) {
+  const x = 975 + i * 24;
+  for (const y of [276, 300, 324, 348, 372, 396]) {
+    if (rnd() < 0.34) continue;
+    via(x, y, 1.5);
+  }
+}
+for (let i = 0; i < 5; i++) {
+  trace([[966, 262 + i * 6], [1010 + i * 9, 262 + i * 6], [1018 + i * 9, 270 + i * 6]], 1.3, false);
+  via(1018 + i * 9, 270 + i * 6, 1.4);
+}
+padRect(980, 288, 18, 12, false, 1);
+padRect(1046, 288, 18, 12, false, 1);
+// a second, smaller IC inside the module: the same QFN idiom at quarter scale
+for (let i = 0; i < 5; i++) {
+  const o = -12 + i * 6;
+  padMini(1042 + o, 312, 4, 9); padMini(1042 + o, 356, 4, 9);
+  padMini(1020, 334 + o, 9, 4); padMini(1064, 334 + o, 9, 4);
+}
+g.fillStyle = LAM; rr(g, 1031, 323, 22, 22, 1.5); g.fill();
+g.fillStyle = GOLD_DK; rr(g, 1032, 324, 20, 20, 1); g.fill();
+trace([[1020, 334], [1002, 334], [992, 324], [992, 302]], 1.2, false);
+trace([[1064, 334], [1092, 334], [1104, 348], [1104, 386]], 1.2, false);
+// fiducials
+for (const [x, y] of [[62, 66], [1100, 78]]) {
+  g.fillStyle = LAM; g.beginPath(); g.arc(x, y, 10, 0, 7); g.fill();
+  g.fillStyle = GOLD; g.beginPath(); g.arc(x, y, 6, 0, 7); g.fill();
+  g.fillStyle = "rgba(255,246,212,0.3)"; g.beginPath(); g.arc(x - 1.5, y - 1.5, 4.4, 0, 7); g.fill();
+}
+// mounting hole, bottom-right corner: plated barrel + bare laminate around it
+{
+  const x = 1140, y = 576;
+  g.fillStyle = RIM; g.beginPath(); g.arc(x, y, 24, 0, 7); g.fill();
+  g.fillStyle = LAM; g.beginPath(); g.arc(x, y, 22, 0, 7); g.fill();
+  g.strokeStyle = GOLD; g.lineWidth = 4; g.beginPath(); g.arc(x, y, 17, 0, 7); g.stroke();
+  g.strokeStyle = "rgba(255,246,212,0.45)"; g.lineWidth = 1.4;
+  g.beginPath(); g.arc(x, y, 17, Math.PI * 0.9, Math.PI * 1.6); g.stroke();
+  g.fillStyle = HOLE; g.beginPath(); g.arc(x, y, 13, 0, 7); g.fill();
+}
+
+// ---- 6. silkscreen, on its own sheet so it can be pinhole-textured ---------
+const sk = document.createElement("canvas");
+sk.width = W * S; sk.height = H * S;
+const k = sk.getContext("2d");
+k.scale(S, S);
+k.strokeStyle = SILK; k.fillStyle = SILK;
+k.lineCap = "round"; k.lineJoin = "round";
+
+function sline(x1, y1, x2, y2, w = 1.1) { k.lineWidth = w; k.beginPath(); k.moveTo(x1, y1); k.lineTo(x2, y2); k.stroke(); }
+function srect(x, y, w, h, r = 0, lw = 1.1) { k.lineWidth = lw; rr(k, x, y, w, h, r); k.stroke(); }
+function stext(str, x, y, size = 12, weight = 600, align = "left", alpha = 0.94) {
+  k.globalAlpha = alpha; k.font = `${weight} ${size}px ${MONO}`;
+  k.textAlign = align; k.textBaseline = "middle"; k.fillText(str, x, y); k.globalAlpha = 1;
+}
+// connector
+srect(12, 288, 72, 112, 2);
+stext("PWR IN", 14, 414, 13);
+stext("12V", 14, 430, 11, 500, "left", 0.8);
+stext("J1", 14, 278, 10, 500, "left", 0.7);
+// choke
+srect(368, 386, 128, 88, 3);
+sline(386, 404, 386, 456, 0.9); sline(478, 404, 478, 456, 0.9);
+stext("L1", 380, 492, 13);
+stext("4.7uH", 420, 492, 11, 500, "left", 0.8);
+// bulk caps: outline, polarity bar, designators
+for (const [i, y] of [170, 214, 258].entries()) {
+  srect(584, y - 22, 72, 44, 2);
+  sline(584, y - 16, 604, y - 16, 2.0);
+  stext("+", 581, y - 10, 11, 700, "right");
+  stext("C" + (i + 1), 578, y + 2, 11, 600, "right");
+}
+// main IC
+srect(692, 262, 96, 96, 2);
+// pin-1 chamfer and dot
+k.lineWidth = 1.6; k.beginPath(); k.moveTo(692, 276); k.lineTo(706, 262); k.lineTo(692, 262); k.closePath(); k.stroke();
+k.beginPath(); k.arc(704, 274, 2.2, 0, 7); k.fill();
+stext("U1", 740, 330, 15, 700, "center");
+stext("CORE", 740, 346, 9.5, 500, "center", 0.82);
+// passives
+for (const [x, y, name, horiz] of passives) {
+  if (horiz) srect(x - 22, y - 10, 44, 20, 1); else srect(x - 10, y - 22, 20, 44, 1);
+  stext(name, x, y + (horiz ? 26 : 32), 11, 600, "center", 0.82);
+}
+srect(430, 92, 46, 42, 1); stext("U2", 453, 148, 11, 600, "center", 0.82);
+// small part below U1
+srect(616, 417, 66, 26, 1);
+stext("R5", 644, 456, 11, 600, "center", 0.82);
+// module
+srect(MOD.x + 10, MOD.y + 10, MOD.w - 20, MOD.h - 20, 2, 1.3);
+sline(MOD.x + 10, MOD.y + 10, MOD.x + 22, MOD.y + 10, 2);
+sline(MOD.x + 10, MOD.y + 10, MOD.x + 10, MOD.y + 22, 2);
+stext("MOD-B", 962, 412, 15, 700);
+stext("3V3", 1124, 412, 11, 500, "right", 0.82);
+stext("BUS", 962, 396, 9, 500, "left", 0.62);
+stext("U7", 1042, 368, 7.5, 500, "center", 0.72);
+stext("C9", 1006, 300, 7.5, 500, "center", 0.72);
+// differential pair labels and trace names
+stext("GND", 884, 586, 11, 600, "left", 0.7);
+// board marking
+stext("CORE BUS", 34, 596, 22, 700);
+stext("REV 0.3", 36, 618, 10, 500, "left", 0.78);
+stext("SN 0417", 118, 618, 10, 500, "left", 0.66);
+stext("SENSE", 110, 74, 11, 600);
+stext("PWR", 44, 466, 9, 500, "left", 0.6);
+stext("TP1", 78, 66, 9, 500, "left", 0.62);
+// direction/arrow on the power trace, a standard board idiom
+k.lineWidth = 1.2;
+k.beginPath(); k.moveTo(112, 330); k.lineTo(128, 344); k.lineTo(112, 358); k.stroke();
+// pinhole texture: silkscreen is never a solid sheet
+k.globalCompositeOperation = "destination-out";
+for (let i = 0; i < 4000; i++) {
+  const x = BX0 + rnd() * (BX1 - BX0), y = BY0 + rnd() * (BY1 - BY0);
+  k.globalAlpha = 0.5 + rnd() * 0.45;
+  k.beginPath(); k.arc(x, y, 0.28 + rnd() * 0.55, 0, 7); k.fill();
+}
+k.globalCompositeOperation = "source-over"; k.globalAlpha = 1;
+
+g.save(); g.filter = "blur(0.3px)"; g.globalAlpha = 0.98;
+g.drawImage(sk, 0, 0, W, H); g.restore();
+
+// ---- 7. light: what flows, runs on the copper ------------------------------
+const lc = document.createElement("canvas");
+lc.width = W * S; lc.height = H * S;
+const l = lc.getContext("2d");
+l.scale(S, S);
+l.globalCompositeOperation = "lighter";
+
+function comet(pts, at, col, core, len = 88, rmax = 4.6) {
+  const L = pathLen(pts);
+  const N = 30;
+  for (let i = 0; i < N; i++) {
+    const f = i / (N - 1);
+    const d = at - len * (1 - f);
+    if (d < 0) continue;
+    const q = sample(pts, Math.min(d, L));
+    const a = Math.pow(f, 2.1);
+    l.globalAlpha = a * 0.5;
+    l.fillStyle = col;
+    l.beginPath(); l.arc(q[0], q[1], rmax * (0.35 + f * 0.8) + 4, 0, 7); l.fill();
+    l.globalAlpha = a;
+    l.fillStyle = col;
+    l.beginPath(); l.arc(q[0], q[1], rmax * (0.3 + f * 0.7), 0, 7); l.fill();
+  }
+  const head = sample(pts, Math.min(at, L));
+  const halo = l.createRadialGradient(head[0], head[1], 0, head[0], head[1], rmax * 7);
+  halo.addColorStop(0, col); halo.addColorStop(0.22, col); halo.addColorStop(1, "rgba(0,0,0,0)");
+  l.globalAlpha = 0.24; l.fillStyle = halo;
+  l.beginPath(); l.arc(head[0], head[1], rmax * 7, 0, 7); l.fill();
+  l.globalAlpha = 1; l.fillStyle = core;
+  l.beginPath(); l.arc(head[0], head[1], rmax * 0.55, 0, 7); l.fill();
+}
+const AMBER = "rgba(255,190,84,1)", AMBER_CORE = "rgba(255,250,232,1)";
+const CYAN = "rgba(150,232,240,1)", CYAN_CORE = "rgba(240,253,255,1)";
+
+// current in the copper: one pulse before the choke, one at the IC
+comet(PWR, 238, AMBER, AMBER_CORE, 96, 4.4);
+comet([[510, 430], [558, 430], [590, 398], [590, 360], [612, 338], [680, 338]], 176, AMBER, AMBER_CORE, 74, 3.2);
+// two lit pads on U1
+for (const [x, y] of [[681, 310], [681, 332]]) {
+  const halo = l.createRadialGradient(x, y, 0, x, y, 26);
+  halo.addColorStop(0, "rgba(255,214,140,0.9)"); halo.addColorStop(0.3, "rgba(255,190,84,0.5)"); halo.addColorStop(1, "rgba(0,0,0,0)");
+  l.fillStyle = halo; l.beginPath(); l.arc(x, y, 26, 0, 7); l.fill();
+}
+// data in the pair: one cyan pulse, short and precise
+comet([[802, 311], [846, 311], [866, 331], [866, 333], [930, 333]], 100, CYAN, CYAN_CORE, 62, 1.7);
+// a short stream of dashes on the long signal trace
+for (let i = 0; i < 3; i++) {
+  const x = 880 + i * 46;
+  l.globalAlpha = 0.75; l.fillStyle = CYAN;
+  l.beginPath(); l.ellipse(x, 170, 10, 2.2, 0, 0, 7); l.fill();
+  l.globalAlpha = 0.25;
+  l.beginPath(); l.ellipse(x, 170, 16, 5, 0, 0, 7); l.fill();
+}
+l.globalAlpha = 1;
+// module's 3V3 already lit
+{
+  const x = 1136, y = 340;
+  const halo = l.createRadialGradient(x, y, 0, x, y, 20);
+  halo.addColorStop(0, "rgba(190,240,250,0.85)"); halo.addColorStop(0.35, "rgba(150,232,240,0.35)"); halo.addColorStop(1, "rgba(0,0,0,0)");
+  l.fillStyle = halo; l.beginPath(); l.arc(x, y, 20, 0, 7); l.fill();
+}
+// a lit via or two in the stitching field reads as a monitor lamp
+for (const [x, y] of [[430, 530], [760, 552]]) {
+  const halo = l.createRadialGradient(x, y, 0, x, y, 12);
+  halo.addColorStop(0, "rgba(255,210,140,0.55)"); halo.addColorStop(1, "rgba(0,0,0,0)");
+  l.fillStyle = halo; l.beginPath(); l.arc(x, y, 12, 0, 7); l.fill();
+}
+
+// additive composite: two blurs under one sharp copy
+function addLayer(src, blur, alpha) {
+  const tc = document.createElement("canvas");
+  tc.width = cv.width; tc.height = cv.height;
+  const c = tc.getContext("2d");
+  if (blur) c.filter = `blur(${blur}px)`;
+  c.drawImage(src, 0, 0);
+  g.save(); g.setTransform(1, 0, 0, 1, 0, 0);
+  g.globalCompositeOperation = "lighter"; g.globalAlpha = alpha;
+  g.drawImage(tc, 0, 0); g.restore();
+}
+addLayer(lc, 44, 0.85);
+addLayer(lc, 10, 0.9);
+addLayer(lc, 0, 1);
+
+// ---- 8. screen space: key, depth of field, motes, vignette -----------------
+// warm key from the upper left, a soft parallelogram of window on the board
+{
+  const key = g.createRadialGradient(250, -60, 40, 250, -60, 960);
+  key.addColorStop(0, "rgba(255,214,160,0.13)");
+  key.addColorStop(0.45, "rgba(255,200,140,0.045)");
+  key.addColorStop(1, "rgba(255,190,120,0)");
+  g.save(); g.globalCompositeOperation = "screen";
+  g.fillStyle = key; g.fillRect(0, 0, W, H);
+  // faint mullion shadow in the light, upper left
+  g.globalAlpha = 0.10; g.fillStyle = "#000";
+  g.fillRect(330, 0, 10, 240);
+  g.restore();
+}
+
+// shallow depth of field: a blurred copy, faded in at the top and bottom bands
+{
+  const bl = document.createElement("canvas");
+  bl.width = cv.width; bl.height = cv.height;
+  const bc = bl.getContext("2d");
+  bc.filter = `blur(${7 * S}px)`; bc.drawImage(cv, 0, 0);
+  const mask = document.createElement("canvas");
+  mask.width = cv.width; mask.height = cv.height;
+  const mc = mask.getContext("2d");
+  mc.drawImage(bl, 0, 0);
+  mc.globalCompositeOperation = "destination-in";
+  const grad = mc.createLinearGradient(0, 0, 0, mask.height);
+  grad.addColorStop(0, "rgba(0,0,0,1)");
+  grad.addColorStop(0.16, "rgba(0,0,0,0)");
+  grad.addColorStop(0.78, "rgba(0,0,0,0)");
+  grad.addColorStop(1, "rgba(0,0,0,0.95)");
+  mc.fillStyle = grad; mc.fillRect(0, 0, mask.width, mask.height);
+  g.save(); g.setTransform(1, 0, 0, 1, 0, 0); g.drawImage(mask, 0, 0); g.restore();
+}
+
+// out-of-focus motes in front of the board
+{
+  g.save(); g.globalCompositeOperation = "lighter";
+  const motes = [
+    [92, 96, 26, "255,205,150", 0.055], [214, 40, 16, "255,220,170", 0.07],
+    [32, 262, 34, "255,200,140", 0.045], [356, 30, 11, "255,240,210", 0.08],
+    [1088, 150, 18, "180,240,246", 0.05], [870, 92, 12, "255,220,170", 0.055],
+    [1190, 300, 22, "255,205,150", 0.04], [520, 660, 20, "255,200,140", 0.04],
+  ];
+  for (const [x, y, r, col, a] of motes) {
+    const grd = g.createRadialGradient(x, y, r * 0.25, x, y, r);
+    grd.addColorStop(0, `rgba(${col},${a})`);
+    grd.addColorStop(0.7, `rgba(${col},${a * 0.55})`);
+    grd.addColorStop(1, `rgba(${col},0)`);
+    g.fillStyle = grd; g.beginPath(); g.arc(x, y, r, 0, 7); g.fill();
+    g.strokeStyle = `rgba(${col},${a * 0.35})`; g.lineWidth = 1;
+    g.beginPath(); g.arc(x, y, r * 0.72, 0, 7); g.stroke();
+  }
+  g.restore();
+}
+
+// vignette
+{
+  const v = g.createRadialGradient(W * 0.46, H * 0.44, H * 0.22, W * 0.46, H * 0.44, H * 0.92);
+  v.addColorStop(0, "rgba(0,0,0,0)");
+  v.addColorStop(0.72, "rgba(0,0,0,0.10)");
+  v.addColorStop(1, "rgba(0,0,0,0.52)");
+  g.fillStyle = v; g.fillRect(0, 0, W, H);
+}
+
+// film grain (mux would add this; we bake it so the still carries it)
+{
+  const nw = 640, nh = 360;
+  const nc = document.createElement("canvas"); nc.width = nw; nc.height = nh;
+  const nx = nc.getContext("2d");
+  const img = nx.createImageData(nw, nh);
+  for (let i = 0; i < img.data.length; i += 4) {
+    const v = 90 + rnd() * 76;
+    img.data[i] = img.data[i + 1] = img.data[i + 2] = v;
+    img.data[i + 3] = 26;
+  }
+  nx.putImageData(img, 0, 0);
+  g.save(); g.globalCompositeOperation = "overlay"; g.globalAlpha = 0.20;
+  g.imageSmoothingEnabled = true; g.drawImage(nc, 0, 0, W, H); g.restore();
+}
+
+// ---- 9. show the canvas through an orthographic camera, 1:1 ----------------
+const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById("c"), antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1);
+renderer.setSize(W, H, false);
+renderer.toneMapping = THREE.NoToneMapping;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+const tex = new THREE.CanvasTexture(cv);
+tex.colorSpace = THREE.SRGBColorSpace;
+tex.minFilter = THREE.LinearFilter;
+tex.magFilter = THREE.LinearFilter;
+tex.generateMipmaps = false;
+const scene = new THREE.Scene();
+const quad = new THREE.Mesh(
+  new THREE.PlaneGeometry(2, 2),
+  new THREE.MeshBasicMaterial({ map: tex, toneMapped: false, depthTest: false })
+);
+quad.frustumCulled = false;
+scene.add(quad);
+const cam = new THREE.OrthographicCamera(-1, 1, 1, -1, -1, 1);
+renderer.render(scene, cam);
+
+// Harvest the frame as a data URL and measure it from the drawing buffer.
+const url = renderer.domElement.toDataURL("image/png");
+const div = document.createElement("div");
+div.id = "frame";
+div.textContent = url;
+document.body.appendChild(div);
+const gl = renderer.getContext();
+const bw = gl.drawingBufferWidth, bh = gl.drawingBufferHeight;
+const buf = new Uint8Array(bw * bh * 4);
+gl.readPixels(0, 0, bw, bh, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+let sum = 0, clip = 0, dark = 0;
+for (let i = 0; i < buf.length; i += 4) {
+  const lum = (0.2126 * buf[i] + 0.7152 * buf[i + 1] + 0.0722 * buf[i + 2]) / 255;
+  sum += lum;
+  if (buf[i] > 250 && buf[i + 1] > 250 && buf[i + 2] > 250) clip += 1;
+  if (lum < 8 / 255) dark += 1;
+}
+const n = bw * bh;
+document.title = `t=${t} mean:${(sum / n).toFixed(4)} clip:${(clip / n).toFixed(4)} dark:${(dark / n).toFixed(4)}`;
+</script></body></html>

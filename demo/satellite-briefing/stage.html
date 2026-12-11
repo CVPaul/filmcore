@@ -1,0 +1,418 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>html,body{margin:0;background:#05080A;overflow:hidden}canvas{display:block}</style>
+</head>
+<body><canvas id="c" width="1280" height="720"></canvas>
+<script type="module">
+// ---------------------------------------------------------------------------
+// Satellite Briefing, frame 0. The style is two-dimensional: a grey nadir plate
+// with an analyst's hairlines over it. So the picture is drawn 1:1 in Canvas2D.
+// The plate is generated per pixel (no image assets): a reservoir drawn down
+// from its 2019 level, farmland, a dam at the south shore, one highway. All the
+// marks are measured against the same water field that paints the ground, so
+// the range line starts on the shore it claims and ends on the blue 2019 line.
+// The pipe declares the same 24 km datum and the same dam in Sculta.
+// ---------------------------------------------------------------------------
+window.addEventListener("error", (e) => {
+  document.title = "JS ERROR: " + (e.message || e.error);
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${e.message}</pre>`);
+});
+
+const W = 1280, H = 720, PP = W / 12000;     // 0.1067 px per metre
+const WHITE = "#F2F5F6", AMBER = "#FFBE55", MAPBLUE = "#3E78C8";
+const HAN = '"Microsoft YaHei","Noto Sans SC",sans-serif';
+const MONO = '"Consolas","IBM Plex Mono",monospace';
+const COND = '"Arial Narrow","Bahnschrift Light Condensed",sans-serif';
+const SERIF = '"Georgia","SimSun",serif';
+
+const clamp = (v, a = 0, b = 1) => v < a ? a : v > b ? b : v;
+const mix = (a, b, t) => a + (b - a) * t;
+const sstep = (a, b, x) => { const t = clamp((x - a) / (b - a)); return t * t * (3 - 2 * t); };
+const RAD = Math.PI / 180;
+
+// Deterministic integer hash: no Math.sin, so the plate is the same every run.
+function hash2(x, y) {
+  let h = Math.imul(x | 0, 374761393) + Math.imul(y | 0, 668265263) | 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  h ^= h >>> 16;
+  return (h >>> 0) / 4294967296;
+}
+function vnoise(x, y) {
+  const xi = Math.floor(x), yi = Math.floor(y);
+  const xf = x - xi, yf = y - yi;
+  const u = xf * xf * (3 - 2 * xf), v = yf * yf * (3 - 2 * yf);
+  const a = hash2(xi, yi), b = hash2(xi + 1, yi), c = hash2(xi, yi + 1), d = hash2(xi + 1, yi + 1);
+  return mix(mix(a, b, u), mix(c, d, u), v);
+}
+function fbm(x, y, o) {
+  let s = 0, a = 0.5, f = 1, n = 0;
+  for (let i = 0; i < o; i++) { s += a * vnoise(x * f, y * f); n += a; f *= 2.03; a *= 0.5; }
+  return s / n;
+}
+
+// --- the water field -------------------------------------------------------
+// Three overlapping lobes make an irregular reservoir. k scales the body about
+// its centres: k=1 is the water now, k=1.48 is the 2019 shoreline. The shore
+// noise is one field for both, so the blue line is the same coast, higher.
+const LOBES = [
+  { cx: -1750, cy: 250, rx: 2550, ry: 1950, rot: -13 },
+  { cx: -4300, cy: 750, rx: 1900, ry: 1350, rot: 22 },
+  { cx: -2700, cy: -450, rx: 1500, ry: 1050, rot: 8 },
+].map((L) => ({ ...L, ca: Math.cos(L.rot * RAD), sa: Math.sin(L.rot * RAD) }));
+
+const shoreNoise = (E, N) =>
+  (fbm(E * 0.00065 + 11.3, N * 0.00065 + 4.7, 3) - 0.5) * 0.030 +
+  (fbm(E * 0.0045, N * 0.0045, 2) - 0.5) * 0.013 +
+  (vnoise(E * 0.012, N * 0.012) - 0.5) * 0.005;
+
+function waterD(E, N, k, sn) {
+  let best = 1e9;
+  for (const L of LOBES) {
+    const dx = E - L.cx, dy = N - L.cy;
+    const qx = (L.ca * dx + L.sa * dy) / (L.rx * k);
+    const qy = (-L.sa * dx + L.ca * dy) / (L.ry * k);
+    const d = Math.hypot(qx, qy) - 1;
+    if (d < best) best = d;
+  }
+  best += sn;
+  // the dam holds the water: nothing south of its crest
+  if (E > -3100 && E < -800 && N < -1758) best = Math.max(best, 0.004 + (-1758 - N) * 0.0006);
+  return best;
+}
+
+function edgeAlong(th, k) {
+  const ca = Math.cos(th * RAD), sa = Math.sin(th * RAD);
+  let lo = 0, hi = 9000;
+  for (let i = 0; i < 36; i++) {
+    const m = (lo + hi) * 0.5;
+    if (waterD(-1750 + ca * m, 250 + sa * m, k, shoreNoise(-1750 + ca * m, 250 + sa * m)) < 0) lo = m; else hi = m;
+  }
+  return [-1750 + ca * lo, 250 + sa * lo];
+}
+const A = edgeAlong(-10, 1.0);          // current shore, locked on
+const B = edgeAlong(-10, 1.48);         // 2019 shoreline
+const gapM = Math.hypot(B[0] - A[0], B[1] - A[1]);
+const sxy = (E, N) => [W / 2 + E * PP, H / 2 - N * PP];
+const [Ax, Ay] = sxy(A[0], A[1]);
+const [Bx, By] = sxy(B[0], B[1]);
+
+// --- the plate, per pixel --------------------------------------------------
+const plate = document.createElement("canvas");
+plate.width = W; plate.height = H;
+const pg = plate.getContext("2d");
+const img = pg.createImageData(W, H);
+const px = img.data;
+
+const HWY = [[-6500, -3300], [-2400, -2600], [1500, -2700], [4000, -1800], [6600, -400]];
+const PIVOTS = [[3600, -1500, 210], [5400, -1800, 190], [1900, -2600, 150]];
+function distSeg(E, N, a, b) {
+  const vx = b[0] - a[0], vy = b[1] - a[1];
+  const t = clamp(((E - a[0]) * vx + (N - a[1]) * vy) / (vx * vx + vy * vy));
+  return Math.hypot(E - (a[0] + vx * t), N - (a[1] + vy * t));
+}
+
+for (let y = 0; y < H; y++) {
+  const N = (H / 2 - (y + 0.5)) / PP;
+  for (let x = 0; x < W; x++) {
+    const E = (x + 0.5 - W / 2) / PP;
+    const sn = shoreNoise(E, N);
+    const wd = waterD(E, N, 1.0, sn);
+    let r, g, b;
+
+    if (wd < 0.0025) {
+      const deep = clamp(-wd * 1.6);
+      const st = vnoise(E * 0.0022 + 3.3, N * 0.0008 + 8.1);
+      const st2 = vnoise(E * 0.006 + 1.7, N * 0.004 + 2.2);
+      let wl = 0.045 + 0.030 * deep + 0.016 * st + 0.010 * st2;
+      wl += 0.014 * Math.exp(-Math.abs(wd) * 380);
+      r = wl * 0.55; g = wl * 0.88; b = wl;
+    } else {
+      const wdOld = waterD(E, N, 1.48, sn);
+      if (wdOld < 0) {
+        // the bed the reservoir gave up: pale, ringed, wet at the new edge
+        const wet = Math.exp(-wd * 150);
+        let v = 0.44 + 0.10 * (fbm(E * 0.0011 + 3.7, N * 0.0011 + 7.1, 3) - 0.5)
+              + 0.022 * (vnoise(E * 0.035, N * 0.035) - 0.5);
+        v -= 0.10 * wet;
+        v += 0.016 * Math.sin(wd * 300 + 1.3);
+        v += 0.050 * sstep(0.55, 0.75, fbm(E * 0.0021 + 21, N * 0.0021 + 5, 2));
+        if (hash2(Math.floor(E / 24), Math.floor(N / 24)) > 0.91) v -= 0.12;
+        v += 0.11 * Math.exp(-Math.pow((wd - 0.006) * 230, 2));
+        v = clamp(v, 0.06, 0.9);
+        r = v; g = v * 0.985; b = v * 0.955;
+      } else {
+        // farmland patchwork blended into rough, shaded ground
+        const zone = fbm(E * 0.00035 + 5.2, N * 0.00035 + 1.4, 3);
+        const bias = 0.26 * sstep(-1200, 3800, E) + 0.10 * sstep(1200, -2200, N)
+                   - 0.12 * sstep(200, 2600, N);
+        const fm = sstep(0.44, 0.56, zone + bias);
+        const ca = Math.cos(14 * RAD), sa = Math.sin(14 * RAD);
+        const lx = E * ca + N * sa, ly = -E * sa + N * ca;
+        const cw = 300, ch = 190;
+        const ci = Math.floor(lx / cw), cj = Math.floor(ly / ch);
+        const fx = lx - ci * cw, fy = ly - cj * ch;
+        const id = hash2(ci * 7 + 3, cj * 11 + 5);
+        let fv = 0.27 + 0.11 * id + 0.018 * Math.sin(fy * (0.22 + 0.3 * id));
+        if (id > 0.86) fv *= 0.88;
+        const ed = Math.min(fx, cw - fx, fy, ch - fy);
+        fv += 0.032 * (1 - sstep(0, 7, ed)) - 0.026 * (1 - sstep(0, 1.6, ed));
+        if (ed < 3.2 && hash2(ci + 5, cj + 9) > 0.52) fv -= 0.05;
+        fv *= 0.94 + 0.12 * fbm(E * 0.0009 + 3, N * 0.0009 + 7, 2);
+        const h1 = fbm(E * 0.00030 + 7.3, N * 0.00030 + 2.9, 3);
+        const h2 = fbm(E * 0.00030 + 7.35, N * 0.00030 + 2.85, 3);
+        const shade = clamp(0.5 + 2.6 * (h1 - h2));
+        let rv = 0.21 + 0.13 * h1 + 0.07 * shade
+               - 0.09 * sstep(0.56, 0.70, fbm(E * 0.0026 + 13, N * 0.0026 + 8, 2))
+               - 0.05 * sstep(0.52, 0.68, fbm(E * 0.0015 + 9.1, N * 0.0015 + 3.3, 3));
+        let v = rv * (1 - fm) + fv * fm;
+        // centre-pivot irrigation: the one cue that says "satellite", not "map"
+        for (const P of PIVOTS) {
+          const dd = Math.hypot(E - P[0], N - P[1]);
+          if (dd < P[2]) {
+            const rings = 0.5 + 0.5 * Math.sin(dd * 0.42);
+            let pv = 0.28 + 0.035 * rings + 0.02 * (hash2(Math.floor(E / 12), Math.floor(N / 12)) - 0.5);
+            if (dd < P[2] * 0.10) pv = 0.35;
+            if (dd > P[2] - 4) pv = 0.20;
+            r = g = b = pv;
+          }
+        }
+        // centre-pivot irrigation: the one cue that says "satellite", not "map"
+        for (const P of PIVOTS) {
+          const dd = Math.hypot(E - P[0], N - P[1]);
+          if (dd < P[2]) {
+            const rings = 0.5 + 0.5 * Math.sin(dd * 0.42);
+            let pv = 0.28 + 0.035 * rings + 0.02 * (hash2(Math.floor(E / 12), Math.floor(N / 12)) - 0.5);
+            if (dd < P[2] * 0.10) pv = 0.35;
+            if (dd > P[2] - 4) pv = 0.20;
+            v = pv;
+          }
+        }
+        // dark riparian scrub on the new shore
+        const rip = Math.exp(-wd * 150);
+        v *= 1 - 0.22 * rip;
+        v += 0.03 * (vnoise(E * 0.05, N * 0.05) - 0.5) * rip;
+        r = v * 0.98; g = v; b = v * 0.96;
+
+        // one highway; 12 m of asphalt reads as a hairline, so 18 m
+        let dH = 1e9;
+        for (let i = 0; i < HWY.length - 1; i++) dH = Math.min(dH, distSeg(E, N, HWY[i], HWY[i + 1]));
+        if (dH < 9) { r = g = b = 0.33; }
+        else if (dH < 16) { r += 0.045; g += 0.045; b += 0.045; }
+        // farmsteads: 40 x 20 m roofs in clusters
+        if (fm > 0.55 && wd > 0.03 && vnoise(E * 0.00042 + 4.2, N * 0.00042 + 9.7) > 0.66) {
+          const bx = (E + 26) / 62, by = (N + 17) / 52;
+          const bi = Math.floor(bx), bj = Math.floor(by);
+          const fx2 = (bx - bi) * 62 - 31, fy2 = (by - bj) * 52 - 26;
+          if (hash2(bi + 41, bj + 27) > 0.80 && Math.abs(fx2) < 16 && Math.abs(fy2) < 10) {
+            const bv = 0.15 + 0.05 * hash2(bi, bj);
+            const edge = Math.abs(fx2) > 13.5 || Math.abs(fy2) > 7.5;
+            r = g = b = edge ? 0.31 : bv;
+          }
+        }
+        // the dam crest, its access road, and the powerhouse below it
+        if (N > -1808 && N < -1734 && E > -3100 && E < -800) {
+          if (N > -1758) r = g = b = 0.60;
+          else if (N < -1788) r = g = b = 0.22;
+          else r = g = b = 0.44;
+          if (Math.abs(N + 1755) < 2.6) r = g = b = 0.28;
+          if (E > -2665 && E < -2535) r = g = b = 0.34;
+        }
+        if (E > -1040 && E < -840 && N > -1900 && N < -1812) r = g = b = 0.22;
+        // the outflow canal below the dam, so the valley does not read as a flat block
+        if (N < -1800 && N > -3400) {
+          const cx = -2600 + Math.sin((N + 1800) * 0.0011) * 150 + (N + 1800) * 0.035;
+          const cd = Math.abs(E - cx);
+          if (cd < 34) { r = g = b = 0.075; }
+          else if (cd < 64) { r = g = b = 0.30; }
+        }
+        // a pale service road from the dam across the drawn-down bed to the highway
+        const SR = [[-800, -1760], [400, -1980], [2400, -2100], [4200, -1800]];
+        let dS = 1e9;
+        for (let i = 0; i < SR.length - 1; i++) dS = Math.min(dS, distSeg(E, N, SR[i], SR[i + 1]));
+        if (dS < 7) { r = g = b = 0.46; }
+        else if (dS < 14) { r += 0.06; g += 0.06; b += 0.06; }
+      }
+    }
+
+    // the analyst's grade: grey, shoulder below white, a fifth of the chroma
+    const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    const sh = lum > 0.45 ? 0.45 + (lum - 0.45) * 0.60 : lum * 0.97;
+    const v = 0.020 + 0.870 * sh;
+    const t2 = clamp((v - 0.020) / 0.660);
+    const kk = Math.pow(t2, 0.92);
+    let cr = 0.027 + (0.631 - 0.027) * kk + (r - lum) * 0.20;
+    let cg = 0.043 + (0.655 - 0.043) * kk + (g - lum) * 0.20;
+    let cb = 0.055 + (0.663 - 0.055) * kk + (b - lum) * 0.20;
+    const i = (y * W + x) * 4;
+    px[i] = cr * 255; px[i + 1] = cg * 255; px[i + 2] = cb * 255; px[i + 3] = 255;
+  }
+}
+
+// local contrast and clarity, then a little grain
+const src = new Uint8ClampedArray(px);
+const L = (i) => 0.2126 * src[i] + 0.7152 * src[i + 1] + 0.0722 * src[i + 2];
+for (let y = 1; y < H - 1; y++) {
+  for (let x = 1; x < W - 1; x++) {
+    const i = (y * W + x) * 4;
+    const b0 = (L(i - 4) + L(i + 4) + L(i - W * 4) + L(i + W * 4)) * 0.25;
+    const d = (L(i) - b0) * 0.30;
+    const gr = (hash2(x * 13 + 3, y * 17 + 5) - 0.5) * 5.5;
+    px[i] = src[i] + d + gr;
+    px[i + 1] = src[i + 1] + d + gr;
+    px[i + 2] = src[i + 2] + d + gr;
+  }
+}
+pg.putImageData(img, 0, 0);
+
+// --- the overlay: marks and instruments, drawn at 2x and set down ----------
+const O = document.createElement("canvas");
+O.width = W * 2; O.height = H * 2;
+const og = O.getContext("2d");
+og.scale(2, 2);
+og.textBaseline = "alphabetic";
+og.lineJoin = "round";
+og.lineCap = "butt";
+
+function haloText(x, y, text, font, fill, align = "left", alpha = 1, spacing = 0) {
+  og.save();
+  og.font = font; og.textAlign = align; og.letterSpacing = spacing + "px";
+  og.globalAlpha = alpha;
+  og.shadowColor = "rgba(3,6,8,0.92)"; og.shadowBlur = 7;
+  og.fillStyle = "rgba(3,6,8,0.78)";
+  og.fillText(text, x, y);
+  og.shadowBlur = 0; og.fillStyle = fill;
+  og.fillText(text, x, y);
+  og.restore();
+}
+function hair(pts, color, lw = 1.5, alpha = 1, dash = null) {
+  const path = () => {
+    og.beginPath(); og.moveTo(pts[0][0], pts[0][1]);
+    for (let i = 1; i < pts.length; i++) og.lineTo(pts[i][0], pts[i][1]);
+  };
+  og.save();
+  if (dash) og.setLineDash(dash);
+  og.strokeStyle = "rgba(3,6,8,0.62)"; og.lineWidth = lw + 2.4;
+  path(); og.stroke();
+  og.strokeStyle = color; og.lineWidth = lw; og.globalAlpha = alpha;
+  path(); og.stroke();
+  og.restore();
+}
+function dot(x, y, r, color, alpha = 1) {
+  og.save(); og.globalAlpha = alpha; og.fillStyle = color;
+  og.beginPath(); og.arc(x, y, r, 0, Math.PI * 2); og.fill(); og.restore();
+}
+
+// vignette, so the plate sits under the analyst's lens
+const vg = og.createRadialGradient(W * 0.5, H * 0.47, H * 0.18, W * 0.5, H * 0.5, W * 0.72);
+vg.addColorStop(0, "rgba(3,6,8,0)");
+vg.addColorStop(0.58, "rgba(3,6,8,0.05)");
+vg.addColorStop(1, "rgba(3,6,8,0.36)");
+og.fillStyle = vg; og.fillRect(0, 0, W, H);
+
+// the claim: the 2019 waterline, traced from the same field, blue and dashed
+const ring = [];
+for (let a = 0; a <= 360; a += 0.7) {
+  const p = edgeAlong(a, 1.48);
+  const s = sxy(p[0], p[1]);
+  if (s[0] > -40 && s[0] < W + 40 && s[1] > -40 && s[1] < H + 40) {
+    if (!(p[0] > -3150 && p[0] < -750 && p[1] < -1690)) ring.push(s);
+  }
+}
+for (let i = 1; i < ring.length; i++) {
+  if (Math.hypot(ring[i][0] - ring[i - 1][0], ring[i][1] - ring[i - 1][1]) < 28)
+    hair([ring[i - 1], ring[i]], "#5E93DE", 1.5, 0.95, [10, 6]);
+}
+
+// claim label, serif, attached to the line
+const cl = edgeAlong(10, 1.48), clS = sxy(cl[0], cl[1]);
+hair([[clS[0] + 22, clS[1] - 12], [clS[0] + 3, clS[1] - 2]], "#6FA1E8", 1.1, 0.9);
+dot(clS[0] + 2, clS[1] - 1, 1.8, "#6FA1E8");
+haloText(clS[0] + 25, clS[1] - 16, "2019 水线", `italic 21px ${SERIF}`, "#6FA1E8", "left", 1, 0.3);
+
+// the range line: from the locked shore to the 2019 line, ticked every 100 m
+const len = Math.hypot(Bx - Ax, By - Ay);
+const ux = (Bx - Ax) / len, uy = (By - Ay) / len;
+const nx = -uy, ny = ux;
+hair([[Ax, Ay], [Bx, By]], WHITE, 1.4, 0.95);
+for (let d = 100 * PP; d < len - 4; d += 100 * PP) {
+  const cx = Ax + ux * d, cy = Ay + uy * d;
+  hair([[cx - nx * 4, cy - ny * 4], [cx + nx * 4, cy + ny * 4]], WHITE, 1.0, 0.8);
+}
+hair([[Ax - nx * 7, Ay - ny * 7], [Ax + nx * 7, Ay + ny * 7]], WHITE, 1.2, 0.9);
+hair([[Bx - nx * 7, By - ny * 7], [Bx + nx * 7, By + ny * 7]], WHITE, 1.2, 0.9);
+
+// lock-on reticle on the current shore
+const R = 33, LN = 13;
+for (const [sx, sy] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) {
+  hair([[Ax + sx * R, Ay + sy * R - sy * LN], [Ax + sx * R, Ay + sy * R],
+        [Ax + sx * R - sx * LN, Ay + sy * R]], WHITE, 1.5, 0.95);
+}
+dot(Ax, Ay, 1.7, WHITE);
+
+// leader from the 2019 line to the reading
+hair([[Bx, By], [892, 396]], WHITE, 1.0, 0.85);
+dot(Bx, By, 2.3, WHITE);
+
+// the one reading, in the right third, label above and source below
+const read = (gapM / 1000).toFixed(2) + " km";
+haloText(900, 338, "距 2019 年水线", `500 24px ${HAN}`, WHITE, "left", 0.92, 1.2);
+og.save();
+og.font = `86px ${COND}`; og.textAlign = "left";
+og.fillStyle = AMBER;
+og.shadowColor = "rgba(3,6,8,0.90)"; og.shadowBlur = 8;
+og.fillText(read, 900, 420);
+og.restore();
+haloText(900, 448, "影像量测 · GSD 10 m", `400 15px ${MONO}`, WHITE, "left", 0.62, 0.6);
+
+// instruments: altitude, date and coordinates, scale, credit
+haloText(48, 52, "ALT 786 km", `400 22px ${MONO}`, WHITE, "left", 0.95, 1.2);
+haloText(48, 74, "NADIR · GSD 10 m", `400 15px ${MONO}`, WHITE, "left", 0.60, 1.0);
+haloText(1232, 52, "2026-03-12", `400 22px ${MONO}`, WHITE, "right", 0.95, 1.2);
+haloText(1232, 74, "41.184° N 24.617° E", `400 15px ${MONO}`, WHITE, "right", 0.60, 1.0);
+
+haloText(1232, 630, "PLATE 07 · 10 m GSD", `400 14px ${MONO}`, WHITE, "right", 0.64, 1.0);
+haloText(1232, 652, "SCALE 1:38 000", `400 14px ${MONO}`, WHITE, "right", 0.64, 1.0);
+const barX0 = 1232 - 2000 * PP, barX1 = 1232, barY = 674;
+hair([[barX0, barY], [barX1, barY]], WHITE, 2.0, 0.9);
+for (let i = 0; i <= 4; i++) {
+  const bx = barX0 + (barX1 - barX0) * i / 4;
+  hair([[bx, barY], [bx, barY + (i % 2 ? 4 : 8)]], WHITE, 1.2, 0.9);
+}
+haloText(barX0, 700, "0", `400 14px ${MONO}`, WHITE, "left", 0.7, 0.5);
+haloText(barX1, 700, "2 km", `400 14px ${MONO}`, WHITE, "right", 0.7, 0.5);
+
+// transcript strip, bottom left: rule, plate fading right, two lines
+const tp = og.createLinearGradient(0, 0, 780, 0);
+tp.addColorStop(0, "rgba(4,7,9,0.82)");
+tp.addColorStop(0.62, "rgba(4,7,9,0.55)");
+tp.addColorStop(1, "rgba(4,7,9,0)");
+og.fillStyle = tp; og.fillRect(0, 602, 780, 118);
+hair([[48, 610], [648, 610]], WHITE, 2.0, 0.95);
+haloText(52, 656, "岸线离 2019 年的位置，还差 " + read + "。", `400 24px ${HAN}`, WHITE, "left", 0.96, 0.8);
+haloText(52, 684, "THE SHORE STILL STANDS " + read.toUpperCase() + " FROM ITS 2019 LINE.",
+  `400 15px ${MONO}`, WHITE, "left", 0.66, 0.8);
+
+// --- composite, then measure the pixels, not the opinion -------------------
+const out = document.createElement("canvas");
+out.width = W; out.height = H;
+const cg = out.getContext("2d", { willReadFrequently: true });
+cg.imageSmoothingQuality = "high";
+cg.drawImage(plate, 0, 0, W, H);
+cg.drawImage(O, 0, 0, W, H);
+
+const div = document.createElement("div");
+div.id = "frame";
+div.textContent = out.toDataURL("image/png");
+document.body.appendChild(div);
+
+const id = cg.getImageData(0, 0, W, H).data;
+let sum = 0, clip = 0, dark = 0;
+for (let i = 0; i < id.length; i += 4) {
+  const lum = (0.2126 * id[i] + 0.7152 * id[i + 1] + 0.0722 * id[i + 2]) / 255;
+  sum += lum;
+  if (id[i] > 250 && id[i + 1] > 250 && id[i + 2] > 250) clip += 1;
+  if (lum < 8 / 255) dark += 1;
+}
+const n = W * H;
+document.title = `t=0 mean:${(sum / n).toFixed(4)} clip:${(clip / n).toFixed(4)} dark:${(dark / n).toFixed(4)} read:${read} A:${Ax.toFixed(0)},${Ay.toFixed(0)} B:${Bx.toFixed(0)},${By.toFixed(0)}`;
+</script></body></html>

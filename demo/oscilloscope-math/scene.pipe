@@ -1,0 +1,10 @@
+# Oscilloscope Math, frame 0: a phosphor screen.
+# The style is a vector display, so web/stage.html paints it 1:1 through an
+# orthographic camera. This sheet is the physical glass the beam lives behind.
+# Sculta is Z-up: the picture is wide in x, tall in z, thin in y.
+glass   = box(17.78, 0.06, 10.00) | mat("p31_glass", color=(0.015, 0.040, 0.022), metallic=0.0, roughness=0.10)
+bezel_t = box(18.40, 0.22, 0.34) | align("z", "max",  5.17) | mat("bezel", color=(0.055, 0.062, 0.058), metallic=0.0, roughness=0.62)
+bezel_b = box(18.40, 0.22, 0.34) | align("z", "min", -5.17) | mat("bezel", color=(0.055, 0.062, 0.058), metallic=0.0, roughness=0.62)
+bezel_l = box(0.34, 0.22, 10.00) | align("x", "min", -8.89) | mat("bezel", color=(0.055, 0.062, 0.058), metallic=0.0, roughness=0.62)
+bezel_r = box(0.34, 0.22, 10.00) | align("x", "max",  8.89) | mat("bezel", color=(0.055, 0.062, 0.058), metallic=0.0, roughness=0.62)
+hood    = box(17.78, 0.10, 0.16) | align("y", "max", 0.10) | align("z", "max", 5.00) | mat("glass_edge", color=(0.035, 0.070, 0.045), metallic=0.0, roughness=0.18)

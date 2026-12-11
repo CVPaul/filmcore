@@ -1,0 +1,15 @@
+# Archive Light Table, frame 0. The picture is painted 1:1 in web/stage.html
+# (Canvas2D under an orthographic camera), so this file declares only the physical
+# substrate the painted frame sits on: the emissive opal table, its aluminium
+# frame, and the dark desk beyond. Sculta is Z-up: the table is thin in z.
+desk    = box(26, 17, 0.10) | align("z","min",-0.46) | mat("desk", color=(0.030,0.034,0.038), metallic=0.15, roughness=0.62)
+frame_n = box(17.2, 0.40, 0.14) | align("z","max",-0.02) | align("y","max", 4.75) | mat("alu", color=(0.62,0.66,0.69), metallic=0.85, roughness=0.38)
+frame_s = box(17.2, 0.40, 0.14) | align("z","max",-0.02) | align("y","min",-4.75) | mat("alu", color=(0.62,0.66,0.69), metallic=0.85, roughness=0.38)
+frame_w = box(0.40, 9.9, 0.14)  | align("z","max",-0.02) | align("x","min",-8.4) | mat("alu", color=(0.58,0.62,0.65), metallic=0.85, roughness=0.40)
+frame_e = box(0.40, 9.9, 0.14)  | align("z","max",-0.02) | align("x","max", 8.4) | mat("alu", color=(0.58,0.62,0.65), metallic=0.85, roughness=0.40)
+opal    = box(16.0, 9.0, 0.22)  | align("z","max",0.0)  | mat("opal", color=(0.962,0.975,0.985), metallic=0.0, roughness=0.92, emissive=(0.96,0.978,0.992), emissive_strength=1.6)
+# The three archive objects, at true size in metres: a 11x8.5 cm glass plate,
+# a 21x14.8 cm telegram, and a 12.5x7.5 cm catalogue card. They sit on the opal.
+plate   = box(0.110, 0.085, 0.004) | align("z","min",0.002) | move(-0.070, 0.020, 0) | mat("glass", color=(0.86,0.88,0.86), metallic=0.0, roughness=0.18)
+letter  = box(0.148, 0.210, 0.002) | align("z","min",0.002) | move( 0.062, 0.006, 0) | mat("paper", color=(0.91,0.86,0.73), metallic=0.0, roughness=0.95)
+card    = box(0.125, 0.075, 0.002) | align("z","min",0.002) | move(-0.058,-0.058, 0) | mat("card", color=(0.93,0.90,0.80), metallic=0.0, roughness=0.95)

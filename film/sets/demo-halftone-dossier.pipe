@@ -1,0 +1,5 @@
+# Halftone Dossier, frame 0. The dossier is printed, not modelled: five flat-ink
+# density plates are drawn in web/stage.html and struck through a rotated halftone
+# screen. Sculta supplies the sheet. Z-up: the page is thin in y and its big face
+# is x-z, so the exported Y-up box faces the camera instead of standing edge-on.
+page = box(12.8, 0.03, 7.2) | mat("paper", color=(0.949, 0.898, 0.812), metallic=0, roughness=0.98)

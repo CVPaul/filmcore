@@ -1,0 +1,415 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>html,body{margin:0;background:#05060a;overflow:hidden}canvas{display:block}</style>
+</head>
+<body><canvas id="c" width="1280" height="720"></canvas>
+<script>
+// ---------------------------------------------------------------------------
+// Dark Tech Keynote, frame 0. The style is a software launch still: the interface
+// is the protagonist. Near-black stage, hairline 48 px grid, a soft cool light
+// that has already swept from the left, three steps of raised dark surface, and
+// exactly one accent — the giant number. It is genuinely two-dimensional, so the
+// whole frame is rebuilt in Canvas2D from code (no image or font assets) and
+// exported 1:1. The pipe declares only the stage substrate.
+// ---------------------------------------------------------------------------
+const W = 1280, H = 720, S = 2;
+window.addEventListener("error", (e) => {
+  document.title = "JS ERROR: " + (e.message || e.error);
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${e.message}</pre>`);
+});
+const t = Number(new URLSearchParams(location.search).get("t") || 0);
+
+const SANS = '"Inter","Segoe UI",system-ui,sans-serif';
+const MONO = '"JetBrains Mono","Cascadia Mono","Consolas",monospace';
+const ACCENT = "#B7F34A";
+
+const C = {
+  bgTop: "#090B10", bgMid: "#06080C", bgLow: "#04050A",
+  surf1: "#0C0F15", surf2: "#11151C", surf3: "#171C24",
+  line: "rgba(255,255,255,0.085)",
+  inner: "rgba(255,255,255,0.065)",
+  text: "#E6E9EF", sub: "#A2A9B7", label: "#6A7280", faint: "#4A5260",
+};
+
+const cv = document.createElement("canvas");
+cv.width = W * S; cv.height = H * S;
+const g = cv.getContext("2d");
+g.scale(S, S);
+
+// ---------- small deterministic drawing helpers ----------
+function rr(x, y, w, h, r) {
+  g.beginPath();
+  g.moveTo(x + r, y);
+  g.arcTo(x + w, y, x + w, y + h, r);
+  g.arcTo(x + w, y + h, x, y + h, r);
+  g.arcTo(x, y + h, x, y, r);
+  g.arcTo(x, y, x + w, y, r);
+  g.closePath();
+}
+function text(ctx, str, x, y, o = {}) {
+  ctx.save();
+  ctx.font = `${o.weight || 400} ${o.size || 12}px ${o.mono ? MONO : SANS}`;
+  ctx.letterSpacing = `${o.track || 0}px`;
+  ctx.fillStyle = o.color || C.sub;
+  ctx.textAlign = o.align || "left";
+  ctx.textBaseline = o.baseline || "alphabetic";
+  ctx.fillText(str, x, y);
+  ctx.restore();
+}
+function hairline(x1, y1, x2, y2, a = 0.06) {
+  g.save();
+  g.strokeStyle = `rgba(255,255,255,${a})`;
+  g.lineWidth = 1;
+  g.beginPath(); g.moveTo(x1, y1); g.lineTo(x2, y2); g.stroke();
+  g.restore();
+}
+
+// ---------- stage ----------
+function drawStage() {
+  const bg = g.createLinearGradient(0, 0, 0, H);
+  bg.addColorStop(0, C.bgTop);
+  bg.addColorStop(0.58, C.bgMid);
+  bg.addColorStop(1, C.bgLow);
+  g.fillStyle = bg; g.fillRect(0, 0, W, H);
+
+  // Radial lift at the upper centre.
+  const lift = g.createRadialGradient(650, 100, 0, 650, 100, 760);
+  lift.addColorStop(0, "rgba(168,190,238,0.095)");
+  lift.addColorStop(0.45, "rgba(110,135,195,0.038)");
+  lift.addColorStop(1, "rgba(0,0,0,0)");
+  g.fillStyle = lift; g.fillRect(0, 0, W, H);
+
+  // One large cool glow, off-centre, single-digit opacity.
+  const glow = g.createRadialGradient(972, 236, 0, 972, 236, 560);
+  glow.addColorStop(0, "rgba(92,122,255,0.060)");
+  glow.addColorStop(0.55, "rgba(70,96,210,0.022)");
+  glow.addColorStop(1, "rgba(0,0,0,0)");
+  g.fillStyle = glow; g.fillRect(0, 0, W, H);
+
+  // Hairline grid: 48 px module, every 4th line stronger.
+  g.save();
+  g.lineWidth = 1;
+  for (let x = 0; x <= W; x += 48) {
+    g.strokeStyle = `rgba(255,255,255,${x % 192 === 0 ? 0.060 : 0.032})`;
+    g.beginPath(); g.moveTo(x + 0.5, 0); g.lineTo(x + 0.5, H); g.stroke();
+  }
+  for (let y = 0; y <= H; y += 48) {
+    g.strokeStyle = `rgba(255,255,255,${y % 192 === 0 ? 0.060 : 0.032})`;
+    g.beginPath(); g.moveTo(0, y + 0.5); g.lineTo(W, y + 0.5); g.stroke();
+  }
+  g.restore();
+
+  // A few registration ticks on grid intersections near the focal area.
+  g.save();
+  g.strokeStyle = "rgba(255,255,255,0.11)"; g.lineWidth = 1;
+  for (const [x, y] of [[96, 192], [624, 192], [624, 528], [1056, 528]]) {
+    g.beginPath(); g.moveTo(x - 4, y + 0.5); g.lineTo(x + 5, y + 0.5);
+    g.moveTo(x + 0.5, y - 4); g.lineTo(x + 0.5, y + 5); g.stroke();
+  }
+  g.restore();
+
+  // Corner vignette, ~52 % at the far corners.
+  const vig = g.createRadialGradient(640, 340, 240, 640, 340, 840);
+  vig.addColorStop(0, "rgba(0,0,0,0)");
+  vig.addColorStop(0.62, "rgba(0,0,0,0.20)");
+  vig.addColorStop(1, "rgba(0,0,0,0.54)");
+  g.fillStyle = vig; g.fillRect(0, 0, W, H);
+}
+
+// ---------- UI kit (drawn once, then composited dim + lit) ----------
+const uiCv = document.createElement("canvas");
+uiCv.width = W * S; uiCv.height = H * S;
+const u = uiCv.getContext("2d");
+u.scale(S, S);
+
+function panel(ctx, x, y, w, h, r, surf) {
+  ctx.save();
+  ctx.shadowColor = "rgba(0,0,0,0.62)";
+  ctx.shadowBlur = 34; ctx.shadowOffsetY = 16;
+  const fill = ctx.createLinearGradient(0, y, 0, y + h);
+  fill.addColorStop(0, surf[0]);
+  fill.addColorStop(1, surf[1]);
+  ctx.fillStyle = fill;
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+  ctx.fill();
+  ctx.shadowColor = "transparent"; ctx.shadowBlur = 0; ctx.shadowOffsetY = 0;
+  ctx.strokeStyle = C.line; ctx.lineWidth = 1; ctx.stroke();
+  // 1 px inner top highlight, inset from the corners.
+  ctx.strokeStyle = C.inner;
+  ctx.beginPath(); ctx.moveTo(x + 16, y + 1.5); ctx.lineTo(x + w - 16, y + 1.5); ctx.stroke();
+  ctx.restore();
+}
+function fileIcon(ctx, x, y) {
+  ctx.save();
+  ctx.strokeStyle = "rgba(255,255,255,0.34)"; ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(x + 1.5, y + 0.5); ctx.lineTo(x + 8.5, y + 0.5);
+  ctx.lineTo(x + 12.5, y + 4.5); ctx.lineTo(x + 12.5, y + 15.5);
+  ctx.lineTo(x + 1.5, y + 15.5); ctx.closePath(); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(x + 8.5, y + 0.5); ctx.lineTo(x + 8.5, y + 4.5);
+  ctx.lineTo(x + 12.5, y + 4.5); ctx.stroke();
+  ctx.restore();
+}
+function thumb(ctx, x, y, w, h, i) {
+  ctx.save();
+  rr2(ctx, x, y, w, h, 9);
+  ctx.fillStyle = "#161B23"; ctx.fill();
+  ctx.strokeStyle = "rgba(255,255,255,0.07)"; ctx.lineWidth = 1; ctx.stroke();
+  ctx.clip();
+  ctx.strokeStyle = "rgba(255,255,255,0.30)"; ctx.lineWidth = 1;
+  if (i === 0) {
+    for (let k = 0; k < 3; k++) {
+      ctx.beginPath(); ctx.moveTo(x + 12, y + 22 + k * 12);
+      ctx.lineTo(x + 12 + (k === 1 ? 34 : 22), y + 22 + k * 12); ctx.stroke();
+    }
+  } else if (i === 1) {
+    ctx.beginPath(); ctx.arc(x + w / 2, y + h / 2, 16, 0, Math.PI * 2); ctx.stroke();
+    ctx.fillStyle = ACCENT; ctx.globalAlpha = 0.0;
+    ctx.beginPath(); ctx.arc(x + w / 2, y + h / 2, 3, 0, Math.PI * 2); ctx.fill();
+    ctx.globalAlpha = 1;
+    ctx.beginPath(); ctx.moveTo(x + w / 2, y + 12); ctx.lineTo(x + w / 2, y + h - 12); ctx.stroke();
+  } else if (i === 2) {
+    for (let k = 0; k < 3; k++) {
+      rr2(ctx, x + 14 + k * 6, y + 14 + k * 6, w - 28 - k * 12, h - 28 - k * 12, 4);
+      ctx.stroke();
+    }
+  } else {
+    for (let k = -40; k < 100; k += 12) {
+      ctx.beginPath(); ctx.moveTo(x + k, y + h); ctx.lineTo(x + k + h, y); ctx.stroke();
+    }
+  }
+  ctx.restore();
+}
+function rr2(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+function drawUI() {
+  // --- top-left film label ---
+  u.save();
+  u.strokeStyle = "rgba(255,255,255,0.42)"; u.lineWidth = 1;
+  rr2(u, 96, 62, 10, 10, 2); u.stroke();
+  u.beginPath(); u.moveTo(99, 67); u.lineTo(103, 67); u.stroke();
+  u.restore();
+  text(u, "FILMCORE", 118, 72, { size: 10, weight: 600, mono: true, track: 3.2, color: "#848C9C" });
+  hairlineOn(u, 214, 68, 236, 68, 0.14);
+  text(u, "LAUNCH FILM / 01", 246, 72, { size: 10, weight: 500, mono: true, track: 2.4, color: C.faint });
+
+  // --- main window: the interface is the protagonist ---
+  const wx = 96, wy = 192, ww = 528, wh = 336;
+  panel(u, wx, wy, ww, wh, 16, ["#12161E", "#0D1016"]);
+  // title bar
+  hairlineOn(u, wx + 1, wy + 48.5, wx + ww - 1, wy + 48.5, 0.055);
+  u.save();
+  u.strokeStyle = "rgba(255,255,255,0.46)"; u.lineWidth = 1;
+  rr2(u, wx + 20, wy + 18, 12, 12, 2); u.stroke();
+  u.beginPath(); u.moveTo(wx + 23, wy + 24); u.lineTo(wx + 29, wy + 24); u.stroke();
+  u.restore();
+  text(u, "release.stage", wx + 44, wy + 28, { size: 13, weight: 500, color: "#CDD2DC" });
+  text(u, "01 / 06", wx + ww - 20, wy + 27, { size: 10, weight: 500, mono: true, track: 2.2, color: C.faint, align: "right" });
+
+  // tabs
+  const tabs = [["OVERVIEW", 116], ["GRID", 208], ["TOKENS", 264]];
+  for (let i = 0; i < tabs.length; i++) {
+    text(u, tabs[i][0], tabs[i][1], wy + 76, { size: 9, weight: 600, mono: true, track: 1.8, color: i === 0 ? "#D7DBE3" : "#59616F" });
+  }
+  hairlineOn(u, 116, wy + 88, 604, wy + 88, 0.045);
+  hairlineOn(u, 116, wy + 88, 166, wy + 88, 0.55);
+
+  // list rows
+  const rows = [
+    ["opening.motion", "48 px"],
+    ["grid.module", "12 col"],
+    ["accent.lime", "1"],
+    ["cursor.track", "READY"],
+  ];
+  const rx = 116, rw = 296, ry = wy + 100, rh = 40;
+  for (let i = 0; i < rows.length; i++) {
+    const y = ry + i * rh;
+    if (i === 2) {
+      u.save(); rr2(u, rx - 6, y + 2, rw + 12, rh - 4, 8);
+      u.fillStyle = "rgba(255,255,255,0.040)"; u.fill();
+      u.strokeStyle = "rgba(255,255,255,0.085)"; u.lineWidth = 1; u.stroke(); u.restore();
+    }
+    fileIcon(u, rx + 6, y + 11);
+    text(u, rows[i][0], rx + 30, y + 25, { size: 11.5, weight: 500, mono: true, color: i === 2 ? "#C7CCD6" : C.sub });
+    if (i === 3) {
+      const bw = 46, bh = 16, bx = rx + rw - 4 - bw, by = y + 12;
+      u.save(); rr2(u, bx, by, bw, bh, 4);
+      u.fillStyle = "rgba(255,255,255,0.045)"; u.fill();
+      u.strokeStyle = "rgba(255,255,255,0.10)"; u.lineWidth = 1; u.stroke(); u.restore();
+      text(u, "READY", bx + bw / 2, by + 11, { size: 8, weight: 600, mono: true, track: 1.4, color: "#8A93A4", align: "center" });
+    } else {
+      text(u, rows[i][1], rx + rw - 4, y + 25, { size: 9.5, weight: 500, mono: true, track: 0.8, color: i === 2 ? "#8A93A4" : C.faint, align: "right" });
+    }
+  }
+
+  // uniform tiles (procedural thumbnails, all neutral)
+  const tx = 432, ty = wy + 100, ts = 78, gap = 14;
+  for (let i = 0; i < 4; i++) {
+    thumb(u, tx + (i % 2) * (ts + gap), ty + Math.floor(i / 2) * (ts + gap), ts, ts, i);
+  }
+
+  // progress bar and build label
+  const py = wy + 292;
+  u.save();
+  rr2(u, 116, py, 488, 2, 1); u.fillStyle = "rgba(255,255,255,0.10)"; u.fill();
+  rr2(u, 116, py, 300, 2, 1); u.fillStyle = "rgba(226,231,240,0.78)"; u.fill();
+  u.restore();
+  text(u, "QUEUE 62%", 116, py + 20, { size: 9, weight: 600, mono: true, track: 1.8, color: C.label });
+  text(u, "12 / 19", 604, py + 20, { size: 9, weight: 500, mono: true, track: 1.6, color: C.faint, align: "right" });
+
+  // --- notification card, top right ---
+  const nx = 888, ny = 90, nw = 304, nh = 82;
+  panel(u, nx, ny, nw, nh, 14, ["#10141B", "#0B0E14"]);
+  u.save();
+  u.strokeStyle = "rgba(255,255,255,0.32)"; u.lineWidth = 1;
+  rr2(u, nx + 18, ny + 20, 18, 18, 5); u.stroke();
+  u.beginPath(); u.moveTo(nx + 22, ny + 29); u.lineTo(nx + 26, ny + 33);
+  u.lineTo(nx + 33, ny + 24); u.stroke();
+  u.restore();
+  text(u, "frame.complete", nx + 48, ny + 27, { size: 9.5, weight: 600, mono: true, track: 1.6, color: C.label });
+  text(u, "frame 0000 rendered", nx + 48, ny + 51, { size: 14, weight: 400, color: "#D8DCE4" });
+  text(u, "now", nx + nw - 18, ny + 27, { size: 9, weight: 500, mono: true, track: 1.2, color: C.faint, align: "right" });
+  hairlineOn(u, nx + 18, ny + 64, nx + nw - 18, ny + 64, 0.05);
+
+  // --- second window, cropped by the right edge, in the unlit zone ---
+  const cx = 1092, cy = 408, cw = 300, ch = 236;
+  panel(u, cx, cy, cw, ch, 16, ["#0F131A", "#0A0D12"]);
+  hairlineOn(u, cx + 1, cy + 44.5, cx + cw - 1, cy + 44.5, 0.05);
+  text(u, "tiles.preview", cx + 20, cy + 27, { size: 12, weight: 500, color: "#A9B0BE" });
+  for (let i = 0; i < 6; i++) {
+    const gx = cx + 20 + (i % 3) * 92, gy = cy + 62 + Math.floor(i / 3) * 82;
+    u.save(); rr2(u, gx, gy, 80, 70, 8);
+    u.fillStyle = i === 4 ? "#1A1F28" : "#131820"; u.fill();
+    u.strokeStyle = "rgba(255,255,255,0.06)"; u.lineWidth = 1; u.stroke();
+    u.restore();
+  }
+
+  // --- cursor: the living element, white with a dark edge ---
+  const px = 342, pyy = 366;
+  u.save();
+  u.shadowColor = "rgba(0,0,0,0.65)"; u.shadowBlur = 10; u.shadowOffsetX = 2; u.shadowOffsetY = 4;
+  u.beginPath();
+  u.moveTo(px, pyy); u.lineTo(px, pyy + 17); u.lineTo(px + 4.6, pyy + 13);
+  u.lineTo(px + 8, pyy + 19.5); u.lineTo(px + 11, pyy + 18); u.lineTo(px + 7.6, pyy + 11.8);
+  u.lineTo(px + 12.5, pyy + 11.5); u.closePath();
+  u.fillStyle = "#F2F4F8"; u.fill();
+  u.shadowColor = "transparent"; u.strokeStyle = "rgba(5,6,10,0.9)"; u.lineWidth = 1.2; u.stroke();
+  u.restore();
+
+  // --- footer ---
+  text(u, "FRAME 0000", 96, 662, { size: 9.5, weight: 600, mono: true, track: 2.4, color: C.label });
+  u.save(); u.fillStyle = "rgba(255,255,255,0.22)";
+  u.beginPath(); u.arc(196, 658, 1.6, 0, Math.PI * 2); u.fill(); u.restore();
+  text(u, "00:00:00:00", 208, 662, { size: 9.5, weight: 500, mono: true, track: 2.0, color: C.faint });
+  text(u, "1280 × 720  ·  48 PX GRID", 1184, 662, { size: 9.5, weight: 500, mono: true, track: 2.0, color: C.faint, align: "right" });
+}
+function hairlineOn(ctx, x1, y1, x2, y2, a) {
+  ctx.save();
+  ctx.strokeStyle = `rgba(255,255,255,${a})`; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+  ctx.restore();
+}
+
+// ---------- the giant number: own screen, the message, the only accent ----------
+function drawNumber(ctx) {
+  const size = 340;
+  ctx.save();
+  // Its own glow, placed behind every UI surface so it never tints them.
+  ctx.globalCompositeOperation = "destination-over";
+  const halo = ctx.createRadialGradient(878, 430, 20, 878, 430, 300);
+  halo.addColorStop(0, "rgba(183,243,74,0.085)");
+  halo.addColorStop(0.55, "rgba(183,243,74,0.028)");
+  halo.addColorStop(1, "rgba(183,243,74,0)");
+  ctx.fillStyle = halo; ctx.fillRect(540, 120, 660, 620);
+  ctx.restore();
+
+  ctx.save();
+  ctx.font = `600 ${size}px ${SANS}`;
+  ctx.letterSpacing = `${-0.045 * size}px`;
+  ctx.textAlign = "right";
+  ctx.textBaseline = "alphabetic";
+  ctx.fillStyle = ACCENT;
+  ctx.shadowColor = "rgba(183,243,74,0.50)";
+  ctx.shadowBlur = 44;
+  ctx.fillText("60", 1056, 528);
+  ctx.shadowColor = "transparent"; ctx.shadowBlur = 0;
+  ctx.fillText("60", 1056, 528);
+  ctx.restore();
+
+  // a measured baseline, with three ticks — grid precision, no caption
+  ctx.save();
+  ctx.strokeStyle = "rgba(255,255,255,0.14)"; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(672, 529.5); ctx.lineTo(1056, 529.5); ctx.stroke();
+  ctx.strokeStyle = "rgba(255,255,255,0.22)";
+  for (const x of [672, 864, 1056]) {
+    ctx.beginPath(); ctx.moveTo(x, 526); ctx.lineTo(x, 533); ctx.stroke();
+  }
+  ctx.restore();
+}
+
+// ---------- composite ----------
+drawStage();
+drawUI();
+drawNumber(u);
+// Re-draw the number onto the UI layer as well, so it is revealed with the UI.
+// (It was drawn directly above only to keep the helper separate; clear and redo.)
+// Actually drawNumber(u) already placed it on the UI layer. Nothing further.
+
+// Dim unlit interface, then reveal the swept side through a soft mask.
+g.save();
+g.globalAlpha = 0.13;
+g.drawImage(uiCv, 0, 0, W, H);
+g.restore();
+
+const mask = document.createElement("canvas");
+mask.width = W * S; mask.height = H * S;
+const m = mask.getContext("2d");
+m.scale(S, S);
+m.drawImage(uiCv, 0, 0, W, H);
+m.globalCompositeOperation = "destination-in";
+const reveal = m.createLinearGradient(900, 560, 1220, 580);
+reveal.addColorStop(0, "rgba(255,255,255,1)");
+reveal.addColorStop(0.58, "rgba(255,255,255,1)");
+reveal.addColorStop(0.84, "rgba(255,255,255,0)");
+reveal.addColorStop(1, "rgba(255,255,255,0)");
+m.fillStyle = reveal; m.fillRect(0, 0, W, H);
+
+g.drawImage(mask, 0, 0, W, H);
+
+// The reveal edge is a soft fade, not a line: no seam across the stage.
+
+// ---------- export and measure from the pixels ----------
+const out = document.createElement("canvas");
+out.width = W; out.height = H;
+const og = out.getContext("2d", { willReadFrequently: true });
+og.drawImage(cv, 0, 0, W, H);
+const div = document.createElement("div");
+div.id = "frame";
+div.textContent = out.toDataURL("image/png");
+document.body.appendChild(div);
+
+const id = og.getImageData(0, 0, W, H).data;
+let sum = 0, clip = 0, dark = 0;
+for (let i = 0; i < id.length; i += 4) {
+  const lum = (0.2126 * id[i] + 0.7152 * id[i + 1] + 0.0722 * id[i + 2]) / 255;
+  sum += lum;
+  if (id[i] > 250 && id[i + 1] > 250 && id[i + 2] > 250) clip += 1;
+  if (lum < 8 / 255) dark += 1;
+}
+const npix = W * H;
+document.title = `t=${t} mean:${(sum / npix).toFixed(4)} clip:${(clip / npix).toFixed(4)} dark:${(dark / npix).toFixed(4)}`;
+</script></body></html>

@@ -1,0 +1,6 @@
+# Swiss motion — frame 0. The style is ink on paper: type, rules and one signal
+# block. Sculta has no type, so the composition is drawn as a 2D canvas in
+# web/stage.html (orthographic camera, 1:1 pixels). This pipe declares only the
+# physical substrate the frame is printed on: one Z-up sheet, thin in z.
+# No repeating parts, so no generator script is needed.
+paper = box(16, 9, 0.06) | align("z", "min", 0) | mat("paper", color=(0.969, 0.965, 0.945), metallic=0.0, roughness=1.0)

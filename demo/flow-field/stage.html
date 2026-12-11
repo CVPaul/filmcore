@@ -1,0 +1,476 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>html,body{margin:0;background:#000;overflow:hidden}canvas{display:block}</style>
+<script type="importmap">
+{ "imports": {
+  "three": "/three/build/three.module.js",
+  "three/addons/": "/three/examples/jsm/"
+} }
+</script>
+</head>
+<body><canvas id="c"></canvas>
+<script type="module">
+import * as THREE from "three";
+
+// ---------------------------------------------------------------------------
+// Flow-field wind lines, frame 0. A printed chart, not a particle effect: warm
+// paper, engraver's blue-black, a real wind field integrated into streamlines,
+// magnitude carried by one stepped ramp. Everything is drawn at 1:1 on a 2D
+// canvas and shown through an orthographic camera; no 3D is invented for it.
+// ---------------------------------------------------------------------------
+const W = 1280, H = 720, S = 2;
+window.addEventListener("error", (e) => {
+  document.title = "JS ERROR: " + (e.message || e.error);
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${e.message}</pre>`);
+});
+const p = new URLSearchParams(location.search);
+const t = Number(p.get("t") || 0);
+
+const cv = document.createElement("canvas");
+cv.width = W * S; cv.height = H * S;
+const g = cv.getContext("2d");
+g.scale(S, S);
+
+const PAPER = "#ECE0C4", LAND = "#DCC79A", INK = "#262C38", UMBER = "#8A6B3E";
+const RAMP  = ["#262C38", "#2C3A4A", "#3E525C", "#705C3A", "#9E6828", "#C46C26", "#C83A24"];
+const DARK  = ["#1A202B", "#1F2A37", "#2B3D48", "#4C3E24", "#704719", "#8F4A15", "#9C2A18"];
+const THRESH = [0, 4, 6, 8, 10, 12, 15];
+const CJK   = '"STSong","SimSun","Noto Serif SC",serif';
+const BOOK  = '"Georgia","Times New Roman",serif';
+const MONO  = 'Consolas,"Courier New",monospace';
+
+let seed = 1337;
+const rnd = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296);
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+
+// world units: 160 x 90, one unit = 8 px. y points north.
+const U = 8, px = (x) => x * U, py = (y) => (90 - y) * U;
+
+// ---------------------------------------------------------------------------
+// 1. Geography. A mainland coast with one cape, three islands, a strait.
+// ---------------------------------------------------------------------------
+const islands = [
+  { x: 106, y: 55, rx: 17.0, ry: 9.5, rot: -0.28, ph: 0.7 },
+  { x: 134, y: 76, rx: 8.0, ry: 5.0, rot: 0.50, ph: 2.1 },
+  { x: 86, y: 28, rx: 4.6, ry: 3.6, rot: 0.20, ph: 4.0 },
+];
+function coastX(y) {
+  return 30 + 5.2 * Math.sin(y / 9 + 0.4) + 5.5 * Math.sin(y / 22 + 1.3)
+    + 24 * Math.exp(-(((y - 52) / 8.5) ** 2)) - 3 * Math.exp(-(((y - 68) / 7) ** 2));
+}
+function ellNorm(x, y, o, wob = 0) {
+  const dx = x - o.x, dy = y - o.y, c = Math.cos(o.rot), s = Math.sin(o.rot);
+  const u = (dx * c + dy * s) / o.rx, v = (-dx * s + dy * c) / o.ry;
+  const w = wob ? 1 + wob * Math.sin(5 * Math.atan2(v, u) + o.ph) : 1;
+  return Math.hypot(u, v) / w;
+}
+function landAt(x, y) {
+  if (x < coastX(y)) return true;
+  for (const o of islands) if (ellNorm(x, y, o, 0.06) < 1) return true;
+  return false;
+}
+
+// ---------------------------------------------------------------------------
+// 2. The field: westerly background + a cyclonic low + a strait jet + obstacles.
+//    Every streamline below is RK2 through this function. Nothing is by eye.
+// ---------------------------------------------------------------------------
+const VX = 62, VY = 77;
+function field(x, y) {
+  let u = 3.1, v = 1.0;
+  const dx = x - VX, dy = y - VY;
+  const r = Math.max(Math.hypot(dx, dy), 0.05), rc = 7.5;
+  const vt = 12.5 * (r < rc ? r / rc : Math.pow(rc / r, 0.72));
+  u += (-dy / r) * vt - (dx / r) * vt * 0.10;       // cyclonic, slight inflow
+  v += (dx / r) * vt - (dy / r) * vt * 0.10;
+  const jx = (x - 83) / 20, jy = (y - 52) / 6.0;
+  const jet = 7.6 * Math.exp(-0.5 * (jx * jx + jy * jy));  // choked between cape and island
+  u += jet * 0.95; v += jet * 0.30;
+
+  let damp = 1;
+  for (const o of islands) {
+    const ox = x - o.x, oy = y - o.y, rr = Math.hypot(ox, oy) + 1e-4;
+    const R = (o.rx + o.ry) * 0.5;
+    const inward = -(u * ox + v * oy) / rr;
+    if (inward > 0) {                               // flow is pushed around the body
+      const w = 1.15 * Math.exp(-(((rr - R) / (R * 0.7)) ** 2));
+      u += ox / rr * inward * w + (-oy / rr) * inward * w * 0.45;
+      v += oy / rr * inward * w + (ox / rr) * inward * w * 0.45;
+    }
+    const en = ellNorm(x, y, o, 0.06);               // 1 at the coast, along the true outline
+    if (en < 1.5) damp *= 0.5 + 0.5 * clamp((en - 1) / 0.5, 0, 1);
+    const sp = Math.hypot(u, v) + 1e-4, uw = u / sp, vw = v / sp;
+    const along = (x - o.x) * uw + (y - o.y) * vw;
+    const cross = -(x - o.x) * vw + (y - o.y) * uw;
+    if (along > 0) damp *= 1 - 0.35 * Math.exp(-along / (R * 5)) * Math.exp(-(cross * cross) / (2 * (R * 0.7) ** 2));
+  }
+  return { u: u * damp, v: v * damp, m: Math.hypot(u, v) * damp };
+}
+const bandOf = (m) => { let b = 0; for (let k = 1; k < THRESH.length; k++) if (m >= THRESH[k]) b = k; return b; };
+function dirAt(x, y) {
+  const f = field(x, y), m = Math.hypot(f.u, f.v) || 1e-6;
+  return [f.u / m, f.v / m, m];
+}
+
+// ---------------------------------------------------------------------------
+// 3. Streamline engine. Jittered seeds in world units, fixed-length RK2 steps
+//    both ways, stopping only at the frame or at land. No hand-placed vortices.
+// ---------------------------------------------------------------------------
+const HALF_STEPS = 50, STEP = 0.36;
+function integrate(sx, sy) {
+  const pts = [[sx, sy, field(sx, sy).m]];
+  for (const sgn of [1, -1]) {
+    let x = sx, y = sy, seg = [];
+    for (let i = 0; i < HALF_STEPS; i++) {
+      const [d1x, d1y, m1] = dirAt(x, y);
+      const h = STEP * (m1 < 2 ? 0.55 : 1);
+      const [d2x, d2y] = dirAt(x + d1x * h * 0.5, y + d1y * h * 0.5);
+      x += d2x * h; y += d2y * h;
+      if (x < -1 || x > 161 || y < -1 || y > 91) break;
+      if (landAt(x, y)) break;
+      seg.push([x, y, field(x, y).m]);
+    }
+    if (sgn > 0) pts.push(...seg); else pts.unshift(...seg.reverse());
+  }
+  return pts;
+}
+const seeds = [];
+const SP = 2.7;
+for (let y = 1.4; y < 89; y += SP) for (let x = 1.4; x < 159; x += SP) {
+  const sx = x + (rnd() - 0.5) * SP * 0.82, sy = y + (rnd() - 0.5) * SP * 0.82;
+  if (sx < 0.6 || sx > 159.4 || sy < 0.6 || sy > 89.4) continue;
+  if (landAt(sx, sy)) continue;
+  seeds.push([sx, sy]);
+}
+const lines = seeds.map(([x, y]) => integrate(x, y)).filter((P) => P.length > 8);
+
+// ---------------------------------------------------------------------------
+// 4. Paper, sea tint, fibre, graticule.
+// ---------------------------------------------------------------------------
+g.fillStyle = PAPER; g.fillRect(0, 0, W, H);
+g.fillStyle = "rgba(172,186,184,0.10)"; g.fillRect(0, 0, W, H);  // faint cool water
+for (let i = 0; i < 22; i++) {                                    // paper mottling
+  const x = rnd() * W, y = rnd() * H, r = 60 + rnd() * 180;
+  const rg = g.createRadialGradient(x, y, 0, x, y, r);
+  rg.addColorStop(0, "rgba(126,96,54,0.035)"); rg.addColorStop(1, "rgba(126,96,54,0)");
+  g.fillStyle = rg; g.fillRect(x - r, y - r, r * 2, r * 2);
+}
+for (let i = 0; i < 2600; i++) {                                  // fibre
+  const x = rnd() * W, y = rnd() * H, l = 0.6 + rnd() * 2.2;
+  g.strokeStyle = rnd() < 0.5 ? "rgba(96,74,42,0.055)" : "rgba(255,251,236,0.055)";
+  g.lineWidth = 0.45;
+  g.beginPath(); g.moveTo(x, y); g.lineTo(x + l, y + (rnd() - 0.5) * 0.8); g.stroke();
+}
+g.strokeStyle = "rgba(70,66,54,0.11)"; g.lineWidth = 0.5;
+for (let x = 80; x < W; x += 80) { g.beginPath(); g.moveTo(x, 24); g.lineTo(x, H - 24); g.stroke(); }
+for (let y = 80; y < H; y += 80) { g.beginPath(); g.moveTo(24, y); g.lineTo(W - 24, y); g.stroke(); }
+
+// ---------------------------------------------------------------------------
+// 5. Streamlines: fine engraved base, then tapered strokes running along them.
+// ---------------------------------------------------------------------------
+const paths = RAMP.map(() => new Path2D());
+const calmPath = new Path2D();
+for (const P of lines) {
+  let cur = -1;
+  for (let i = 2; i < P.length - 2; i++) {
+    const [wx, wy, m] = P[i];
+    const mm = (P[i - 1][2] + m + P[i + 1][2]) / 3;
+    if (mm < 2.0) {
+      cur = -1;
+      if (i > 5 && i < P.length - 6) {
+        calmPath.moveTo(px(P[i - 1][0]), py(P[i - 1][1]));
+        calmPath.lineTo(px(wx), py(wy));
+      }
+      continue;
+    }
+    const b = bandOf(mm);
+    if (b !== cur) { paths[b].moveTo(px(P[i - 1][0]), py(P[i - 1][1])); cur = b; }
+    paths[b].lineTo(px(wx), py(wy));
+  }
+}
+g.lineCap = "round"; g.lineJoin = "round";
+g.strokeStyle = INK; g.globalAlpha = 0.07; g.lineWidth = 1.5;
+for (let b = 0; b < 7; b++) g.stroke(paths[b]);
+for (let b = 0; b < 7; b++) {
+  g.strokeStyle = RAMP[b]; g.globalAlpha = 0.60 + 0.05 * b;
+  g.lineWidth = 0.52 + (b >= 3 ? 0.10 : 0) + (b >= 5 ? 0.10 : 0);
+  g.stroke(paths[b]);
+}
+g.strokeStyle = INK; g.globalAlpha = 0.10; g.lineWidth = 0.45; g.stroke(calmPath);
+g.globalAlpha = 1;
+
+// Tapered strokes: four linked segments from a solid head to a hairline tail.
+function comet(P, idx, b) {
+  const seg = [[P[idx][0], P[idx][1], 0]];
+  let acc = 0, j = idx;
+  while (j > 0 && acc < (9 + 10 * Math.min(1, P[idx][2] / 15)) / U) {
+    const a = P[j - 1], c = P[j];
+    acc += Math.hypot(a[0] - c[0], a[1] - c[1]); j--;
+    seg.push([a[0], a[1], acc]);
+  }
+  for (let s = 0; s < seg.length - 1; s++) {
+    const f = 1 - s / (seg.length - 1);
+    g.strokeStyle = DARK[b];
+    g.globalAlpha = (0.04 + 0.52 * f * f) * (0.7 + 0.3 * Math.min(1, P[idx][2] / 14));
+    g.lineWidth = 0.4 + 0.95 * f;
+    g.beginPath(); g.moveTo(px(seg[s][0]), py(seg[s][1])); g.lineTo(px(seg[s + 1][0]), py(seg[s + 1][1])); g.stroke();
+  }
+  g.fillStyle = DARK[b]; g.globalAlpha = 0.55;
+  g.beginPath(); g.arc(px(P[idx][0]), py(P[idx][1]), 0.7, 0, 7); g.fill();
+}
+for (let li = 0; li < lines.length; li++) {
+  const P = lines[li];
+  if (P.length < 28) continue;
+  const mid = P[Math.floor(P.length * 0.5)][2];
+  if (mid < 5) continue;
+  const n = mid > 12 ? 2 : 1;
+  for (let k = 0; k < n; k++) {
+    const idx = 4 + Math.floor(((li * 0.7548776662 + k * 0.381966) % 1) * (P.length - 10));
+    comet(P, idx, bandOf(P[idx][2]));
+  }
+}
+g.globalAlpha = 1;
+
+// ---------------------------------------------------------------------------
+// 6. Land: umber wash, hill shading, stipple, relief contours, double coastline.
+// ---------------------------------------------------------------------------
+const shapes = [];
+{
+  const m = [];
+  for (let y = 0; y <= 90; y += 0.7) m.push([coastX(y), y]);
+  m.push([0, 90], [0, 0]);
+  shapes.push(m);
+}
+for (const o of islands) {
+  const s = [];
+  for (let i = 0; i <= 120; i++) {
+    const a = (i / 120) * Math.PI * 2;
+    const wob = 1 + 0.06 * Math.sin(5 * a + o.ph) + 0.035 * Math.sin(9 * a + 1.7);
+    const ex = Math.cos(a) * o.rx * wob, ey = Math.sin(a) * o.ry * wob;
+    const c = Math.cos(o.rot), sn = Math.sin(o.rot);
+    s.push([o.x + ex * c - ey * sn, o.y + ex * sn + ey * c]);
+  }
+  shapes.push(s);
+}
+const landClip = new Path2D();
+for (const s of shapes) {
+  landClip.moveTo(px(s[0][0]), py(s[0][1]));
+  for (let i = 1; i < s.length; i++) landClip.lineTo(px(s[i][0]), py(s[i][1]));
+  landClip.closePath();
+}
+g.fillStyle = LAND; g.fill(landClip);
+
+const hills = [
+  { x: 15, y: 66, r: 21, s: 1.0 }, { x: 9, y: 34, r: 15, s: 0.8 },
+  { x: 28, y: 14, r: 12, s: 0.7 }, { x: 108, y: 56, r: 12, s: 0.85 },
+  { x: 134, y: 76, r: 8, s: 0.5 }, { x: 86, y: 28, r: 4.6, s: 0.4 },
+];
+const elev = (x, y) => clamp(hills.reduce((e, h) => e + h.s * Math.exp(-((x - h.x) ** 2 + (y - h.y) ** 2) / (2 * h.r * h.r)), 0), 0, 1);
+
+g.save(); g.clip(landClip);
+for (const h of hills) {
+  const rg = g.createRadialGradient(px(h.x), py(h.y), 4, px(h.x), py(h.y), px(h.r) * 1.5);
+  rg.addColorStop(0, `rgba(112,84,44,${0.30 * h.s})`); rg.addColorStop(1, "rgba(112,84,44,0)");
+  g.fillStyle = rg; g.fillRect(0, 0, W, H);
+}
+g.strokeStyle = "rgba(104,80,46,0.055)"; g.lineWidth = 0.5;
+for (let d = -900; d < 1600; d += 5.5) {
+  g.beginPath(); g.moveTo(d, 0); g.lineTo(d + 900, 900); g.stroke();
+}
+for (let i = 0; i < 8000; i++) {
+  const x = rnd() * 160, y = rnd() * 90;
+  if (!landAt(x, y)) continue;
+  const e = elev(x, y);
+  if (rnd() > 0.12 + 0.70 * e) continue;
+  g.fillStyle = `rgba(74,58,34,${0.18 + 0.30 * e})`;
+  g.beginPath(); g.arc(px(x), py(y), 0.3 + rnd() * 0.55, 0, 7); g.fill();
+}
+for (const h of hills) {
+  for (const f of [0.20, 0.32, 0.45, 0.58, 0.72, 0.86]) {
+    const rad = h.r * Math.sqrt(-2 * Math.log(f));
+    g.strokeStyle = "rgba(100,76,42,0.38)"; g.lineWidth = 0.55;
+    g.beginPath();
+    for (let i = 0; i <= 72; i++) {
+      const a = (i / 72) * Math.PI * 2;
+      const wob = 1 + 0.12 * Math.sin(3 * a + h.x) + 0.07 * Math.sin(7 * a + h.y);
+      const X = px(h.x + Math.cos(a) * rad * wob), Y = py(h.y + Math.sin(a) * rad * wob * 0.85);
+      i ? g.lineTo(X, Y) : g.moveTo(X, Y);
+    }
+    g.stroke();
+  }
+}
+g.restore();
+
+// Coast: a wide ink band re-cut with paper leaves two engraved parallel lines.
+for (const s of shapes) {
+  const P = new Path2D();
+  P.moveTo(px(s[0][0]), py(s[0][1]));
+  for (let i = 1; i < s.length; i++) P.lineTo(px(s[i][0]), py(s[i][1]));
+  P.closePath();
+  g.strokeStyle = "rgba(38,44,56,0.10)"; g.lineWidth = 4.0; g.stroke(P);
+  g.strokeStyle = INK; g.lineWidth = 2.0; g.globalAlpha = 0.9; g.stroke(P);
+  g.strokeStyle = PAPER; g.lineWidth = 0.85; g.globalAlpha = 1; g.stroke(P);
+}
+g.globalAlpha = 1;
+
+// dotted depth contours: the sea keeps sounding even where the wind is drawn
+for (const o of islands) {
+  for (const k of [1.28, 1.55]) {
+    g.strokeStyle = "rgba(38,44,56,0.28)"; g.lineWidth = 0.55;
+    g.setLineDash([1.6, 4.2]);
+    g.beginPath();
+    for (let i = 0; i <= 120; i++) {
+      const a = (i / 120) * Math.PI * 2;
+      const wob = 1 + 0.06 * Math.sin(5 * a + o.ph) + 0.035 * Math.sin(9 * a + 1.7);
+      const ex = Math.cos(a) * o.rx * wob * k, ey = Math.sin(a) * o.ry * wob * k;
+      const c = Math.cos(o.rot), sn = Math.sin(o.rot);
+      const X = px(o.x + ex * c - ey * sn), Y = py(o.y + ex * sn + ey * c);
+      i ? g.lineTo(X, Y) : g.moveTo(X, Y);
+    }
+    g.stroke();
+  }
+}
+g.setLineDash([]);
+
+// ---------------------------------------------------------------------------
+// 7. Type and marginalia. A CJK serif for names, a book italic for water, mono
+//    for readings; one cartouche, one pinned verdict, no slide furniture.
+// ---------------------------------------------------------------------------
+function txt(s, x, y, o = {}) {
+  g.save();
+  g.font = `${o.italic ? "italic " : ""}${o.weight || 400} ${o.size || 10}px ${o.font || BOOK}`;
+  g.fillStyle = o.color || INK;
+  g.globalAlpha = o.alpha ?? 1;
+  g.textAlign = o.align || "left"; g.textBaseline = o.base || "alphabetic";
+  g.letterSpacing = (o.track || 0) + "px";
+  if (o.halo) {
+    g.strokeStyle = o.halo; g.lineWidth = o.haloW || 2.6; g.globalAlpha = (o.alpha ?? 1) * 0.9;
+    g.strokeText(s, x, y); g.globalAlpha = o.alpha ?? 1;
+  }
+  g.fillText(s, x, y); g.restore();
+}
+
+// water names
+txt("青 湾", 322, 196, { size: 13, font: CJK, track: 3, alpha: 0.62, halo: PAPER, haloW: 2 });
+txt("外 海", 1108, 300, { size: 13, font: CJK, track: 3, alpha: 0.62, halo: PAPER, haloW: 2 });
+txt("the outer reach", 1110, 316, { size: 8.5, italic: true, alpha: 0.55, track: 0.6, halo: PAPER, haloW: 1.8 });
+txt("岬 角", 352, 468, { size: 10, font: CJK, track: 2, alpha: 0.55, halo: PAPER, haloW: 2 });
+
+// villages and a tide station: printed things the field has to move around
+for (const [vx, vy] of [[23, 58], [17, 39], [31, 20]]) {
+  for (let i = 0; i < 4; i++) {
+    g.fillStyle = i === 3 ? INK : "rgba(38,44,56,0.72)";
+    g.fillRect(px(vx) + (i % 2) * 3.4, py(vy) - Math.floor(i / 2) * 3.4, 2.4, 2.4);
+  }
+}
+g.strokeStyle = INK; g.globalAlpha = 0.6; g.lineWidth = 0.7;
+g.beginPath(); g.arc(px(57.5), py(52), 3.2, 0, 7); g.stroke();
+g.beginPath(); g.moveTo(px(57.5) - 1.6, py(52)); g.lineTo(px(57.5) + 1.6, py(52)); g.stroke();
+g.globalAlpha = 1;
+txt("岬角站", px(57.5) + 7, py(52) - 5, { size: 6.5, font: CJK, alpha: 0.55, track: 0.8, halo: PAPER, haloW: 2 });
+
+// pinned reading: the strongest point of the strait jet, read from the field
+const PXW = 73, PYW = 52.5, readV = field(PXW, PYW).m;
+const rx = px(PXW), ry = py(PYW);
+g.strokeStyle = "#C83A24"; g.globalAlpha = 0.8; g.lineWidth = 0.8;
+g.beginPath(); g.moveTo(rx + 3, ry + 2); g.lineTo(rx - 34, ry + 50); g.lineTo(rx - 42, ry + 50); g.stroke();
+g.globalAlpha = 1;
+g.fillStyle = "#C83A24"; g.beginPath(); g.arc(rx, ry, 1.8, 0, 7); g.fill();
+g.strokeStyle = "#C83A24"; g.lineWidth = 0.7; g.beginPath(); g.arc(rx, ry, 4.4, 0, 7); g.stroke();
+txt(readV.toFixed(1) + " m/s", rx - 44, ry + 68, { size: 17, font: MONO, color: "#C83A24", align: "right", halo: PAPER, haloW: 3.6 });
+txt("岬角束流", rx - 44, ry + 84, { size: 10.5, font: CJK, color: "#C83A24", align: "right", track: 1.4, alpha: 0.95, halo: PAPER, haloW: 3 });
+
+// cartouche
+const cx0 = 1002, cy0 = 548, cw = 252, ch = 132;
+g.fillStyle = "rgba(236,224,196,0.95)"; g.fillRect(cx0, cy0, cw, ch);
+g.strokeStyle = INK; g.globalAlpha = 0.72; g.lineWidth = 0.9; g.strokeRect(cx0 + 0.5, cy0 + 0.5, cw - 1, ch - 1);
+g.globalAlpha = 0.38; g.lineWidth = 0.5; g.strokeRect(cx0 + 5, cy0 + 5, cw - 10, ch - 10);
+g.globalAlpha = 1;
+txt("青 湾 风 场", cx0 + 14, cy0 + 27, { size: 16, font: CJK, weight: 700, track: 2.2 });
+txt("wind field  ·  14:20 local", cx0 + 14, cy0 + 42, { size: 8, italic: true, alpha: 0.62, track: 0.4 });
+g.strokeStyle = INK; g.globalAlpha = 0.3; g.lineWidth = 0.5;
+g.beginPath(); g.moveTo(cx0 + 14, cy0 + 50); g.lineTo(cx0 + cw - 14, cy0 + 50); g.stroke(); g.globalAlpha = 1;
+txt("速度 / m s⁻¹", cx0 + 14, cy0 + 64, { size: 7, font: MONO, alpha: 0.66, track: 0.6 });
+const bx = cx0 + 14, by = cy0 + 72, bw = cw - 28, segW = bw / 7;
+for (let b = 0; b < 7; b++) { g.fillStyle = RAMP[b]; g.fillRect(bx + b * segW, by, segW + 0.4, 9); }
+g.strokeStyle = "rgba(38,44,56,0.55)"; g.lineWidth = 0.4; g.strokeRect(bx, by + 0.2, bw, 9);
+for (let b = 0; b < 7; b++) {
+  txt(String(THRESH[b]), bx + b * segW + 0.5, by + 18, { size: 6.5, font: MONO, alpha: 0.7, align: "center" });
+  if (b) { g.strokeStyle = "rgba(38,44,56,0.35)"; g.lineWidth = 0.4; g.beginPath(); g.moveTo(bx + b * segW, by); g.lineTo(bx + b * segW, by + 3); g.stroke(); }
+}
+txt("15+", bx + bw - 2, by + 18, { size: 6.5, font: MONO, alpha: 0.7, align: "right" });
+txt("STREAMLINE SURVEY · QING BAY", cx0 + 14, cy0 + 116, { size: 6.5, font: MONO, alpha: 0.55, track: 0.7 });
+
+// scale, north, graticule notes
+const sbx = 42, sby = 664;
+for (let i = 0; i < 5; i++) {
+  g.fillStyle = i % 2 ? "#ECE0C4" : INK;
+  g.globalAlpha = i % 2 ? 0.9 : 0.78; g.fillRect(sbx + i * 20, sby, 20, 4);
+}
+g.globalAlpha = 1; g.strokeStyle = INK; g.lineWidth = 0.5; g.strokeRect(sbx, sby, 100, 4);
+txt("0", sbx, sby + 13, { size: 6.5, font: MONO, align: "center", alpha: 0.7 });
+txt("5", sbx + 50, sby + 13, { size: 6.5, font: MONO, align: "center", alpha: 0.7 });
+txt("10 km", sbx + 100, sby + 13, { size: 6.5, font: MONO, align: "center", alpha: 0.7 });
+g.strokeStyle = INK; g.globalAlpha = 0.72; g.lineWidth = 0.8;
+g.beginPath(); g.moveTo(58, 630); g.lineTo(58, 612); g.stroke();
+g.beginPath(); g.moveTo(58, 612); g.lineTo(54.5, 618); g.lineTo(61.5, 618); g.closePath(); g.fillStyle = INK; g.fill();
+g.globalAlpha = 1;
+txt("N", 58, 606, { size: 7, font: MONO, align: "center", alpha: 0.75 });
+
+// frame: double rule with corner ticks
+g.strokeStyle = INK; g.globalAlpha = 0.78; g.lineWidth = 1.1; g.strokeRect(14, 14, W - 28, H - 28);
+g.globalAlpha = 0.34; g.lineWidth = 0.5; g.strokeRect(20, 20, W - 40, H - 40);
+g.globalAlpha = 0.7; g.lineWidth = 0.7;
+for (const [x, y] of [[14, 14], [W - 14, 14], [14, H - 14], [W - 14, H - 14]]) {
+  g.beginPath(); g.moveTo(x - 5, y); g.lineTo(x + 5, y); g.moveTo(x, y - 5); g.lineTo(x, y + 5); g.stroke();
+}
+g.globalAlpha = 1;
+txt("31° 20′ N  ·  08° 45′ E", 32, 34, { size: 7, font: MONO, alpha: 0.66, track: 0.8, halo: PAPER, haloW: 1.8 });
+txt("风 速 图  ·  10 米 高 度", W - 32, 34, { size: 7, font: CJK, alpha: 0.66, align: "right", track: 1.2, halo: PAPER, haloW: 1.8 });
+
+// paper edge, warm vignette, fine ink grain
+const vg = g.createRadialGradient(640, 350, 280, 640, 350, 820);
+vg.addColorStop(0, "rgba(86,62,30,0)"); vg.addColorStop(0.62, "rgba(86,62,30,0.045)"); vg.addColorStop(1, "rgba(86,62,30,0.16)");
+g.fillStyle = vg; g.fillRect(0, 0, W, H);
+for (let i = 0; i < 4200; i++) {
+  g.fillStyle = `rgba(38,30,18,${0.02 + rnd() * 0.035})`;
+  g.fillRect(rnd() * W, rnd() * H, 0.6, 0.6);
+}
+
+// ---------------------------------------------------------------------------
+// 8. Canvas -> texture -> orthographic frame, then measure the pixels.
+// ---------------------------------------------------------------------------
+const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById("c"), antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1);
+renderer.setSize(W, H, false);
+renderer.toneMapping = THREE.NoToneMapping;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.setClearColor(0xECE0C4, 1);
+const scene = new THREE.Scene();
+const tex = new THREE.CanvasTexture(cv);
+tex.colorSpace = THREE.SRGBColorSpace;
+tex.minFilter = tex.magFilter = THREE.LinearFilter;
+tex.generateMipmaps = false;
+const plane = new THREE.Mesh(new THREE.PlaneGeometry(W, H), new THREE.MeshBasicMaterial({ map: tex, toneMapped: false }));
+scene.add(plane);
+const cam = new THREE.OrthographicCamera(-W / 2, W / 2, H / 2, -H / 2, 0.1, 10);
+cam.position.z = 1;
+renderer.render(scene, cam);
+
+const url = renderer.domElement.toDataURL("image/png");
+const div = document.createElement("div");
+div.id = "frame"; div.textContent = url;
+document.body.appendChild(div);
+const gl = renderer.getContext();
+const dw = gl.drawingBufferWidth, dh = gl.drawingBufferHeight;
+const buf = new Uint8Array(dw * dh * 4);
+gl.readPixels(0, 0, dw, dh, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+let sum = 0, clip = 0, dark = 0;
+for (let i = 0; i < buf.length; i += 4) {
+  const lum = (0.2126 * buf[i] + 0.7152 * buf[i + 1] + 0.0722 * buf[i + 2]) / 255;
+  sum += lum;
+  if (buf[i] > 250 && buf[i + 1] > 250 && buf[i + 2] > 250) clip += 1;
+  if (lum < 8 / 255) dark += 1;
+}
+const n = dw * dh;
+document.title = `t=${t} mean:${(sum / n).toFixed(4)} clip:${(clip / n).toFixed(4)} dark:${(dark / n).toFixed(4)}`;
+</script></body></html>

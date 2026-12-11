@@ -1,0 +1,594 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>html,body{margin:0;background:#000;overflow:hidden}canvas{display:block}</style>
+<script type="importmap">
+{ "imports": {
+  "three": "/three/build/three.module.js",
+  "three/addons/": "/three/examples/jsm/"
+} }
+</script>
+</head>
+<body><canvas id="c"></canvas>
+<script type="module">
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+
+const W = 1280, H = 720;
+const p = new URLSearchParams(location.search);
+const t = Number(p.get("t") || 0);        // seconds into the shot
+const set = p.get("set") || "/film/sets/hall.glb";
+
+window.addEventListener("error", (e) => {
+  document.title = "JS ERROR: " + (e.message || e.error);
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${e.message}</pre>`);
+});
+
+if (set.includes("ipad-sketch")) {
+  // =========================================================================
+  // Tablet Sketch Explainer, frame 0. One cream page fills the frame: the page
+  // is turned a couple of degrees, the marks stay fixed to it. Graphite and
+  // construction lines are stamped along splines, then thresholded by a fixed
+  // paper grain; flat colour blocks sit under them, shifted down-right, with
+  // ragged edges and half-coloured along a boustrophedon pass. A clean stylus
+  // is the only "real" object. Subtitles live outside the page, on a chip.
+  // =========================================================================
+  const S = 2;
+  const cv = document.getElementById("c");
+  cv.width = W * S; cv.height = H * S;
+  const out = cv.getContext("2d");
+  const page = document.createElement("canvas");
+  page.width = W * S; page.height = H * S;
+  const g = page.getContext("2d");
+  g.scale(S, S);
+
+  const PAPER = [243, 234, 219];
+  const GRAPHITE = "#43362E";
+  const LIGHT = "#A8998A";
+  const CORAL = "#DC6A4C";
+  const HAND = '"Ink Free","Segoe Print","Bradley Hand",cursive';
+  const ZH = '"KaiTi","STKaiti","Microsoft YaHei",serif';
+
+  function mulberry32(a) {
+    return function () {
+      a |= 0; a = (a + 0x6D2B79F5) | 0;
+      let r = Math.imul(a ^ (a >>> 15), 1 | a);
+      r = (r + Math.imul(r ^ (r >>> 7), 61 | r)) ^ r;
+      return ((r ^ (r >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+  function hash2(x, y) {
+    let h = Math.imul(x | 0, 374761393) + Math.imul(y | 0, 668265263);
+    h = Math.imul(h ^ (h >>> 13), 1274126177);
+    return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+  }
+  const rnd = mulberry32(20261211);
+
+  // --- paper: fine anchored grain + slow mottle + sparse speck -----------------
+  const pw = page.width, ph = page.height;
+  g.fillStyle = `rgb(${PAPER[0]},${PAPER[1]},${PAPER[2]})`;
+  g.fillRect(0, 0, W, H);
+  const paperImg = g.getImageData(0, 0, pw, ph);
+  const pd = paperImg.data;
+  const grain = new Float32Array(pw * ph);
+  for (let y = 0; y < ph; y++) {
+    for (let x = 0; x < pw; x++) {
+      const i = y * pw + x, o = i * 4;
+      const n1 = (hash2(x, y) + hash2(x + 1, y) + hash2(x, y + 1) + hash2(x + 1, y + 1)) * 0.25;
+      const n2 = hash2(x * 3 + 71, y * 3 + 29);
+      grain[i] = hash2(x * 5 + 17, y * 5 + 31) * 0.6 + n2 * 0.4;
+      const mottle = Math.sin(x * 0.0032 + 1.3) * Math.sin(y * 0.0047 + 0.4) * 3
+        + Math.sin(x * 0.0011 + y * 0.0017) * 2;
+      const speck = hash2(x * 7 + 13, y * 7 + 5) < 0.0012 ? -9 : 0;
+      const j = (n1 - 0.5) * 7 + mottle + speck;
+      pd[o] = Math.max(0, Math.min(255, PAPER[0] + j));
+      pd[o + 1] = Math.max(0, Math.min(255, PAPER[1] + j * 0.95));
+      pd[o + 2] = Math.max(0, Math.min(255, PAPER[2] + j * 0.85));
+    }
+  }
+  g.putImageData(paperImg, 0, 0);
+
+  // --- shapes ---------------------------------------------------------------
+  function peachOutline(cx, cy, rx, ry, seed) {
+    const pts = [];
+    for (let i = 0; i <= 132; i++) {
+      const a = (i / 132) * Math.PI * 2 - Math.PI / 2;
+      const d = Math.atan2(Math.sin(a + Math.PI / 2), Math.cos(a + Math.PI / 2));
+      const topness = Math.exp(-(d * d) / 0.055);
+      const shoulder = Math.exp(-((Math.abs(d) - 0.85) ** 2) / 0.3);
+      let r = 1 + 0.014 * Math.sin(3 * a + seed) + 0.008 * Math.sin(7 * a + seed);
+      r *= 1 - 0.17 * topness + 0.022 * shoulder;
+      pts.push([cx + Math.cos(a) * rx * r, cy + Math.sin(a) * ry * r]);
+    }
+    return pts;
+  }
+  function almond(x0, y0, x1, y1, bulge, seed) {
+    const mx = (x0 + x1) / 2, my = (y0 + y1) / 2;
+    const dx = x1 - x0, dy = y1 - y0, l = Math.hypot(dx, dy) || 1;
+    const nx = -dy / l, ny = dx / l;
+    const c1 = [mx + nx * bulge, my + ny * bulge];
+    const c2 = [mx - nx * bulge, my - ny * bulge];
+    const pts = [];
+    for (let i = 0; i <= 40; i++) {
+      const t = i / 40, u = 1 - t;
+      pts.push([u * u * x0 + 2 * u * t * c1[0] + t * t * x1,
+                u * u * y0 + 2 * u * t * c1[1] + t * t * y1]);
+    }
+    for (let i = 0; i <= 40; i++) {
+      const t = i / 40, u = 1 - t;
+      pts.push([u * u * x1 + 2 * u * t * c2[0] + t * t * x0,
+                u * u * y1 + 2 * u * t * c2[1] + t * t * y0]);
+    }
+    return pts;
+  }
+  function rough(pts, seed, amp = 1.8, dx = 0, dy = 0) {
+    const r = mulberry32(seed), res = [];
+    for (let i = 0; i < pts.length; i++) {
+      const a = pts[(i - 1 + pts.length) % pts.length], b = pts[(i + 1) % pts.length], p = pts[i];
+      let nx = -(b[1] - a[1]), ny = b[0] - a[0];
+      const l = Math.hypot(nx, ny) || 1; nx /= l; ny /= l;
+      const off = (r() - 0.5) * amp * 1.2 + Math.sin(i * 0.7 + seed) * amp * 0.4;
+      res.push([p[0] + dx + nx * off, p[1] + dy + ny * off]);
+    }
+    return res;
+  }
+  function pathFrom(ctx, pts) {
+    ctx.beginPath();
+    ctx.moveTo(pts[0][0], pts[0][1]);
+    for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+    ctx.closePath();
+  }
+  function roundRect(ctx, x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+  }
+
+  const peach = peachOutline(350, 430, 152, 143, 3);
+  const half = peachOutline(938, 384, 84, 80, 8);
+  const leafA = almond(388, 292, 545, 246, 42, 5);
+  const leafB = almond(382, 300, 286, 258, 28, 6);
+  const stem = [[371, 300], [378, 278], [391, 263], [405, 252], [412, 241]];
+
+  // --- colour blocks, multiply, shifted off the line ------------------------
+  function colorLayer(draw) {
+    const c = document.createElement("canvas");
+    c.width = pw; c.height = ph;
+    const x = c.getContext("2d");
+    x.scale(S, S);
+    draw(x);
+    g.save();
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.globalCompositeOperation = "multiply";
+    g.drawImage(c, 0, 0);
+    g.restore();
+  }
+
+  // peach: one block, half revealed along a left-to-right boustrophedon pass
+  colorLayer((x) => {
+    const bp = rough(peach, 9, 2.4, 9, 11);
+    x.save();
+    pathFrom(x, bp); x.clip();
+    x.fillStyle = "#F0B79C"; x.fillRect(0, 0, W, H);
+    const blob = (cx, cy, rx, ry, seed) => {
+      const q = [];
+      for (let i = 0; i < 64; i++) {
+        const a = (i / 64) * Math.PI * 2;
+        const w = 1 + 0.05 * Math.sin(a * 3 + seed) + 0.03 * Math.sin(a * 7 + seed);
+        q.push([cx + Math.cos(a) * rx * w, cy + Math.sin(a) * ry * w]);
+      }
+      return q;
+    };
+    x.fillStyle = "rgba(201,123,96,0.38)";
+    pathFrom(x, rough(blob(432, 492, 98, 82, 2), 16, 4)); x.fill();
+    x.fillStyle = "rgba(185,198,142,0.55)";
+    pathFrom(x, rough(blob(296, 336, 58, 43, 5), 17, 3.2)); x.fill();
+    // holes: highlights, seam and the leaves in front cut the block
+    x.globalCompositeOperation = "destination-out";
+    x.fillStyle = "#000";
+    x.beginPath(); x.ellipse(306, 378, 23, 12, -0.45, 0, 6.283); x.fill();
+    x.beginPath(); x.ellipse(356, 302, 5, 17, 0.12, 0, 6.283); x.fill();
+    pathFrom(x, rough(leafA, 7, 1.0, 9, 11)); x.fill();
+    pathFrom(x, rough(leafB, 8, 1.0, 9, 11)); x.fill();
+    // the colour pass stops part way across: ragged rows with visible stroke ends.
+    // Build the mask on its own canvas: destination-in applies per draw call, so
+    // painting the rows one by one straight onto the block would keep only the last.
+    x.restore();
+    const mask = document.createElement("canvas");
+    mask.width = pw; mask.height = ph;
+    const mx = mask.getContext("2d");
+    mx.scale(S, S);
+    mx.beginPath();
+    mx.moveTo(bp[0][0], bp[0][1]);
+    for (let i = 1; i < bp.length; i++) mx.lineTo(bp[i][0], bp[i][1]);
+    mx.closePath(); mx.clip();
+    mx.fillStyle = "#fff";
+    // one wobbly frontier for the whole pass, not a stack of stair steps
+    mx.beginPath();
+    mx.moveTo(110, 292);
+    for (let y = 296; y <= 582; y += 6) {
+      const fx = 296 + (y - 300) * 0.62 + Math.sin(y * 0.03) * 5
+        + Math.sin(y * 0.11 + 1.7) * 3 + (rnd() - 0.5) * 4;
+      mx.lineTo(fx, y);
+    }
+    mx.lineTo(110, 582);
+    mx.closePath();
+    mx.fill();
+    // broken ends of the last back-and-forth strokes, just past the frontier
+    for (let i = 0; i < 7; i++) {
+      const y = 438 + i * 16;
+      const fx = 296 + (y - 300) * 0.62 + Math.sin(y * 0.03) * 5
+        + Math.sin(y * 0.11 + 1.7) * 3;
+      mx.fillRect(fx - 3 + rnd() * 4, y + rnd() * 3, 10 + rnd() * 16, 3.4);
+    }
+    x.save();
+    x.setTransform(1, 0, 0, 1, 0, 0);
+    x.globalCompositeOperation = "destination-in";
+    x.drawImage(mask, 0, 0);
+    x.restore();
+    // strokes that have just stopped, and a few pale ones still run past
+    x.save();
+    pathFrom(x, bp); x.clip();
+    for (let i = 0; i < 5; i++) {
+      const y = 452 + i * 14;
+      const frontier = 296 + (y - 300) * 0.62 + Math.sin(y * 0.03) * 5;
+      x.fillStyle = "rgba(240,183,156,0.85)";
+      x.fillRect(frontier + 4, y, 14 + i * 4 + rnd() * 6, 3.8);
+      x.fillStyle = "rgba(240,183,156,0.45)";
+      x.fillRect(frontier + 22 + i * 4, y + 7, 10 + rnd() * 10, 3.2);
+    }
+    x.fillStyle = "rgba(240,183,156,0.4)";
+    for (let i = 0; i < 3; i++) {
+      const y = 486 + i * 16;
+      const frontier = 296 + (y - 300) * 0.62 + Math.sin(y * 0.03) * 5;
+      x.fillRect(frontier + 30 + i * 5, y, 14 + rnd() * 10, 3.0);
+    }
+    x.restore();
+  });
+
+  // mustard highlight under the title word; its own block, down-right
+  colorLayer((x) => {
+    const p = rough([[78, 148], [440, 142], [450, 227], [86, 233]], 21, 1.8, 8, 10);
+    pathFrom(x, p);
+    x.fillStyle = "rgba(241,192,79,0.9)"; x.fill();
+  });
+
+  // three state swatches: unripe / ripe / over-ripe
+  const sw = [
+    { x: 700, y: 532, c: "#BAC88C", dark: "rgba(122,140,84,0.45)", label: "day 1" },
+    { x: 830, y: 532, c: "#E8A585", dark: "rgba(174,104,74,0.45)", label: "day 5" },
+    { x: 960, y: 532, c: "#D98A54", dark: "rgba(145,82,42,0.45)", label: "day 9" },
+  ];
+  colorLayer((x) => {
+    for (const s of sw) {
+      x.save();
+      x.translate(s.x + 5, s.y + 6);
+      x.rotate((rnd() - 0.5) * 0.12);
+      x.beginPath(); x.ellipse(0, 0, 27, 26, 0, 0, 6.283); x.fillStyle = s.c; x.fill();
+      x.clip();
+      x.fillStyle = s.dark;
+      x.beginPath(); x.ellipse(13, 11, 21, 18, 0, 0, 6.283); x.fill();
+      x.restore();
+    }
+  });
+
+  // --- pencil layers: coverage, then the paper-tooth threshold -------------
+  function pencil(color, alpha, draw) {
+    const c = document.createElement("canvas");
+    c.width = pw; c.height = ph;
+    const x = c.getContext("2d");
+    x.scale(S, S);
+    draw(x);
+    const src = x.getImageData(0, 0, pw, ph).data;
+    const dst = x.createImageData(pw, ph);
+    const dd = dst.data;
+    for (let i = 0, q = 0; i < pw * ph; i++, q += 4) {
+      const cov = src[q + 3] / 255;
+      const a = cov < 0.02 ? 0
+        : Math.max(0, Math.min(1, (cov * 0.9 - grain[i] * 0.85 + 0.32) * 2.1)) * alpha;
+      dd[q] = color[0]; dd[q + 1] = color[1]; dd[q + 2] = color[2]; dd[q + 3] = a * 255;
+    }
+    x.putImageData(dst, 0, 0);
+    g.save();
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.drawImage(c, 0, 0);
+    g.restore();
+  }
+
+  // stamped-dot brush along a polyline: pressure tapers in and out, width and
+  // density wobble slowly, tiny offset along the normal
+  function brush(ctx, pts, o = {}) {
+    const width = o.w ?? 2.6, alpha = o.alpha ?? 0.9, closed = !!o.closed;
+    const wobble = o.wobble ?? 0.55, seed = o.seed ?? 1;
+    const list = closed ? pts.concat([pts[0]]) : pts;
+    let len = 0;
+    const segs = [];
+    for (let i = 1; i < list.length; i++) {
+      const d = Math.hypot(list[i][0] - list[i - 1][0], list[i][1] - list[i - 1][1]);
+      segs.push(d); len += d;
+    }
+    const step = 0.85;
+    const r = mulberry32(seed);
+    let s = 0;
+    for (let i = 1; i < list.length; i++) {
+      const a = list[i - 1], b = list[i], d = segs[i - 1];
+      if (d < 0.001) continue;
+      let nx = -(b[1] - a[1]) / d, ny = (b[0] - a[0]) / d;
+      for (let u = 0; u < d; u += step) {
+        const f = u / d;
+        const px = a[0] + (b[0] - a[0]) * f, py = a[1] + (b[1] - a[1]) * f;
+        const ss = s + u;
+        const taper = Math.min(1, Math.min(ss, len - ss) / 15) ** 0.45;
+        const slow = 0.72 + 0.28 * Math.sin(ss * 0.045 + seed) * Math.sin(ss * 0.013 + 1.7);
+        const off = Math.sin(ss * 0.06 + seed) * wobble;
+        const w = width * taper * slow * (0.82 + 0.36 * r());
+        ctx.fillStyle = `rgba(0,0,0,${alpha * (0.55 + 0.4 * r()) * taper})`;
+        ctx.beginPath();
+        ctx.arc(px + nx * off, py + ny * off, Math.max(0.22, w * 0.5), 0, 6.283);
+        ctx.fill();
+      }
+      s += d;
+    }
+  }
+
+  // handwriting, glyph by glyph, so the baseline and tilt breathe
+  function handText(ctx, text, x, y, size, font, seed, track = 0) {
+    ctx.save();
+    ctx.font = `${size}px ${font}`;
+    ctx.textBaseline = "alphabetic";
+    ctx.fillStyle = "#000";
+    const r = mulberry32(seed);
+    let cx = x;
+    for (const ch of text) {
+      const w = ctx.measureText(ch).width;
+      ctx.save();
+      ctx.translate(cx, y + (r() - 0.5) * 1.6);
+      ctx.rotate((r() - 0.5) * 0.03);
+      ctx.fillText(ch, 0, 0);
+      ctx.restore();
+      cx += w + track;
+    }
+    ctx.restore();
+  }
+
+  // light construction lines, left in on purpose
+  pencil([168, 153, 138], 0.5, (x) => {
+    brush(x, peachOutline(350, 430, 178, 168, 31), { w: 1.5, alpha: 0.7, closed: true, seed: 31 });
+    brush(x, [[150, 430], [570, 430]], { w: 1.3, alpha: 0.6, seed: 32 });
+    brush(x, [[350, 240], [350, 640]], { w: 1.3, alpha: 0.6, seed: 33 });
+    brush(x, peachOutline(938, 384, 103, 99, 34), { w: 1.4, alpha: 0.65, closed: true, seed: 34 });
+    brush(x, [[830, 384], [1046, 384]], { w: 1.2, alpha: 0.55, seed: 35 });
+    brush(x, [[270, 585], [520, 585]], { w: 1.2, alpha: 0.5, seed: 36 });
+  });
+
+  // graphite: title, notes, labels, every object line
+  pencil([67, 54, 46], 1.0, (x) => {
+    handText(x, "WHEN A PEACH", 82, 120, 54, HAND, 41);
+    handText(x, "RIPENS", 84, 216, 96, HAND, 42);
+    handText(x, "皮先红，", 708, 298, 36, ZH, 43);
+    handText(x, "糖后到", 708, 344, 36, ZH, 44);
+    brush(x, [[826, 350], [858, 358], [888, 370]], { w: 1.6, alpha: 0.65, seed: 45 });
+
+    brush(x, peach, { w: 4.8, alpha: 0.28, closed: true, seed: 461, wobble: 1.7 });
+    brush(x, peach, { w: 3.0, alpha: 0.85, closed: true, seed: 46, wobble: 0.9 });
+    brush(x, [[348, 292], [352, 316], [358, 330]], { w: 2.2, alpha: 0.9, seed: 47 });
+    brush(x, stem, { w: 2.4, alpha: 0.9, seed: 48 });
+    brush(x, leafA, { w: 2.4, alpha: 0.9, closed: true, seed: 49, wobble: 0.7 });
+    brush(x, leafB, { w: 2.2, alpha: 0.85, closed: true, seed: 50, wobble: 0.7 });
+    brush(x, [[400, 285], [458, 264], [512, 249]], { w: 1.5, alpha: 0.7, seed: 51 });
+    brush(x, [[382, 294], [337, 277], [300, 265]], { w: 1.4, alpha: 0.65, seed: 52 });
+
+    // the second peach exists only as line: not coloured yet
+    brush(x, half, { w: 4.0, alpha: 0.24, closed: true, seed: 531, wobble: 1.4 });
+    brush(x, half, { w: 2.6, alpha: 0.85, closed: true, seed: 53, wobble: 0.7 });
+    brush(x, peachOutline(938, 384, 23, 21, 54), { w: 1.9, alpha: 0.8, closed: true, seed: 54 });
+    brush(x, [[938, 300], [938, 330]], { w: 1.8, alpha: 0.7, seed: 55 });
+    brush(x, [[830, 360], [870, 345]], { w: 1.4, alpha: 0.6, seed: 56 });
+    brush(x, [[1016, 412], [1040, 430]], { w: 1.4, alpha: 0.6, seed: 57 });
+
+    for (const s of sw) {
+      brush(x, peachOutline(s.x, s.y, 28, 27, s.x + 58), { w: 2.0, alpha: 0.85, closed: true, seed: s.x + 59, wobble: 0.4 });
+      handText(x, s.label, s.x - (s.label.length * 6.2), s.y + 48, 22, HAND, Math.round(s.x));
+    }
+    // faint hatch under the half peach: "not done yet"
+    for (let i = 0; i < 3; i++) brush(x, [[900, 500 + i * 6], [972, 500 + i * 6]], { w: 1.1, alpha: 0.35, seed: 70 + i });
+  });
+
+  // coral: the explaining marks only
+  pencil([220, 106, 76], 0.92, (x) => {
+    brush(x, [[84, 232], [262, 228], [436, 224]], { w: 3.4, alpha: 0.9, seed: 81 });
+    brush(x, [[86, 238], [436, 230]], { w: 1.8, alpha: 0.7, seed: 82 });
+    brush(x, peachOutline(830, 532, 37, 36, 83), { w: 2.6, alpha: 0.9, closed: true, seed: 83 });
+    // arrow from the ripe swatch back to the peach
+    const arrow = [[828, 498], [790, 462], [720, 438], [645, 430], [575, 437], [520, 450]];
+    brush(x, arrow, { w: 2.4, alpha: 0.9, seed: 84 });
+    brush(x, [[520, 450], [536, 436]], { w: 2.2, alpha: 0.9, seed: 85 });
+    brush(x, [[520, 450], [538, 456]], { w: 2.2, alpha: 0.9, seed: 86 });
+    // two burst ticks at the colour frontier where the stylus is
+    brush(x, [[432, 448], [446, 442]], { w: 2.0, alpha: 0.85, seed: 87 });
+    brush(x, [[434, 462], [449, 460]], { w: 2.0, alpha: 0.85, seed: 88 });
+  });
+
+  // --- stylus: the one clean, real object in the frame ---------------------
+  g.save();
+  g.translate(406, 474);
+  g.rotate(0.72);
+  // soft contact shadow, screen-left of the body
+  g.save();
+  g.translate(18, 13);
+  g.filter = "blur(6px)";
+  g.fillStyle = "rgba(74,54,38,0.22)";
+  roundRect(g, 10, -7, 226, 14, 7); g.fill();
+  g.restore();
+  // nib
+  g.beginPath();
+  g.moveTo(0, 0); g.lineTo(24, -6.2); g.lineTo(24, 6.2); g.closePath();
+  g.fillStyle = "#3A3029"; g.fill();
+  g.beginPath();
+  g.moveTo(4, 0); g.lineTo(18, -3.4); g.lineTo(18, 3.4); g.closePath();
+  g.fillStyle = "#6B5B4C"; g.fill();
+  // barrel
+  const barrel = g.createLinearGradient(0, -8.5, 0, 8.5);
+  barrel.addColorStop(0, "#FCF9F2");
+  barrel.addColorStop(0.42, "#F2ECE0");
+  barrel.addColorStop(0.78, "#D8CCBA");
+  barrel.addColorStop(1, "#B7A995");
+  g.beginPath();
+  roundRect(g, 22, -8.5, 216, 17, 8.5);
+  g.fillStyle = barrel; g.fill();
+  g.strokeStyle = "rgba(96,80,64,0.55)"; g.lineWidth = 1.1; g.stroke();
+  // seam and a button near the cap
+  g.strokeStyle = "rgba(110,94,77,0.45)"; g.lineWidth = 1;
+  g.beginPath(); g.moveTo(196, -8); g.lineTo(196, 8); g.stroke();
+  g.beginPath(); g.ellipse(214, 0, 3.4, 3.4, 0, 0, 6.283);
+  g.fillStyle = "rgba(58,48,41,0.55)"; g.fill();
+  g.beginPath(); g.ellipse(238, 0, 2.4, 2.4, 0, 0, 6.283);
+  g.fillStyle = "rgba(58,48,41,0.4)"; g.fill();
+  g.restore();
+
+  // --- composite the page: it is being turned under two fingers -------------
+  out.fillStyle = "#E9DFCE"; out.fillRect(0, 0, W * S, H * S);
+  out.save();
+  out.translate((W * S) / 2 - 7, (H * S) / 2 - 5);
+  out.rotate(-0.036);
+  out.scale(1.075, 1.075);
+  out.translate(-(W * S) / 2, -(H * S) / 2);
+  out.drawImage(page, 0, 0, W * S, H * S);
+  out.restore();
+
+  // light screen-space corner falloff only
+  out.save();
+  const vg = out.createRadialGradient((W * S) / 2, (H * S) / 2, 300, (W * S) / 2, (H * S) / 2, 1500);
+  vg.addColorStop(0, "rgba(120,98,72,0)");
+  vg.addColorStop(1, "rgba(120,98,72,0.11)");
+  out.fillStyle = vg; out.fillRect(0, 0, W * S, H * S);
+  out.restore();
+
+  // --- subtitle chip outside the page --------------------------------------
+  out.setTransform(S, 0, 0, S, 0, 0);
+  const sub = "熟的不只是颜色，还有糖。";
+  out.font = `25px ${ZH}`;
+  const tw = out.measureText(sub).width;
+  const chipW = tw + 46, chipH = 44, ccx = W / 2, ccy = 666;
+  out.fillStyle = "rgba(168,140,105,0.85)";
+  roundRect(out, ccx - chipW / 2 + 7, ccy - chipH / 2 + 7, chipW, chipH, 13); out.fill();
+  out.fillStyle = "#F8F0E2";
+  roundRect(out, ccx - chipW / 2, ccy - chipH / 2, chipW, chipH, 13); out.fill();
+  out.fillStyle = "#43362E";
+  out.textAlign = "center"; out.textBaseline = "middle";
+  out.fillText(sub, ccx, ccy + 1);
+
+  // --- harvest the frame and measure it -----------------------------------
+  const url = cv.toDataURL("image/png");
+  const div = document.createElement("div");
+  div.id = "frame";
+  div.textContent = url;
+  document.body.appendChild(div);
+  const bw = cv.width, bh = cv.height;
+  const buf = out.getImageData(0, 0, bw, bh).data;
+  let sum = 0, clip = 0, dark = 0;
+  for (let i = 0; i < buf.length; i += 4) {
+    const lum = (0.2126 * buf[i] + 0.7152 * buf[i + 1] + 0.0722 * buf[i + 2]) / 255;
+    sum += lum;
+    if (buf[i] > 250 && buf[i + 1] > 250 && buf[i + 2] > 250) clip += 1;
+    if (lum < 8 / 255) dark += 1;
+  }
+  const n = bw * bh;
+  document.title = `t=${t} mean:${(sum / n).toFixed(4)} clip:${(clip / n).toFixed(4)} dark:${(dark / n).toFixed(4)}`;
+
+} else {
+
+const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById("c"), antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1);
+renderer.setSize(W, H, false);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.05;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x05060a);
+scene.fog = new THREE.FogExp2(0x05060a, 0.035);
+
+// A metal with no environment reflects nothing and renders black. This one line is
+// the difference between "brass ring" and "black ring".
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environmentIntensity = 0.35;
+
+const camera = new THREE.PerspectiveCamera(32, W / H, 0.1, 200);
+
+// A slow dolly: the shot is the move, not the object.
+const z = 13.0 - t * 0.55;
+const y = 2.2 + t * 0.06;
+camera.position.set(Math.sin(t * 0.05) * 0.6, y, z);
+camera.lookAt(0, 2.9, 0);
+
+// Cold ambient fill, one warm key from behind the monolith, one cool rim from camera-left.
+scene.add(new THREE.HemisphereLight(0x3b4a63, 0x141018, 0.9));
+
+const key = new THREE.DirectionalLight(0xffb070, 1.9);
+key.position.set(2.5, 7.5, -5.5);
+key.castShadow = true;
+key.shadow.mapSize.set(1024, 1024);
+key.shadow.camera.near = 1;
+key.shadow.camera.far = 40;
+key.shadow.camera.left = -12; key.shadow.camera.right = 12;
+key.shadow.camera.top = 12; key.shadow.camera.bottom = -12;
+key.shadow.bias = -0.0012;
+scene.add(key);
+
+const rim = new THREE.DirectionalLight(0x6fa8ff, 1.1);
+rim.position.set(-6, 4, 6);
+scene.add(rim);
+
+const bounce = new THREE.PointLight(0xff7a3c, 5, 18, 2);
+bounce.position.set(0, 1.4, 3.2);
+scene.add(bounce);
+
+new GLTFLoader().load(set, (gltf) => {
+  const stage = gltf.scene;
+  // Sculta exports Z-up, three.js is Y-up. Without this the floor stands up as a wall
+  // and fills the frame with one flat surface - a bug no error message reports.
+  stage.rotation.x = 0; // Sculta exports glTF Y-up: the set is already oriented.
+  stage.traverse((o) => {
+    if (!o.isMesh) return;
+    o.castShadow = true;
+    o.receiveShadow = true;
+    o.material.envMapIntensity = 1.0;
+  });
+  scene.add(stage);
+  renderer.render(scene, camera);
+  // Harvest the frame as a data URL: screenshots race the compositor, the canvas does not.
+  const url = renderer.domElement.toDataURL("image/png");
+  const div = document.createElement("div");
+  div.id = "frame";
+  div.textContent = url;
+  document.body.appendChild(div);
+  // Measure the frame from the drawing buffer, not from opinion: exposure errors are
+  // invisible in code and obvious in pixels. Reported through the title because a
+  // headless Chrome with --dump-dom has no other channel back.
+  const gl = renderer.getContext();
+  const bw = gl.drawingBufferWidth, bh = gl.drawingBufferHeight;
+  const buf = new Uint8Array(bw * bh * 4);
+  gl.readPixels(0, 0, bw, bh, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+  let sum = 0, clip = 0, dark = 0;
+  for (let i = 0; i < buf.length; i += 4) {
+    const lum = (0.2126 * buf[i] + 0.7152 * buf[i + 1] + 0.0722 * buf[i + 2]) / 255;
+    sum += lum;
+    if (buf[i] > 250 && buf[i + 1] > 250 && buf[i + 2] > 250) clip += 1;
+    if (lum < 8 / 255) dark += 1;
+  }
+  const n = bw * bh;
+  document.title = `t=${t} mean:${(sum / n).toFixed(4)} clip:${(clip / n).toFixed(4)} dark:${(dark / n).toFixed(4)}`;
+}, undefined, (err) => {
+  document.title = "LOAD FAILED: " + err.message;
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${err.message}</pre>`);
+});
+}
+</script></body></html>

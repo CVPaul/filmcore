@@ -1,0 +1,247 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>html,body{margin:0;background:#000;overflow:hidden}canvas{display:block}</style>
+<script type="importmap">
+{ "imports": {
+  "three": "/three/build/three.module.js",
+  "three/addons/": "/three/examples/jsm/"
+} }
+</script>
+</head>
+<body><canvas id="c"></canvas>
+<script type="module">
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+
+// ---------------------------------------------------------------------------
+// Tilt-shift miniature, frame 0. A real city block seen from a high oblique
+// vantage through a tilted lens. The miniature trick is done by the lens, not
+// by making the world toy-like: photoreal materials, saturated sun, a thin
+// screen-space sharp band mixed with true depth of field, and a time-lapse
+// clock. Sculta supplies the 3-D city; this stage supplies sky, sun and glass.
+// ---------------------------------------------------------------------------
+const W = 1280, H = 720, S = 2;
+window.addEventListener("error", (e) => {
+  document.title = "JS ERROR: " + (e.message || e.error);
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${e.message}</pre>`);
+});
+const p = new URLSearchParams(location.search);
+const t = Number(p.get("t") || 0);
+const set = p.get("set") || "/film/sets/demo-tilt-shift.glb";
+
+const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById("c"), antialias: false, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1);
+renderer.setSize(W, H, false);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.NoToneMapping;           // the grade below owns tone
+renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0xa9cbe6);
+scene.fog = new THREE.FogExp2(0xc8dced, 0.0016);
+
+// sky-gradient environment: glass and paint need a sky to reflect
+{
+  const env = new THREE.Scene();
+  const geo = new THREE.SphereGeometry(100, 24, 16);
+  const mat = new THREE.ShaderMaterial({
+    side: THREE.BackSide,
+    uniforms: {},
+    vertexShader: "varying vec3 vW; void main(){ vW=position; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0); }",
+    fragmentShader: "varying vec3 vW; void main(){ float h=clamp(normalize(vW).y*0.5+0.5,0.0,1.0); vec3 sky=mix(vec3(0.96,0.90,0.80),vec3(0.30,0.52,0.86),pow(h,0.65)); sky=mix(vec3(0.55,0.44,0.32),sky,smoothstep(0.38,0.55,h)); gl_FragColor=vec4(sky,1.0); }",
+  });
+  env.add(new THREE.Mesh(geo, mat));
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  scene.environment = pmrem.fromScene(env, 0.04).texture;
+  scene.environmentIntensity = 0.55;
+}
+
+const camera = new THREE.PerspectiveCamera(27, W / H, 1, 1200);
+// high, oblique, moderately long lens: the tilt-shift vantage (pipe x=-52, y=-78)
+camera.position.set(-52, 102, 78);
+camera.lookAt(-1, 2, -3);
+
+// hard sun front-left of the facades we see, low warm sky fill, blue shadows
+const sun = new THREE.DirectionalLight(0xfff1d4, 4.2);
+sun.position.set(-125, 205, 85);
+sun.target.position.set(0, 0, 0);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+sun.shadow.camera.near = 20;
+sun.shadow.camera.far = 480;
+sun.shadow.camera.left = -125; sun.shadow.camera.right = 125;
+sun.shadow.camera.top = 125; sun.shadow.camera.bottom = -125;
+sun.shadow.bias = -0.0008;
+sun.shadow.normalBias = 0.02;
+scene.add(sun, sun.target);
+scene.add(new THREE.HemisphereLight(0xbcd9ff, 0xd9b98c, 0.62));
+const fill = new THREE.DirectionalLight(0x9fc4ff, 0.35);
+fill.position.set(90, 40, -110);
+scene.add(fill);
+
+// sky dome: visible, so the top of the frame is a real sky to melt, not flat colour
+{
+  const dome = new THREE.Mesh(
+    new THREE.SphereGeometry(520, 32, 20),
+    new THREE.ShaderMaterial({
+      side: THREE.BackSide, depthWrite: false, fog: false,
+      vertexShader: "varying vec3 vW; void main(){ vW=position; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0); }",
+      fragmentShader: "varying vec3 vW; void main(){ float h=clamp(normalize(vW).y,0.0,1.0); vec3 c=mix(vec3(0.86,0.90,0.94),vec3(0.35,0.60,0.92),pow(h,0.5)); gl_FragColor=vec4(c,1.0); }",
+    })
+  );
+  dome.position.y = 100;
+  scene.add(dome);
+}
+
+// the time-lapse speedometer, drawn as a HUD and composited after the blur
+const hud = (() => {
+  const c = document.createElement("canvas");
+  c.width = 620; c.height = 150;
+  const g = c.getContext("2d");
+  g.fillStyle = "rgba(8,11,16,0.38)";
+  g.beginPath(); g.roundRect ? g.roundRect(4, 4, 612, 142, 12) : g.rect(4, 4, 612, 142); g.fill();
+  g.fillStyle = "rgba(246,240,224,0.95)";
+  g.font = "700 74px Consolas, 'Courier New', monospace";
+  g.fillText("×24", 28, 80);
+  g.font = "700 30px Consolas, 'Courier New', monospace";
+  g.fillStyle = "rgba(246,240,224,0.86)";
+  g.fillText("TIME-LAPSE", 28, 128);
+  g.fillStyle = "rgba(224,96,64,0.95)";
+  g.beginPath(); g.arc(570, 42, 8, 0, Math.PI * 2); g.fill();
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.NoColorSpace;
+  tex.minFilter = THREE.LinearFilter;
+  return tex;
+})();
+
+// two passes: 2x supersampled scene + depth, then one gather/grade to the canvas
+const rt = new THREE.WebGLRenderTarget(W * S, H * S, {
+  type: THREE.HalfFloatType,
+  minFilter: THREE.LinearFilter,
+  magFilter: THREE.LinearFilter,
+  depthBuffer: true,
+});
+rt.depthTexture = new THREE.DepthTexture(W * S, H * S);
+rt.depthTexture.type = THREE.UnsignedIntType;
+
+const post = new THREE.ShaderMaterial({
+  depthTest: false, depthWrite: false,
+  uniforms: {
+    tColor: { value: rt.texture },
+    tDepth: { value: rt.depthTexture },
+    tHud: { value: hud },
+    texel: { value: new THREE.Vector2(1 / (W * S), 1 / (H * S)) },
+    focusY: { value: 0.46 },     // sharp band, in screen uv from the bottom
+    bandW: { value: 0.075 },
+    bandAmp: { value: 29.0 },
+    mixAmt: { value: 0.62 },     // 1 = pure screen band, 0 = pure lens
+    aperture: { value: 2100.0 },
+    focusDist: { value: 164.0 },
+    nearP: { value: 1.0 },
+    farP: { value: 1200.0 },
+    maxPx: { value: 24.0 },
+    exposure: { value: 1.16 },
+    hudPos: { value: new THREE.Vector2(44 / W, 48 / H) },
+    hudSize: { value: new THREE.Vector2(310 / W, 75 / H) },
+  },
+  vertexShader: "varying vec2 vUv; void main(){ vUv=uv; gl_Position=vec4(position.xy,0.0,1.0); }",
+  fragmentShader: `
+    precision highp float;
+    varying vec2 vUv;
+    uniform sampler2D tColor, tDepth, tHud;
+    uniform vec2 texel, hudPos, hudSize;
+    uniform float focusY, bandW, bandAmp, mixAmt, aperture, focusDist;
+    uniform float nearP, farP, maxPx, exposure;
+    float viewZ(vec2 uv){
+      float d = texture2D(tDepth, uv).x;
+      float ndc = d * 2.0 - 1.0;
+      return (2.0 * nearP * farP) / (farP + nearP - ndc * (farP - nearP));
+    }
+    float coc(vec2 uv){
+      float dy = uv.y - focusY;
+      float phys = aperture * abs(1.0 / focusDist - 1.0 / viewZ(uv));
+      float band = sign(dy) * bandAmp * pow(max(0.0, abs(dy) - bandW) / 0.5, 1.2);
+      return clamp(mix(phys, band, mixAmt), -maxPx, maxPx);
+    }
+    void main(){
+      float c0 = coc(vUv);
+      vec3 col = vec3(0.0);
+      float wsum = 0.0;
+      float rot = fract(sin(dot(vUv, vec2(12.9898, 78.233))) * 43758.5453) * 6.2831853;
+      for (int i = 0; i < 40; i++) {
+        float fi = float(i);
+        float a = fi * 2.3999632 + rot;
+        float r = sqrt((fi + 0.5) / 40.0);
+        vec2 uv = clamp(vUv + vec2(cos(a), sin(a)) * r * abs(c0) * texel, vec2(0.001), vec2(0.999));
+        float cs = coc(uv);
+        // far, blurrier samples must not wash out a sharper centre
+        float w = 0.3 + 0.7 * clamp(abs(cs) / (abs(c0) + 0.001), 0.0, 1.0);
+        col += texture2D(tColor, uv).rgb * w;
+        wsum += w;
+      }
+      col /= wsum;
+      col *= exposure;
+      vec3 x = max(col, 0.0);
+      col = clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+      float l = dot(col, vec3(0.2126, 0.7152, 0.0722));
+      col = mix(vec3(l), col, 1.42);                       // model-railway paint
+      col = clamp((col - 0.5) * 1.09 + 0.5, 0.0, 1.0);
+      col += vec3(0.026, 0.013, 0.0) * smoothstep(0.55, 1.0, l);
+      col += vec3(-0.012, -0.004, 0.014) * smoothstep(0.34, 0.0, l);
+      float vig = smoothstep(0.80, 0.30, length((vUv - 0.5) * vec2(1.02, 0.86)));
+      col *= mix(0.76, 1.0, vig);
+      col = pow(col, vec3(1.0 / 2.2));
+      vec2 hp = (vUv - hudPos) / hudSize;
+      if (hp.x > 0.0 && hp.x < 1.0 && hp.y > 0.0 && hp.y < 1.0) {
+        vec4 h = texture2D(tHud, vec2(hp.x, hp.y));
+        col = mix(col, h.rgb, h.a * 0.92);
+      }
+      gl_FragColor = vec4(col, 1.0);
+    }`,
+});
+const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), post);
+const postScene = new THREE.Scene().add(quad);
+const postCam = new THREE.Camera();
+
+new GLTFLoader().load(set, (gltf) => {
+  const stage = gltf.scene;
+  stage.traverse((o) => {
+    if (!o.isMesh) return;
+    o.castShadow = true;
+    o.receiveShadow = true;
+    o.material.envMapIntensity = 1.1;
+    if (o.material.metalness > 0.5) o.material.envMapIntensity = 1.25;
+  });
+  scene.add(stage);
+
+  renderer.setRenderTarget(rt);
+  renderer.clear();
+  renderer.render(scene, camera);
+  renderer.setRenderTarget(null);
+  renderer.render(postScene, postCam);
+
+  const url = renderer.domElement.toDataURL("image/png");
+  const div = document.createElement("div");
+  div.id = "frame";
+  div.textContent = url;
+  document.body.appendChild(div);
+
+  const gl = renderer.getContext();
+  const bw = gl.drawingBufferWidth, bh = gl.drawingBufferHeight;
+  const buf = new Uint8Array(bw * bh * 4);
+  gl.readPixels(0, 0, bw, bh, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+  let sum = 0, clip = 0, dark = 0;
+  for (let i = 0; i < buf.length; i += 4) {
+    const lum = (0.2126 * buf[i] + 0.7152 * buf[i + 1] + 0.0722 * buf[i + 2]) / 255;
+    sum += lum;
+    if (buf[i] > 250 && buf[i + 1] > 250 && buf[i + 2] > 250) clip += 1;
+    if (lum < 8 / 255) dark += 1;
+  }
+  const n = bw * bh;
+  document.title = `t=${t} mean:${(sum / n).toFixed(4)} clip:${(clip / n).toFixed(4)} dark:${(dark / n).toFixed(4)}`;
+}, undefined, (err) => {
+  document.title = "LOAD FAILED: " + err.message;
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${err.message}</pre>`);
+});
+</script></body></html>

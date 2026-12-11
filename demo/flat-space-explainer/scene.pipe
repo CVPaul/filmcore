@@ -1,0 +1,9 @@
+# Flat Scale Explainer, frame 0. The style is a flat screen-print system: solid
+# shapes, one shade step, hard ring glows, a guide with a lens eye, a corner
+# ribbon. The picture is painted 1:1 in web/stage.html (Canvas2D), so this file
+# declares only the night picture-plane substrate and the cream scale bar that
+# the painted frame reads its true scale from.
+plane = box(16, 0.06, 9) | mat("night_ground", color=(0.114, 0.125, 0.322), metallic=0.0, roughness=0.95)
+rule  = box(1.34, 0.05, 0.03) | move(-1.5, -0.05, -2.6) | mat("scale_rule", color=(1.0, 0.957, 0.886), metallic=0.0, roughness=0.8)
+tick  = box(0.03, 0.05, 0.12) | move(-2.17, -0.05, -2.55) | mat("scale_tick", color=(1.0, 0.957, 0.886), metallic=0.0, roughness=0.8)
+sun   = cyl(0.15, 0.05, 16) | move(0.95, -0.05, -1.6) | mat("next_stop", color=(1.0, 0.784, 0.29), metallic=0.0, roughness=0.8)

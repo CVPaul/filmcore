@@ -1,0 +1,434 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>html,body{margin:0;background:#000;overflow:hidden}canvas{display:block}</style>
+<script type="importmap">
+{ "imports": {
+  "three": "/three/build/three.module.js",
+  "three/addons/": "/three/examples/jsm/"
+} }
+</script>
+</head>
+<body><canvas id="c"></canvas>
+<script>
+window.addEventListener("error", (e) => { document.title = "ERR " + e.message + " @" + (e.filename || "") + ":" + e.lineno; });
+window.addEventListener("unhandledrejection", (e) => { document.title = "REJ " + ((e.reason && e.reason.message) || e.reason); });
+</script>
+<script type="module">
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+
+const W = 1280, H = 720;
+const p = new URLSearchParams(location.search);
+const t = Number(p.get("t") || 0);
+const set = p.get("set") || "/film/sets/demo-halftone-dossier.glb";
+
+await document.fonts.ready;
+
+// ---------------------------------------------------------------------------
+// PLATES. Five flat inks, one density canvas each. White = ink, black = bare
+// paper, grey = a halftone tint resolved by the screen in the shader. Mis-
+// registration is per plate, so every edge in the frame can fringe.
+// ---------------------------------------------------------------------------
+const mk = () => {
+  const c = document.createElement("canvas"); c.width = W; c.height = H;
+  const g = c.getContext("2d");
+  g.fillStyle = "#000"; g.fillRect(0, 0, W, H);
+  g.lineCap = "round"; g.lineJoin = "round";
+  return [c, g];
+};
+const [N, n] = mk();   // navy: every outline, body text, caption bar, chart
+const [C, co] = mk();  // cobalt: the coat and one more spot
+const [P, pk] = mk();  // hot pink: overprint shadow, cheek tone, halo
+const [Y, yl] = mk();  // yellow: giant numeral, tie, highlighted keyword
+const [R, rd] = mk();  // vermilion: stamps and alarms only
+const plates = [n, co, pk, yl, rd];
+
+const ink = (g, a) => { g.fillStyle = `rgba(255,255,255,${a})`; };
+const rect = (g, x, yy, w, h, a) => { ink(g, a); g.fillRect(x, yy, w, h); };
+const line = (g, x1, y1, x2, y2, wd, a) => {
+  g.save(); g.strokeStyle = `rgba(255,255,255,${a})`; g.lineWidth = wd;
+  g.beginPath(); g.moveTo(x1, y1); g.lineTo(x2, y2); g.stroke(); g.restore();
+};
+const type = (g, s, x, yy, font, a, align = "left") => {
+  g.save(); g.font = font; g.fillStyle = `rgba(255,255,255,${a})`;
+  g.textAlign = align; g.textBaseline = "alphabetic"; g.fillText(s, x, yy); g.restore();
+};
+const round = (g, x, yy, w, h, r) => {
+  g.beginPath(); g.roundRect(x, yy, w, h, r);
+};
+
+// ---------------------------------------------------------------------------
+// ground: a pink radial bloom behind the subject + the cobalt chart panel.
+// These are density fields, so the shader turns them into dots that grow.
+// ---------------------------------------------------------------------------
+const halo = pk.createRadialGradient(930, 330, 40, 930, 330, 380);
+halo.addColorStop(0, "rgba(255,255,255,0.20)");
+halo.addColorStop(0.55, "rgba(255,255,255,0.07)");
+halo.addColorStop(1, "rgba(255,255,255,0)");
+pk.save(); pk.fillStyle = halo; pk.fillRect(0, 0, W, H); pk.restore();
+
+// a linear ramp: the sheet is lighter at the top, like a lamp over the desk
+const ramp = co.createLinearGradient(0, 0, 0, 720);
+ramp.addColorStop(0, "rgba(255,255,255,0.12)");
+ramp.addColorStop(0.45, "rgba(255,255,255,0.02)");
+ramp.addColorStop(1, "rgba(255,255,255,0)");
+co.save(); co.fillStyle = ramp; co.fillRect(0, 0, W, H); co.restore();
+
+// the giant exhibit numeral, dotted (density 0.55) and bleeding off the bottom
+type(yl, "07", -28, 764, '900 470px "Arial Black", Arial, sans-serif', 0.42);
+// the numeral is a flat fill overprinted with a darker halftone, clipped to the glyph
+type(n, "07", -28, 764, '900 470px "Arial Black", Arial, sans-serif', 0.12);
+
+// height chart: tint, frame, foot lines, figures. The subject stands in front.
+rect(yl, 716, 92, 492, 566, 0.055);
+yl.save(); yl.strokeStyle = "rgba(255,255,255,0.7)"; yl.lineWidth = 4;
+yl.strokeRect(716, 92, 492, 566); yl.restore();
+// the chart header gets a clean paper strip so 15 px type survives the screen
+[yl, co, pk].forEach((g) => {
+  g.save(); g.globalCompositeOperation = "destination-out";
+  g.fillStyle = "#000"; g.fillRect(726, 104, 214, 20); g.restore();
+});
+type(n, "HEIGHT CHART  /  07", 732, 122, '700 15px Consolas, "Courier New", monospace', 1);
+for (let ft = 2; ft <= 6; ft++) {
+  const yy = 180 + (6 - ft) * 110;
+  rect(n, 716, yy, 492, 2, 0.7);
+  type(n, `${ft}' 0"`, 1120, yy - 8, '700 17px Consolas, "Courier New", monospace', 1, "right");
+  if (ft < 6) for (let q = 1; q < 4; q++) {
+    const my = yy + q * 27.5;
+    line(n, 716, my, 748, my, 2, 0.4);
+    line(n, 1172, my, 1208, my, 2, 0.4);
+  }
+}
+line(n, 760, 100, 760, 650, 2, 0.35);
+
+// ---------------------------------------------------------------------------
+// The subject. Clear a paper trap around the whole silhouette first, so the
+// chart does not print through the face and every plate registers the same
+// body. Then draw fills and a heavy ink outline.
+// ---------------------------------------------------------------------------
+const silhouette = new Path2D();
+silhouette.ellipse(920, 334, 110, 118, 0, 0, Math.PI * 2);
+silhouette.roundRect(744, 408, 352, 320, 70);
+plates.forEach((g) => {
+  g.save(); g.globalCompositeOperation = "destination-out";
+  g.fillStyle = "#000"; g.fill(silhouette); g.restore();
+});
+
+// hair first: a navy bowl, the outline will be struck over it
+n.save();
+n.beginPath(); n.ellipse(920, 328, 80, 88, 0, Math.PI, Math.PI * 2); n.closePath();
+ink(n, 1); n.fill(); n.restore();
+line(n, 856, 264, 884, 246, 8, 1);   // one strand of a parting
+
+// neck is bare paper, bounded by two ink lines below the jaw
+line(n, 890, 420, 890, 452, 12, 1);
+line(n, 950, 420, 950, 452, 12, 1);
+
+// coat: cobalt flat, navy outline, paper collar and a yellow tie
+const coat = new Path2D();
+coat.moveTo(742, 720);
+coat.bezierCurveTo(752, 520, 798, 452, 866, 438);
+coat.lineTo(974, 438);
+coat.bezierCurveTo(1042, 452, 1088, 520, 1098, 720);
+coat.closePath();
+co.save(); co.fillStyle = "rgba(255,255,255,1)"; co.fill(coat); co.restore();
+n.save(); n.strokeStyle = "rgba(255,255,255,1)"; n.lineWidth = 14; n.stroke(coat); n.restore();
+
+// knock the collar V out of the cobalt so it prints paper, then the tie
+const collar = new Path2D();
+collar.moveTo(884, 440); collar.lineTo(920, 514); collar.lineTo(956, 440); collar.closePath();
+co.save(); co.globalCompositeOperation = "destination-out";
+co.fillStyle = "#000"; co.fill(collar); co.restore();
+n.save(); n.strokeStyle = "rgba(255,255,255,0.95)"; n.lineWidth = 5; n.stroke(collar); n.restore();
+
+const tie = new Path2D();
+tie.roundRect(906, 446, 28, 24, 5);
+tie.moveTo(910, 466); tie.lineTo(930, 466); tie.lineTo(922, 548); tie.lineTo(918, 548);
+tie.closePath();
+co.save(); co.globalCompositeOperation = "destination-out";
+co.fillStyle = "#000"; co.fill(tie); co.restore();
+yl.save(); yl.fillStyle = "rgba(255,255,255,1)"; yl.fill(tie); yl.restore();
+n.save(); n.strokeStyle = "rgba(255,255,255,1)"; n.lineWidth = 4; n.stroke(tie); n.restore();
+
+// ears, head outline, then the face
+n.save(); n.strokeStyle = "rgba(255,255,255,1)"; n.lineWidth = 11;
+n.beginPath(); n.arc(842, 348, 19, 0, Math.PI * 2); n.stroke();
+n.beginPath(); n.arc(998, 348, 19, 0, Math.PI * 2); n.stroke();
+n.lineWidth = 13;
+n.beginPath(); n.ellipse(920, 328, 80, 88, 0, 0, Math.PI * 2); n.stroke();
+n.restore();
+
+// eyes: two ink ellipses, gloss knocked back to paper
+n.save(); ink(n, 1);
+n.beginPath(); n.ellipse(896, 344, 15, 17, 0, 0, Math.PI * 2); n.fill();
+n.beginPath(); n.ellipse(948, 346, 15, 17, 0, 0, Math.PI * 2); n.fill();
+n.restore();
+n.save(); n.globalCompositeOperation = "destination-out"; n.fillStyle = "#000";
+n.beginPath(); n.arc(901, 338, 4.4, 0, Math.PI * 2); n.fill();
+n.beginPath(); n.arc(953, 340, 4.0, 0, Math.PI * 2); n.fill();
+n.beginPath(); n.arc(892, 350, 1.8, 0, Math.PI * 2); n.fill();
+n.restore();
+
+// brows, nose, a flat unhappy mouth
+line(n, 882, 318, 914, 313, 7, 1);
+line(n, 932, 314, 962, 321, 7, 1);
+line(n, 922, 350, 922, 378, 4.5, 1);
+line(n, 922, 378, 934, 382, 4.5, 1);
+line(n, 902, 396, 938, 396, 4, 1);
+
+// halftone cheeks, kept light so they read as dots rather than patches
+pk.save(); pk.fillStyle = "rgba(255,255,255,0.32)";
+pk.beginPath(); pk.ellipse(968, 378, 23, 14, -0.2, 0, Math.PI * 2); pk.fill(); pk.restore();
+pk.save(); pk.fillStyle = "rgba(255,255,255,0.20)";
+pk.beginPath(); pk.ellipse(872, 380, 17, 11, 0.2, 0, Math.PI * 2); pk.fill(); pk.restore();
+
+// the mugshot placard, paper with ink type, pinned to the chest
+const card = new Path2D(); card.roundRect(858, 548, 192, 60, 4);
+plates.forEach((g) => {
+  g.save(); g.globalCompositeOperation = "destination-out";
+  g.fillStyle = "#000"; g.fill(card); g.restore();
+});
+n.save(); n.strokeStyle = "rgba(255,255,255,1)"; n.lineWidth = 6; n.stroke(card); n.restore();
+type(n, "07-114", 954, 583, '700 27px Consolas, "Courier New", monospace', 1, "center");
+type(n, "CASE FILE  /  EXHIBIT A", 954, 599, '700 9px Consolas, "Courier New", monospace', 0.9, "center");
+
+// ---------------------------------------------------------------------------
+// Apparatus: headline with its pink misregistration shadow, stamp, HUD,
+// caption bar. Square, loud, left-aligned.
+// ---------------------------------------------------------------------------
+const SERIF = '900 148px Georgia, "Times New Roman", serif';
+type(pk, "EXHIBIT", 70, 256, SERIF, 1);
+type(n, "EXHIBIT", 60, 246, SERIF, 1);
+type(pk, "A", 70, 404, SERIF, 1);
+type(n, "A", 60, 394, SERIF, 1);
+type(n, "THE HALFTONE DOSSIER  /  PLATE 03", 62, 152, '700 14px Consolas, "Courier New", monospace', 0.9);
+
+// rubber stamp: tilted, double rule, its own paper trap so the ink reads
+[yl, n].forEach((g) => { g.save(); g.translate(268, 470); g.rotate(-0.12);
+round(g, -168, -46, 336, 92, 6);
+  g.globalCompositeOperation = "destination-out"; g.fillStyle = "#000"; g.fill(); g.restore(); });
+
+rd.save(); rd.translate(268, 470); rd.rotate(-0.12);
+round(rd, -178, -56, 356, 112, 10);
+ink(rd, 0.08); rd.fill();
+rd.strokeStyle = "rgba(255,255,255,1)"; rd.lineWidth = 8; rd.stroke();
+round(rd, -168, -46, 336, 92, 6);
+rd.strokeStyle = "rgba(255,255,255,0.95)"; rd.lineWidth = 3; rd.stroke();
+type(rd, "CLASSIFIED", 0, 8, '900 44px "Arial Black", Arial, sans-serif', 1, "center");
+type(rd, "SECTION 07  ·  DO NOT REMOVE", 0, 35, '700 15px Consolas, "Courier New", monospace', 1, "center");
+rd.restore();
+
+// HUD, top left: case number + chapter chip
+type(n, "CASE 07-114", 56, 46, '700 18px Consolas, "Courier New", monospace', 1);
+rect(n, 56, 56, 196, 2, 1);
+round(pk, 56, 62, 276, 36, 5); ink(pk, 1); pk.fill();
+type(n, "FILE 01  ·  EXHIBIT A", 70, 87, '700 15px Consolas, "Courier New", monospace', 1);
+
+// HUD, top right: archive date and plate
+const hud = '700 16px Consolas, "Courier New", monospace';
+type(n, "ARCHIVE 07  /  14 MAR 1957", 1224, 42, hud, 1, "right");
+n.save(); n.font = hud; const hw = n.measureText("ARCHIVE 07  /  14 MAR 1957").width; n.restore();
+rd.save(); rd.fillStyle = "rgba(255,255,255,0.95)";
+rd.beginPath(); rd.arc(1224 - hw - 17, 37, 5, 0, Math.PI * 2); rd.fill(); rd.restore();
+type(n, "PLATE 03  ·  ISO 100", 1224, 68, hud, 0.9, "right");
+
+// caption bar: navy pill, pink offset shadow, paper type, yellow keyword
+round(pk, 63, 625, 760, 58, 29); ink(pk, 0.95); pk.fill();
+round(n, 56, 618, 760, 58, 29); ink(n, 1); n.fill();
+const CAP = '800 22px "Segoe UI", Arial, sans-serif';
+const capA = "EXHIBIT A:  THE ";
+const capK = "SHADOW";
+const capB = " ARRIVED FIRST.";
+n.save(); n.font = CAP; n.globalCompositeOperation = "destination-out";
+n.fillStyle = "#000"; n.lineWidth = 2; n.strokeStyle = "#000";
+n.fillText(capA + capK + capB, 86, 655);
+n.strokeText(capA + capK + capB, 86, 655);
+const kw = n.measureText(capA).width; n.restore();
+// the shadow plate needs a wider trap, or misregistration fills the type pink
+pk.save(); pk.font = CAP; pk.globalCompositeOperation = "destination-out";
+pk.fillStyle = "#000"; pk.lineWidth = 13; pk.strokeStyle = "#000";
+pk.fillText(capA + capK + capB, 86, 655);
+pk.strokeText(capA + capK + capB, 86, 655);
+pk.restore();
+yl.save(); yl.font = CAP; yl.fillStyle = "rgba(255,255,255,1)";
+yl.fillText(capK, 86 + kw, 655); yl.restore();
+
+// ---------------------------------------------------------------------------
+// PRINTING. One fullscreen shader: per-plate misregistration, a rotated cosine
+// halftone screen per ink (period 22 px), density as dot area, solids with
+// pinholes, ink grain, paper mottle, vignette, a fold down the sheet.
+// ---------------------------------------------------------------------------
+const tex = (c) => {
+  const tx = new THREE.CanvasTexture(c);
+  tx.minFilter = tx.magFilter = THREE.LinearFilter;
+  tx.generateMipmaps = false;
+  tx.wrapS = tx.wrapT = THREE.ClampToEdgeWrapping;
+  return tx;
+};
+
+const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById("c"), antialias: false, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1);
+renderer.setSize(W, H, false);
+renderer.toneMapping = THREE.NoToneMapping;
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0xf2e5ce);
+const camera = new THREE.OrthographicCamera(-6.4, 6.4, 3.6, -3.6, 0.1, 40);
+camera.position.set(0, 0, 10);
+
+const mat = new THREE.RawShaderMaterial({
+  depthTest: false, depthWrite: false,
+  uniforms: {
+    uRes: { value: new THREE.Vector2(W, H) },
+    uN: { value: tex(N) }, uC: { value: tex(C) }, uP: { value: tex(P) },
+    uY: { value: tex(Y) }, uR: { value: tex(R) },
+  },
+  vertexShader: `
+    attribute vec3 position;
+    attribute vec2 uv;
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = vec4(position.xy, 0.0, 1.0);
+    }`,
+  fragmentShader: `
+    precision highp float;
+    uniform sampler2D uN, uC, uP, uY, uR;
+    uniform vec2 uRes;
+    varying vec2 vUv;
+
+    float hash(vec2 p) {
+      p = fract(p * vec2(123.34, 456.21));
+      p += dot(p, p + 45.32);
+      return fract(p.x * p.y * 13.0);
+    }
+    float vnoise(vec2 p) {
+      vec2 i = floor(p), f = fract(p);
+      f = f * f * (3.0 - 2.0 * f);
+      float a = hash(i), b = hash(i + vec2(1.0, 0.0));
+      float c = hash(i + vec2(0.0, 1.0)), d = hash(i + vec2(1.0, 1.0));
+      return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+    }
+    // a rotated cosine spot function: its zero crossings cut the plane into
+    // round-ish cells; side by side with a threshold it makes dots
+    float screenFn(vec2 p, float ang, float period) {
+      float c = cos(ang), s = sin(ang);
+      vec2 q = vec2(c * p.x - s * p.y, s * p.x + c * p.y);
+      q *= 6.28318530718 / period;
+      return 0.5 + 0.5 * cos(q.x) * cos(q.y);
+    }
+    // a drum that lands a few pixels and a fraction of a degree off
+    vec2 place(vec2 frag, vec2 off, float rot) {
+      vec2 c = uRes * 0.5, q = frag - c;
+      float s = sin(rot), co = cos(rot);
+      q = vec2(co * q.x - s * q.y, s * q.x + co * q.y);
+      return q + c + off;
+    }
+    float dens(sampler2D tx, vec2 p) {
+      return texture2D(tx, clamp(p / uRes, vec2(0.001), vec2(0.999))).r;
+    }
+    float coverage(float d, vec2 px, float ang, float seed) {
+      if (d < 0.004) return 0.0;
+      float blot = vnoise(px * 0.0042 + seed * 17.0);
+      float streak = vnoise(vec2(px.x * 0.18, px.y * 0.012) + seed * 5.0);
+      d *= 0.91 + 0.15 * blot;
+      d *= 0.96 + 0.07 * streak;
+      // grain rides the dot threshold, so dot edges are never mechanical
+      float grain = vnoise(px * 0.66 + seed * 41.0);
+      float s = screenFn(px, ang, 22.0);
+      float aa = 0.05 + 0.05 * grain;
+      float c = smoothstep(1.0 - d - aa, 1.0 - d + aa, s - (grain - 0.5) * 0.10);
+      // densities above ~0.8 are meant to go solid; only pinholes are left
+      float solid = smoothstep(0.78, 0.90, d);
+      c = mix(c, 1.0, solid);
+      c *= 1.0 - solid * step(0.9985, hash(floor(px) + seed * 23.0)) * 0.8;
+      return clamp(c, 0.0, 1.0);
+    }
+
+    void main() {
+      vec2 frag = gl_FragCoord.xy;
+
+      // dot size is the shading; four screen angles keep overprints legible
+      float cN = coverage(dens(uN, place(frag, vec2( 0.8, -0.6),  0.0010)), frag, 0.7854, 1.0);
+      float cC = coverage(dens(uC, place(frag, vec2(-1.8, -2.4), -0.0013)), frag, 0.2618, 2.0);
+      float cP = coverage(dens(uP, place(frag, vec2(-2.6,  2.2),  0.0017)), frag, 1.3090, 3.0);
+      float cY = coverage(dens(uY, place(frag, vec2( 2.2,  2.8), -0.0011)), frag, 0.0000, 4.0);
+      float cR = coverage(dens(uR, place(frag, vec2( 2.6, -2.8),  0.0021)), frag, 0.5236, 5.0);
+
+      // dots crowd the frame border
+      vec2 e = min(vUv, 1.0 - vUv);
+      float edge = smoothstep(0.030, 0.0, min(e.x, e.y));
+      cN = max(cN, coverage(edge * 0.42 + 0.02, frag, 0.7854, 6.0));
+
+      vec3 paper = vec3(0.949, 0.898, 0.812);
+      float m1 = vnoise(frag * 0.0035), m2 = vnoise(frag * 0.022);
+      float fine = vnoise(frag * 0.85);
+      paper *= 0.958 + 0.028 * m1 + 0.016 * m2;
+      paper *= 0.985 + 0.020 * fine;
+      paper -= 0.022 * smoothstep(0.995, 1.0, hash(floor(frag * 0.8)));
+
+      // vignette and one soft fold down the sheet
+      vec2 q = (vUv - 0.5) * vec2(1.0, 0.84);
+      paper *= 1.0 - 0.13 * pow(length(q) * 1.35, 2.2);
+      float fold = exp(-pow((vUv.x - 0.52) * 260.0, 2.0));
+      float foldHi = exp(-pow((vUv.x - 0.516) * 120.0, 2.0));
+      paper *= 1.0 - 0.045 * fold + 0.016 * foldHi;
+      paper = clamp(paper, 0.0, 0.985);
+
+      vec3 inkN = vec3(0.086, 0.133, 0.235);
+      vec3 inkC = vec3(0.184, 0.420, 0.878);
+      vec3 inkP = vec3(1.000, 0.310, 0.545);
+      vec3 inkY = vec3(1.000, 0.784, 0.118);
+      vec3 inkR = vec3(0.886, 0.227, 0.180);
+
+      // multiply overprint: paper x inks, like a file printed once and stamped
+      vec3 col = paper;
+      col *= mix(vec3(1.0), inkN, cN);
+      col *= mix(vec3(1.0), inkC, cC);
+      col *= mix(vec3(1.0), inkP, cP);
+      col *= mix(vec3(1.0), inkY, cY);
+      col *= mix(vec3(1.0), inkR, cR);
+
+      // dust on the print: a few hundred specks, never pure white (no clipping)
+      float spk = hash(floor(frag) + 7.0);
+      col *= 1.0 - 0.38 * step(0.99945, spk);
+      float dust = step(spk, 0.0011) * (0.55 + 0.35 * hash(floor(frag * 0.7) + 3.0));
+      col = mix(col, min(vec3(0.975), paper * 1.04), dust);
+
+      gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+    }`,
+});
+const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), mat);
+quad.frustumCulled = false;
+quad.renderOrder = 10;
+scene.add(quad);
+
+function report() {
+  const url = renderer.domElement.toDataURL("image/png");
+  const div = document.createElement("div");
+  div.id = "frame"; div.textContent = url;
+  document.body.appendChild(div);
+  const gl = renderer.getContext();
+  const bw = gl.drawingBufferWidth, bh = gl.drawingBufferHeight;
+  const buf = new Uint8Array(bw * bh * 4);
+  gl.readPixels(0, 0, bw, bh, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+  let sum = 0, clip = 0, dark = 0;
+  for (let i = 0; i < buf.length; i += 4) {
+    const lum = (0.2126 * buf[i] + 0.7152 * buf[i + 1] + 0.0722 * buf[i + 2]) / 255;
+    sum += lum;
+    if (buf[i] > 250 && buf[i + 1] > 250 && buf[i + 2] > 250) clip += 1;
+    if (lum < 8 / 255) dark += 1;
+  }
+  const n = bw * bh;
+  document.title = `t=${t} mean:${(sum / n).toFixed(4)} clip:${(clip / n).toFixed(4)} dark:${(dark / n).toFixed(4)}`;
+}
+
+new GLTFLoader().load(set, (gltf) => {
+  scene.add(gltf.scene);
+  renderer.render(scene, camera);
+  report();
+}, undefined, (err) => {
+  document.title = "LOAD FAILED: " + err.message;
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${err.message}</pre>`);
+});
+</script></body></html>

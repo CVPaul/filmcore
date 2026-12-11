@@ -1,0 +1,596 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>html,body{margin:0;background:#000;overflow:hidden}canvas{display:block}</style>
+<script type="importmap">
+{ "imports": {
+  "three": "/three/build/three.module.js",
+  "three/addons/": "/three/examples/jsm/"
+} }
+</script>
+</head>
+<body><canvas id="c"></canvas>
+<script type="module">
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+
+const W = 1280, H = 720;
+window.addEventListener("error", (e) => {
+  document.title = "JS ERROR: " + (e.message || e.error);
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${e.message}</pre>`);
+});
+const p = new URLSearchParams(location.search);
+const t = Number(p.get("t") || 0);
+const set = p.get("set") || "/film/sets/demo-briefing-board.glb";
+
+const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById("c"), antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1);
+renderer.setSize(W, H, false);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.0;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x2a2722);
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environmentIntensity = 0.35;
+
+// The wall is warm grey, the light is one window from upper left.
+const wall = new THREE.Mesh(new THREE.PlaneGeometry(90, 50),
+  new THREE.MeshStandardMaterial({ color: 0x9a9184, roughness: 0.97, metalness: 0.0 }));
+wall.position.z = -1.2;
+wall.receiveShadow = true;
+scene.add(wall);
+
+const hemi = new THREE.HemisphereLight(0xfff3df, 0x3a352e, 0.55);
+scene.add(hemi);
+const key = new THREE.DirectionalLight(0xfff0d6, 2.5);
+key.position.set(-9, 9, 13);
+key.castShadow = true;
+key.shadow.mapSize.set(2048, 2048);
+key.shadow.camera.near = 1; key.shadow.camera.far = 60;
+key.shadow.camera.left = -20; key.shadow.camera.right = 20;
+key.shadow.camera.top = 20; key.shadow.camera.bottom = -20;
+key.shadow.bias = -0.0006;
+scene.add(key);
+const fill = new THREE.DirectionalLight(0xa9c3dd, 0.5);
+fill.position.set(11, 2, 9);
+scene.add(fill);
+
+// The last pull-back: the whole wall, a slight off-axis so the prints have parallax.
+const camera = new THREE.PerspectiveCamera(34, W / H, 0.1, 100);
+camera.position.set(1.35, 0.55, 26.2);
+camera.lookAt(0.1, -0.15, 0);
+
+// ---------------------------------------------------------------------------
+// Everything on the board is painted in 2D, at 2560 x 1440 for a 22 x 12.375
+// board. Prints, tags, sticky and ruler are planes a few millimetres off it.
+// ---------------------------------------------------------------------------
+const S = 2560 / 22;
+const bc = document.createElement("canvas"); bc.width = 2560; bc.height = 1440;
+const b = bc.getContext("2d");
+const G = "#2b2c2e", BL = "#28578f", RD = "#b23a2c", GR = "#6d6a63";
+const FONT = '"Segoe Print","Ink Free",cursive';
+
+function mulberry32(a) {
+  return function () {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    let r = Math.imul(a ^ (a >>> 15), 1 | a);
+    r = (r + Math.imul(r ^ (r >>> 7), 61 | r)) ^ r;
+    return ((r ^ (r >>> 14)) >>> 0) / 4294967296;
+  };
+}
+const rnd = mulberry32(20261212);
+function cv(w, h) { const c = document.createElement("canvas"); c.width = w; c.height = h; return c; }
+function mode() { b.setTransform(S, 0, 0, -S, 1280, 720); }
+function px() { b.setTransform(1, 0, 0, 1, 0, 0); }
+
+function ink(pts, color, w = 0.028, a = 0.92, dash = null) {
+  mode(); b.strokeStyle = color; b.globalAlpha = a; b.lineWidth = w;
+  b.lineCap = "round"; b.lineJoin = "round"; b.setLineDash(dash || []);
+  b.beginPath(); b.moveTo(pts[0][0], pts[0][1]);
+  for (let i = 1; i < pts.length; i++) b.lineTo(pts[i][0], pts[i][1]);
+  b.stroke(); b.setLineDash([]); b.globalAlpha = 1;
+}
+function poly(pts, fill, stroke = null, w = 0.026, a = 0.92) {
+  mode(); b.beginPath(); b.moveTo(pts[0][0], pts[0][1]);
+  for (let i = 1; i < pts.length; i++) b.lineTo(pts[i][0], pts[i][1]);
+  b.closePath(); b.globalAlpha = a;
+  if (fill) { b.fillStyle = fill; b.fill(); }
+  if (stroke) { b.strokeStyle = stroke; b.lineWidth = w; b.stroke(); }
+  b.globalAlpha = 1;
+}
+function inkText(str, x, y, size, color, o = {}) {
+  px(); const r = mulberry32(o.seed || 7), fpx = size * S;
+  b.font = `${fpx}px ${o.font || FONT}`; b.fillStyle = color;
+  b.globalAlpha = o.a ?? 0.9; b.textBaseline = "alphabetic";
+  const ws = []; let total = 0;
+  for (const ch of str) { const w = b.measureText(ch).width; ws.push(w); total += w + fpx * 0.012; }
+  let cx = 1280 + x * S - (o.center ? total / 2 : 0), cy = 720 - y * S;
+  [...str].forEach((ch, i) => {
+    b.save(); b.translate(cx, cy + (r() - 0.5) * fpx * (o.jit ?? 0.05));
+    b.rotate((o.rot || 0) + (r() - 0.5) * 0.05); b.fillText(ch, 0, 0); b.restore();
+    cx += ws[i] + fpx * 0.012;
+  });
+  b.globalAlpha = 1;
+}
+function ellipse(cx, cy, rx, ry, rot, color, w, a) {
+  mode(); b.save(); b.translate(cx, cy); b.rotate(rot); b.beginPath();
+  b.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2); b.strokeStyle = color;
+  b.lineWidth = w; b.globalAlpha = a; b.stroke(); b.restore(); b.globalAlpha = 1;
+}
+function arrowHead(x, y, ang, color, size = 0.17, a = 0.9) {
+  mode(); b.save(); b.translate(x, y); b.rotate(ang); b.beginPath();
+  b.moveTo(0, 0); b.lineTo(-size, size * 0.42); b.lineTo(-size, -size * 0.42);
+  b.closePath(); b.fillStyle = color; b.globalAlpha = a; b.fill(); b.restore(); b.globalAlpha = 1;
+}
+function hatch(x0, y0, x1, y1, step = 0.15, color = "rgba(82,78,70,0.30)") {
+  mode(); b.save(); b.beginPath(); b.rect(x0, y0, x1 - x0, y1 - y0); b.clip();
+  b.strokeStyle = color; b.lineWidth = 0.016;
+  const d = (x1 - x0) + (y1 - y0);
+  for (let s = -d; s < d; s += step) {
+    b.beginPath(); b.moveTo(x0 + s, y0); b.lineTo(x0 + s + (y1 - y0), y1); b.stroke();
+  }
+  b.restore();
+}
+function tick(x, y) { ink([[x - 0.10, y - 0.10], [x + 0.10, y + 0.10]], BL, 0.022, 0.95); }
+function curve(p0, p1, p2, n = 24) {
+  const pts = [];
+  for (let i = 0; i <= n; i++) {
+    const u = i / n, v = 1 - u;
+    pts.push([v * v * p0[0] + 2 * v * u * p1[0] + u * u * p2[0],
+              v * v * p0[1] + 2 * v * u * p1[1] + u * u * p2[1]]);
+  }
+  return pts;
+}
+
+// --- enamel: light falloff, old ghosts, sliding reflection ------------------
+function drawEnamel() {
+  px(); b.fillStyle = "#e5e2d4"; b.fillRect(0, 0, 2560, 1440);
+  // fine enamel tooth
+  const r = mulberry32(5);
+  for (let i = 0; i < 2400; i++) {
+    b.fillStyle = r() > 0.5 ? "rgba(120,116,104,0.035)" : "rgba(255,253,246,0.045)";
+    b.fillRect(r() * 2560, r() * 1440, 1 + r() * 2, 1 + r() * 2);
+  }
+  // window falloff from upper left
+  let g = b.createRadialGradient(480, 150, 40, 480, 150, 1900);
+  g.addColorStop(0, "rgba(255,252,240,0.24)");
+  g.addColorStop(0.45, "rgba(255,250,236,0.08)");
+  g.addColorStop(1, "rgba(255,248,232,0)");
+  b.fillStyle = g; b.fillRect(0, 0, 2560, 1440);
+  // warm shade at lower right
+  g = b.createLinearGradient(1200, 300, 2560, 1440);
+  g.addColorStop(0, "rgba(74,64,50,0)");
+  g.addColorStop(1, "rgba(74,64,50,0.19)");
+  b.fillStyle = g; b.fillRect(0, 0, 2560, 1440);
+  // ghosts of erased work
+  b.save();
+  b.filter = "blur(7px)";
+  b.strokeStyle = "rgba(92,89,80,0.10)"; b.lineWidth = 22; b.lineCap = "round";
+  b.beginPath(); b.moveTo(300, 980); b.bezierCurveTo(620, 760, 900, 700, 1180, 620); b.stroke();
+  b.beginPath(); b.moveTo(420, 300); b.bezierCurveTo(760, 250, 980, 330, 1240, 280); b.stroke();
+  b.beginPath(); b.moveTo(1750, 900); b.bezierCurveTo(1900, 760, 2100, 700, 2280, 760); b.stroke();
+  b.filter = "none"; b.restore();
+  // smudges
+  for (let i = 0; i < 9; i++) {
+    const x = 200 + r() * 2200, y = 150 + r() * 1150, rr = 90 + r() * 240;
+    const sg = b.createRadialGradient(x, y, 0, x, y, rr);
+    sg.addColorStop(0, "rgba(116,111,98,0.055)"); sg.addColorStop(1, "rgba(116,111,98,0)");
+    b.fillStyle = sg; b.beginPath(); b.arc(x, y, rr, 0, Math.PI * 2); b.fill();
+  }
+  // the sliding diagonal reflection of a window
+  b.save(); b.translate(1450, 700); b.rotate(-0.44);
+  let rg = b.createLinearGradient(-420, 0, 420, 0);
+  rg.addColorStop(0, "rgba(255,255,250,0)");
+  rg.addColorStop(0.42, "rgba(255,255,250,0.06)");
+  rg.addColorStop(0.52, "rgba(255,255,250,0.015)");
+  rg.addColorStop(1, "rgba(255,255,250,0)");
+  b.fillStyle = rg; b.fillRect(-460, -1600, 920, 3200);
+  b.fillStyle = "rgba(255,255,250,0.10)"; b.fillRect(-116, -1600, 14, 3200);
+  b.restore();
+}
+
+// --- photos: painted stand-ins, cut out, one shared grade -------------------
+function grade(c) {
+  const o = cv(c.width, c.height), g = o.getContext("2d");
+  g.filter = "saturate(0.62) contrast(1.05) brightness(1.02) sepia(0.05) blur(0.45px)";
+  g.drawImage(c, 0, 0); g.filter = "none";
+  g.fillStyle = "rgba(96,74,48,0.05)"; g.fillRect(0, 0, o.width, o.height);
+  return o;
+}
+function cut(c, pts) {
+  const g = c.getContext("2d");
+  g.globalCompositeOperation = "destination-in";
+  g.beginPath(); g.moveTo(pts[0][0], pts[0][1]);
+  for (let i = 1; i < pts.length; i++) g.lineTo(pts[i][0], pts[i][1]);
+  g.closePath(); g.fillStyle = "#fff"; g.fill();
+  g.globalCompositeOperation = "source-over";
+  return c;
+}
+function grainInto(g, w, h, n, seed) {
+  const r = mulberry32(seed);
+  for (let i = 0; i < n; i++) {
+    g.fillStyle = r() > 0.5 ? "rgba(255,250,240,0.06)" : "rgba(30,26,20,0.07)";
+    g.fillRect(r() * w, r() * h, 1.4, 1.4);
+  }
+}
+
+function makePier() {
+  const c = cv(920, 660), g = c.getContext("2d"), r = mulberry32(31);
+  let lg = g.createLinearGradient(0, 0, 0, 400);
+  lg.addColorStop(0, "#d5d0c4"); lg.addColorStop(1, "#bdb9ad");
+  g.fillStyle = lg; g.fillRect(0, 0, 920, 420);
+  // far bank haze
+  g.fillStyle = "rgba(108,112,96,0.55)";
+  g.beginPath(); g.moveTo(0, 372); g.bezierCurveTo(250, 350, 520, 372, 920, 345);
+  g.lineTo(920, 410); g.lineTo(0, 410); g.fill();
+  // water
+  lg = g.createLinearGradient(0, 380, 0, 660);
+  lg.addColorStop(0, "#5b6765"); lg.addColorStop(0.4, "#414e4d"); lg.addColorStop(1, "#28312f");
+  g.fillStyle = lg; g.fillRect(0, 375, 920, 285);
+  // pier, clipped so the masonry stays inside its silhouette
+  g.save();
+  g.beginPath(); g.moveTo(345, 92); g.lineTo(575, 92); g.lineTo(660, 650); g.lineTo(272, 650); g.closePath(); g.clip();
+  g.fillStyle = "#8f877a"; g.fillRect(270, 90, 400, 570);
+  for (let y = 96, row = 0; y < 655; y += 33, row++) {
+    let x = 250 + (row % 2) * 24;
+    while (x < 690) {
+      const w = 46 + r() * 46, v = 0.78 + r() * 0.24;
+      g.fillStyle = `rgb(${Math.round(132 * v)},${Math.round(124 * v)},${Math.round(110 * v)})`;
+      g.fillRect(x + 2, y + 2, w - 4, 31);
+      g.strokeStyle = "rgba(74,68,58,0.65)"; g.lineWidth = 3; g.strokeRect(x + 2, y + 2, w - 4, 31);
+      x += w;
+    }
+  }
+  // wet base, moss, waterline stain
+  lg = g.createLinearGradient(0, 470, 0, 660);
+  lg.addColorStop(0, "rgba(26,30,27,0)"); lg.addColorStop(1, "rgba(20,26,23,0.55)");
+  g.fillStyle = lg; g.fillRect(250, 450, 450, 210);
+  for (let i = 0; i < 26; i++) {
+    g.fillStyle = `rgba(86,96,62,${0.10 + r() * 0.16})`;
+    g.beginPath(); g.ellipse(300 + r() * 360, 500 + r() * 150, 8 + r() * 26, 4 + r() * 12, r(), 0, Math.PI * 2); g.fill();
+  }
+  g.fillStyle = "rgba(226,222,208,0.28)"; g.fillRect(250, 536, 450, 7);
+  g.restore();
+  // ripples around the base
+  for (let i = 0; i < 34; i++) {
+    g.strokeStyle = `rgba(216,222,214,${0.04 + r() * 0.08})`; g.lineWidth = 1 + r() * 2;
+    const y = 545 + r() * 105, x = 230 + r() * 480;
+    g.beginPath(); g.moveTo(x, y); g.lineTo(x + 30 + r() * 120, y + (r() - 0.5) * 4); g.stroke();
+  }
+  grainInto(g, 920, 660, 3400, 32);
+  cut(c, [[40, 650], [54, 470], [210, 402], [296, 386], [318, 168], [340, 104], [372, 88],
+          [552, 88], [582, 122], [606, 392], [724, 398], [878, 452], [890, 648]]);
+  return grade(c);
+}
+function makeGauge() {
+  const c = cv(560, 700), g = c.getContext("2d"), r = mulberry32(41);
+  let lg = g.createLinearGradient(0, 0, 0, 700);
+  lg.addColorStop(0, "#a09a8e"); lg.addColorStop(0.55, "#8d877b"); lg.addColorStop(1, "#6f6a60");
+  g.fillStyle = lg; g.fillRect(0, 0, 560, 700);
+  // concrete stains and form lines
+  for (let i = 0; i < 22; i++) {
+    g.fillStyle = `rgba(58,54,46,${0.03 + r() * 0.07})`;
+    g.beginPath(); g.ellipse(r() * 560, r() * 700, 20 + r() * 90, 40 + r() * 180, r(), 0, Math.PI * 2); g.fill();
+  }
+  g.fillStyle = "rgba(70,66,58,0.30)"; g.fillRect(0, 232, 560, 3); g.fillRect(0, 468, 560, 3);
+  // the staff gauge
+  g.fillStyle = "#ddd8c9"; g.fillRect(252, 36, 96, 664);
+  g.strokeStyle = "rgba(60,56,48,0.55)"; g.lineWidth = 3; g.strokeRect(252, 36, 96, 664);
+  for (let i = 0; i < 17; i++) {
+    const y = 40 + i * 39;
+    g.fillStyle = i % 2 ? "#2c2c29" : "#e7e2d4";
+    g.beginPath(); g.moveTo(256, y); g.lineTo(344, y); g.lineTo(256, y + 38); g.closePath(); g.fill();
+    g.fillStyle = "#2c2c29"; g.font = "bold 22px Consolas,monospace"; g.fillText(String(300 - i * 5), 356, y + 26);
+  }
+  // water stain and a chalk mark
+  lg = g.createLinearGradient(0, 470, 0, 700);
+  lg.addColorStop(0, "rgba(30,34,30,0)"); lg.addColorStop(1, "rgba(24,30,28,0.62)");
+  g.fillStyle = lg; g.fillRect(0, 450, 560, 250);
+  g.strokeStyle = "rgba(232,228,212,0.55)"; g.lineWidth = 5;
+  g.beginPath(); g.moveTo(40, 512); g.lineTo(240, 506); g.stroke();
+  grainInto(g, 560, 700, 1500, 42);
+  cut(c, [[22, 90], [36, 22], [540, 34], [528, 130], [544, 690], [30, 682]]);
+  return grade(c);
+}
+function makeSite() {
+  const c = cv(820, 500), g = c.getContext("2d"), r = mulberry32(51);
+  let lg = g.createLinearGradient(0, 0, 820, 500);
+  lg.addColorStop(0, "#687874"); lg.addColorStop(1, "#455350");
+  g.fillStyle = lg; g.fillRect(0, 0, 820, 500);
+  // banks, oblique view
+  g.fillStyle = "#81826a";
+  g.beginPath(); g.moveTo(0, 0); g.lineTo(410, 0); g.bezierCurveTo(360, 120, 250, 210, 120, 300);
+  g.bezierCurveTo(70, 350, 40, 430, 0, 500); g.closePath(); g.fill();
+  g.fillStyle = "#8b8167";
+  g.beginPath(); g.moveTo(820, 500); g.lineTo(470, 500); g.bezierCurveTo(520, 400, 630, 330, 760, 260);
+  g.lineTo(820, 240); g.closePath(); g.fill();
+  // silt bars and ripples
+  g.fillStyle = "rgba(146,132,104,0.55)";
+  g.beginPath(); g.ellipse(300, 360, 120, 34, -0.35, 0, Math.PI * 2); g.fill();
+  g.beginPath(); g.ellipse(560, 270, 90, 24, -0.3, 0, Math.PI * 2); g.fill();
+  for (let i = 0; i < 46; i++) {
+    g.strokeStyle = `rgba(200,206,196,${0.03 + r() * 0.07})`; g.lineWidth = 1 + r() * 2;
+    const y = 130 + r() * 330, x = 120 + r() * 520;
+    g.beginPath(); g.moveTo(x, y); g.quadraticCurveTo(x + 40, y + 6, x + 90 + r() * 80, y + 2); g.stroke();
+  }
+  // survey stake (no red: red belongs to the decision)
+  g.strokeStyle = "rgba(230,226,212,0.8)"; g.lineWidth = 4;
+  g.beginPath(); g.moveTo(474, 320); g.lineTo(480, 236); g.stroke();
+  g.fillStyle = "rgba(236,232,220,0.85)"; g.fillRect(466, 224, 20, 14);
+  // scrub texture
+  for (let i = 0; i < 140; i++) {
+    g.fillStyle = `rgba(40,44,30,${0.06 + r() * 0.1})`;
+    g.fillRect(r() * 220, r() * 300, 2, 5 + r() * 8);
+  }
+  grainInto(g, 820, 500, 2000, 52);
+  cut(c, [[18, 40], [140, 14], [780, 20], [806, 460], [740, 488], [60, 486]]);
+  return grade(c);
+}
+
+function makeTag(lines, w = 640, h = 120) {
+  const c = cv(w, h), g = c.getContext("2d");
+  g.fillStyle = "#e8e2d5"; g.fillRect(0, 0, w, h);
+  g.strokeStyle = "rgba(72,66,54,0.45)"; g.lineWidth = 3; g.strokeRect(1.5, 1.5, w - 3, h - 3);
+  g.fillStyle = "#23252a"; g.font = '600 42px "Segoe UI Semibold","Arial",sans-serif';
+  g.fillText(lines[0], 28, h * 0.52);
+  g.fillStyle = "#5d5a52"; g.font = '20px Consolas,monospace';
+  g.fillText(lines[1], 28, h * 0.82);
+  return c;
+}
+function makeSticky() {
+  const c = cv(360, 360), g = c.getContext("2d");
+  let lg = g.createLinearGradient(0, 0, 360, 360);
+  lg.addColorStop(0, "#eee6bb"); lg.addColorStop(1, "#ddd29c");
+  g.fillStyle = lg; g.fillRect(0, 0, 360, 360);
+  g.fillStyle = "rgba(255,255,246,0.25)"; g.fillRect(0, 0, 360, 26);
+  g.save(); g.translate(30, 70); g.rotate(-0.02);
+  g.fillStyle = BL; g.font = '52px "Segoe Print",cursive';
+  g.globalAlpha = 0.88;
+  g.fillText("14 + 22", 0, 40); g.fillText("= 36 mm", 0, 112);
+  g.font = '30px "Segoe Print",cursive'; g.fillText("Q = 4.2 m3/s", 0, 200);
+  g.restore(); g.globalAlpha = 1;
+  return c;
+}
+function makeSource() {
+  const c = cv(640, 120), g = c.getContext("2d");
+  g.fillStyle = "#d9d1be"; g.fillRect(0, 0, 640, 120);
+  g.strokeStyle = "rgba(70,64,52,0.5)"; g.lineWidth = 3; g.strokeRect(1.5, 1.5, 637, 117);
+  g.fillStyle = "#2a2b2c"; g.font = '600 26px Consolas,monospace';
+  g.fillText("SRC: SITE WALK 04", 22, 44);
+  g.fillStyle = "#5c594f"; g.font = '20px Consolas,monospace';
+  g.fillText("12.03.19  ·  REV C  ·  1:500", 22, 82);
+  return c;
+}
+function makeRuler() {
+  const c = cv(1200, 100), g = c.getContext("2d"), r = mulberry32(61);
+  let lg = g.createLinearGradient(0, 0, 0, 100);
+  lg.addColorStop(0, "#cfd3d5"); lg.addColorStop(0.22, "#aeb3b6");
+  lg.addColorStop(0.6, "#90969a"); lg.addColorStop(1, "#6f7478");
+  g.fillStyle = lg; g.fillRect(0, 0, 1200, 100);
+  for (let i = 0; i < 260; i++) {
+    g.fillStyle = `rgba(255,255,255,${0.015 + r() * 0.035})`;
+    g.fillRect(r() * 1200, r() * 100, 1, 40);
+  }
+  g.fillStyle = "rgba(32,34,34,0.8)"; g.font = '17px Consolas,monospace';
+  for (let i = 0; i <= 60; i++) {
+    const x = 14 + i * 19.4;
+    const big = i % 10 === 0;
+    g.fillRect(x, 8, 1.6, big ? 26 : 12);
+    if (big) g.fillText(String(i * 10), x + 3, 52);
+  }
+  g.fillStyle = "rgba(32,34,34,0.65)"; g.font = '15px Consolas,monospace';
+  g.fillText("mm", 1146, 82);
+  g.fillStyle = "rgba(255,255,255,0.18)"; g.fillRect(0, 2, 1200, 3);
+  return c;
+}
+
+// --- the briefing, drawn as one wall --------------------------------------
+function drawBoard() {
+  drawEnamel();
+  // header
+  inkText("RIVER CROSSING — OPTION B", -9.55, 5.12, 0.93, G, { seed: 3, rot: -0.012, a: 0.92 });
+  inkText("SITE WALK 04 · CHAINAGE 1+240 · 12.03", -9.5, 4.42, 0.29, G, { seed: 4, a: 0.72 });
+  ink([[-9.6, 4.19], [-3.9, 4.13]], G, 0.02, 0.35);
+  inkText("PLAN 1:500", -9.5, 3.78, 0.25, GR, { a: 0.85, font: '26px Consolas,monospace' });
+
+  // river between two banks
+  const top = [[-9.7, 3.06], [-8.3, 3.14], [-6.9, 2.94], [-5.2, 3.04], [-3.5, 2.88], [-1.2, 2.96]];
+  const bot = [[-1.2, 1.66], [-2.8, 1.58], [-4.5, 1.71], [-6.2, 1.57], [-8.0, 1.70], [-9.7, 1.60]];
+  poly([...top, ...bot], "rgba(93,125,148,0.13)");
+  hatch(-9.7, 3.10, -1.2, 3.72, 0.16);
+  hatch(-9.7, 0.98, -1.2, 1.62, 0.16);
+  ink(top, G, 0.026, 0.82); ink(bot, G, 0.026, 0.82);
+  inkText("RIVER", -8.35, 2.02, 0.22, BL, { a: 0.72, font: '24px Consolas,monospace' });
+
+  // alignment
+  const A = [-8.92, 1.34], B = [-2.24, 3.24], dx = B[0] - A[0], dy = B[1] - A[1];
+  const L = Math.hypot(dx, dy), nx = -dy / L, ny = dx / L;
+  ink([[A[0] + nx * 0.085, A[1] + ny * 0.085], [B[0] + nx * 0.085, B[1] + ny * 0.085]], G, 0.028, 0.9);
+  ink([[A[0] - nx * 0.085, A[1] - ny * 0.085], [B[0] - nx * 0.085, B[1] - ny * 0.085]], G, 0.028, 0.9);
+  // abutments
+  ink([[A[0] - nx * 0.24, A[1] - ny * 0.24], [A[0] + nx * 0.24, A[1] + ny * 0.24]], G, 0.07, 0.9);
+  ink([[B[0] - nx * 0.24, B[1] - ny * 0.24], [B[0] + nx * 0.24, B[1] + ny * 0.24]], G, 0.07, 0.9);
+  // projected span dimension, real units, below the plan
+  const dy0 = 0.82;
+  ink([[A[0], A[1]], [A[0], dy0 + 0.06]], GR, 0.014, 0.5, [0.12, 0.08]);
+  ink([[B[0], B[1]], [B[0], dy0 + 0.06]], GR, 0.014, 0.5, [0.12, 0.08]);
+  ink([[A[0], dy0], [B[0], dy0]], BL, 0.022, 0.9);
+  tick(A[0], dy0); tick(B[0], dy0);
+  inkText("96.0 m", (A[0] + B[0]) / 2, dy0 + 0.12, 0.26, BL,
+    { center: true, seed: 8, a: 0.95 });
+
+  // section below the plan
+  inkText("SECTION A–A   1:200", -9.5, 0.52, 0.25, GR, { a: 0.85, font: '26px Consolas,monospace' });
+  // water and ground
+  poly([[-9.15, -0.38], [-2.0, -0.38], [-2.0, -1.5], [-9.15, -1.5]], "rgba(93,125,148,0.10)");
+  ink([[-9.15, -0.38], [-2.0, -0.40]], BL, 0.024, 0.7);
+  ink([[-9.15, -1.52], [-2.0, -1.52]], G, 0.03, 0.8);
+  hatch(-9.15, -1.98, -2.0, -1.5, 0.14);
+  // piers
+  for (const x of [-7.15, -4.15]) {
+    mode(); b.fillStyle = "rgba(120,115,104,0.18)"; b.fillRect(x - 0.17, -1.55, 0.34, 1.72);
+    ink([[x - 0.17, -1.55], [x - 0.17, 0.17]], G, 0.03, 0.9);
+    ink([[x + 0.17, -1.55], [x + 0.17, 0.17]], G, 0.03, 0.9);
+    ink([[x - 0.24, 0.17], [x + 0.24, 0.17]], G, 0.035, 0.9);
+    hatch(x - 0.15, -0.9, x + 0.15, -0.3, 0.12, "rgba(70,66,58,0.35)");
+  }
+  // deck
+  ink([[-9.2, 0.17], [-2.0, 0.15]], G, 0.045, 0.92);
+  ink([[-9.2, 0.08], [-2.0, 0.06]], G, 0.02, 0.6);
+  // flood dimension
+  ink([[-2.28, -0.40], [-2.28, 0.16]], BL, 0.021, 0.9);
+  ink([[-2.38, 0.16], [-2.18, 0.16]], BL, 0.021, 0.9);
+  ink([[-2.38, -0.40], [-2.18, -0.40]], BL, 0.021, 0.9);
+  inkText("7.4 m", -2.74, -0.12, 0.24, BL, { a: 0.95, rot: Math.PI / 2 });
+  inkText("FLOOD 2019", -9.12, -0.30, 0.18, BL, { a: 0.75, font: '21px Consolas,monospace' });
+
+  // erased idea: still legible enough to be a ghost
+  b.save(); b.filter = "blur(2.5px)";
+  inkText("OPTION A — NEW ALIGNMENT", -7.2, 2.55, 0.5, G, { seed: 12, a: 0.06, rot: -0.16 });
+  ink([[-8.6, 1.9], [-4.4, 3.5]], G, 0.09, 0.07);
+  ellipse(-6.1, 2.7, 2.6, 0.75, -0.16, G, 0.05, 0.08);
+  b.filter = "none"; b.restore();
+
+  // verdict: the only red, plus the magnet that pins it
+  inkText("PIER 2", -5.5, -2.92, 0.5, RD, { center: true, seed: 21, a: 0.94 });
+  inkText("NOT APPROVED", -5.5, -3.83, 0.92, RD, { center: true, seed: 22, a: 0.95, rot: -0.012 });
+  ellipse(-5.5, -3.36, 3.45, 1.06, -0.025, RD, 0.046, 0.86);
+  const redArrow = curve([-1.95, -3.05], [0.9, -0.25], [3.92, 0.94], 30);
+  ink(redArrow, RD, 0.028, 0.85);
+  const e = redArrow[redArrow.length - 1], f = redArrow[redArrow.length - 3];
+  arrowHead(e[0], e[1], Math.atan2(e[1] - f[1], e[0] - f[0]), RD, 0.19, 0.85);
+
+  // printed-kit stamp, pitted
+  px(); b.save(); b.translate(1280 + 6.55 * S, 720 + 4.55 * S); b.rotate(-0.12);
+  b.strokeStyle = "rgba(70,68,60,0.45)"; b.lineWidth = 3;
+  b.strokeRect(-86, -40, 172, 80);
+  b.fillStyle = "rgba(70,68,60,0.52)"; b.font = '600 28px Consolas,monospace';
+  b.fillText("REV C", -66, 0); b.font = '18px Consolas,monospace'; b.fillText("12.03", -66, 25);
+  const r = mulberry32(77);
+  for (let i = 0; i < 260; i++) { b.clearRect(-86 + r() * 172, -40 + r() * 80, 1.4, 1.4); }
+  b.restore();
+
+  // notes and reading matter
+  inkText("CHECK PIER 2 SCOUR", 0.7, 1.9, 0.19, G, { a: 0.55, seed: 31, rot: 0.03 });
+}
+
+// one shadow per object, one light vector, softer the higher the object
+function paintShadow(c, x, y, w, h, rot, off = 0.13, blur = 8, a = 0.38) {
+  const sh = cv(c.width, c.height), sg = sh.getContext("2d");
+  sg.filter = `blur(${blur}px)`; sg.drawImage(c, 0, 0);
+  sg.filter = "none"; sg.globalCompositeOperation = "source-in";
+  sg.fillStyle = "#40382c"; sg.fillRect(0, 0, sh.width, sh.height);
+  px(); b.save(); b.globalAlpha = a;
+  b.translate(1280 + (x + off) * S, 720 - (y - off * 0.7) * S);
+  b.rotate(-rot); b.drawImage(sh, -w * S / 2, -h * S / 2, w * S, h * S);
+  b.restore(); b.globalAlpha = 1;
+}
+
+const ITEMS = [];
+const pier = makePier(), gauge = makeGauge(), site = makeSite();
+const tagPier = makeTag(["PIER 2 · 1911", "EXISTING MASONRY"]);
+const tagGauge = makeTag(["GAUGE 12.03", "STAFF 240–300"]);
+const cardSheet = makeTag(["SHEET 1 / 4", "OPTION B"], 640, 160);
+const sticky = makeSticky(), source = makeSource(), ruler = makeRuler();
+function item(c, x, y, w, h, rot, z, off, blur) { ITEMS.push({ c, x, y, w, h, rot, z, off, blur }); }
+item(pier, 5.5, 3.15, 4.6, 3.3, 0.02, 0.18, 0.16, 9);
+item(gauge, 8.4, -0.9, 2.7, 3.2, -0.015, 0.18, 0.15, 9);
+item(site, 4.2, -3.5, 4.0, 2.4, 0.03, 0.17, 0.14, 8);
+item(tagPier, 5.5, 1.05, 3.2, 0.6, 0.0, 0.10, 0.07, 5);
+item(tagGauge, 8.4, -2.85, 2.4, 0.45, 0.0, 0.10, 0.07, 5);
+item(cardSheet, 9.6, 4.95, 2.4, 0.6, 0.02, 0.10, 0.07, 5);
+item(sticky, 0.6, -4.25, 1.8, 1.8, -0.03, 0.13, 0.07, 5);
+item(source, 3.4, -5.0, 3.0, 0.56, 0.0, 0.10, 0.06, 5);
+item(ruler, -7.0, -4.75, 6.0, 0.5, -0.14, 0.12, 0.08, 6);
+
+drawBoard();
+for (const it of ITEMS) paintShadow(it.c, it.x, it.y, it.w, it.h, it.rot, it.off, it.blur);
+
+const boardTex = new THREE.CanvasTexture(bc);
+boardTex.colorSpace = THREE.SRGBColorSpace;
+boardTex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+const boardMesh = new THREE.Mesh(new THREE.PlaneGeometry(22, 12.375),
+  new THREE.MeshBasicMaterial({ map: boardTex, toneMapped: false }));
+boardMesh.position.z = 0;
+scene.add(boardMesh);
+
+for (const it of ITEMS) {
+  const tex = new THREE.CanvasTexture(it.c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(it.w, it.h),
+    new THREE.MeshBasicMaterial({ map: tex, transparent: true, alphaTest: 0.2, toneMapped: false, side: THREE.DoubleSide }));
+  m.position.set(it.x, it.y, it.z);
+  m.rotation.z = it.rot;
+  scene.add(m);
+}
+
+new GLTFLoader().load(set, (gltf) => {
+  const stage = gltf.scene;
+  stage.traverse((o) => {
+    if (!o.isMesh) return;
+    o.castShadow = true; o.receiveShadow = true;
+    if (o.material) o.material.envMapIntensity = 1.0;
+  });
+  scene.add(stage);
+
+  renderer.render(scene, camera);
+
+  // --- the filmed frame: grade, grain, vignette, acrylic subtitles --------
+  const post = cv(W, H), g = post.getContext("2d");
+  g.drawImage(renderer.domElement, 0, 0);
+  g.fillStyle = "rgba(255,238,214,0.03)"; g.fillRect(0, 0, W, H);
+  let vg = g.createRadialGradient(W * 0.5, H * 0.44, W * 0.3, W * 0.5, H * 0.44, W * 0.78);
+  vg.addColorStop(0, "rgba(28,23,18,0)"); vg.addColorStop(1, "rgba(28,23,18,0.30)");
+  g.fillStyle = vg; g.fillRect(0, 0, W, H);
+
+  // frosted acrylic subtitle strip
+  const sw = 1000, sh = 108, sx = (W - sw) / 2, sy = H - 124;
+  const acr = cv(W, H), ag = acr.getContext("2d");
+  ag.filter = "blur(13px)"; ag.drawImage(renderer.domElement, 0, 0);
+  g.save(); g.beginPath(); g.roundRect(sx, sy, sw, sh, 12); g.clip();
+  g.drawImage(acr, 0, 0);
+  g.fillStyle = "rgba(246,243,235,0.68)"; g.fillRect(sx, sy, sw, sh);
+  g.fillStyle = "rgba(255,255,255,0.5)"; g.fillRect(sx, sy, sw, 2);
+  g.restore();
+  g.strokeStyle = "rgba(120,112,98,0.28)"; g.lineWidth = 1;
+  g.beginPath(); g.roundRect(sx + 0.5, sy + 0.5, sw - 1, sh - 1, 12); g.stroke();
+  // the blue marker tick
+  g.strokeStyle = "#28578f"; g.lineWidth = 4; g.lineCap = "round";
+  g.beginPath(); g.moveTo(sx + 40, sy + 58); g.lineTo(sx + 52, sy + 70); g.lineTo(sx + 78, sy + 34); g.stroke();
+  g.textBaseline = "middle";
+  g.fillStyle = "#23262b"; g.font = '600 29px "Source Han Sans SC","Microsoft YaHei",sans-serif';
+  g.fillText("水位比上次测高了 1.4 米，旧桥墩不能再用了。", sx + 104, sy + 42);
+  g.fillStyle = "#5b5852"; g.font = '18px "Segoe UI","Arial",sans-serif';
+  g.fillText("The flood is 1.4 m above the last survey. The old pier is out.", sx + 104, sy + 78);
+
+  // light grain last, so it sits on the acrylic too
+  const id = g.getImageData(0, 0, W, H), d = id.data, r = mulberry32(99);
+  let sum = 0, clip = 0, dark = 0;
+  for (let i = 0; i < d.length; i += 4) {
+    const n = (r() - 0.5) * 9;
+    d[i] = Math.max(0, Math.min(255, d[i] + n));
+    d[i + 1] = Math.max(0, Math.min(255, d[i + 1] + n));
+    d[i + 2] = Math.max(0, Math.min(255, d[i + 2] + n));
+    const lum = (0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2]) / 255;
+    sum += lum;
+    if (d[i] > 250 && d[i + 1] > 250 && d[i + 2] > 250) clip++;
+    if (lum < 8 / 255) dark++;
+  }
+  g.putImageData(id, 0, 0);
+
+  const div = document.createElement("div");
+  div.id = "frame"; div.textContent = post.toDataURL("image/png");
+  document.body.appendChild(div);
+  const n = W * H;
+  document.title = `t=${t} mean:${(sum / n).toFixed(4)} clip:${(clip / n).toFixed(4)} dark:${(dark / n).toFixed(4)}`;
+}, undefined, (err) => {
+  document.title = "LOAD FAILED: " + err.message;
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${err.message}</pre>`);
+});
+</script></body></html>

@@ -1,0 +1,9 @@
+# Satellite Briefing, frame 0. The picture is a nadir plate drawn per pixel in
+# web/stage.html; this pipe declares the same georeferenced ground it samples:
+# 24 x 24 km of reservoir and farmland, plus the dam that makes the reservoir.
+# Z-up: the site face is x-y (the ground plane); thickness is z. The dam sits at
+# the reservoir's south shore, as it does in the drawn plate.
+site  = box(24000, 24000, 12) | align("z", "center", 0) | mat("site_datum", color=(0.055, 0.075, 0.085), metallic=0.0, roughness=0.97)
+dam   = box(2300, 46, 34) | move(-1950, -1760, 23) | mat("dam_concrete", color=(0.62, 0.63, 0.62), metallic=0.0, roughness=0.74)
+spill = box(130, 46, 18) | move(-2600, -1760, 15) | mat("spillway", color=(0.28, 0.30, 0.30), metallic=0.0, roughness=0.82)
+tower = cyl(9, 22, axis=z) | move(-1050, -1782, 17) | mat("intake_tower", color=(0.42, 0.44, 0.44), metallic=0.0, roughness=0.70)

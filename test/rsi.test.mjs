@@ -53,7 +53,9 @@ test("exposure fires on a clipped or black frame", () => {
 
 test("metal-env needs both halves of the evidence", () => {
   const pipe = 'ring = cyl(2.6, 0.22) | mat("brass", metallic=0.95, roughness=0.22)';
-  assert.ok(metalEnv({ pipe, stageHtml: "renderer.render(scene, camera)" }));
+  // No environment is a suspicion; a dark frame is the evidence.
+  assert.equal(metalEnv({ pipe, stageHtml: "renderer.render(scene, camera)" }), null);
+  assert.ok(metalEnv({ pipe, stageHtml: "", frames: [{ pixels: { mean: 0.02 } }] }));
   assert.equal(metalEnv({ pipe, stageHtml: "scene.environment = pmrem.fromScene(x).texture;" }), null);
   assert.equal(metalEnv({ pipe: 'floor = box(1,1,1) | mat("stone", metallic=0.0)', stageHtml: "" }), null);
 });

@@ -1,0 +1,323 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>html,body{margin:0;background:#000;overflow:hidden}canvas{display:block}</style>
+<script type="importmap">
+{ "imports": {
+  "three": "/three/build/three.module.js",
+  "three/addons/": "/three/examples/jsm/"
+} }
+</script>
+</head>
+<body><canvas id="c"></canvas>
+<script type="module">
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+
+const W = 1280, H = 720;
+const p = new URLSearchParams(location.search);
+const t = Number(p.get("t") || 0);        // seconds into the shot
+const set = p.get("set") || "/film/sets/hall.glb";
+
+const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById("c"), antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1);
+renderer.setSize(W, H, false);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.05;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x05060a);
+scene.fog = new THREE.FogExp2(0x05060a, 0.035);
+
+// A metal with no environment reflects nothing and renders black. This one line is
+// the difference between "brass ring" and "black ring".
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environmentIntensity = 0.35;
+
+const PRINTED = set.includes("printed-long-take");
+
+// --------------------------------------------------------------- scratchboard
+// Ink and paper, one red. Everything below is drawn with cut lines, not shading:
+// a paper field carries ink cuts, an ink field carries paper cuts. Line spacing is
+// fixed in world units, so the marks belong to the surface, not the screen. The
+// scene is rendered at 2x and box-filtered down in a final print pass.
+function renderPrinted(stage) {
+  const INK = new THREE.Color(0x1c1510);
+  const PAPER = new THREE.Color(0xefe3c7);
+  const RED = new THREE.Color(0xb0201a);
+  const L = new THREE.Vector3(-0.22, 0.28, -0.93).normalize();
+
+  renderer.toneMapping = THREE.NoToneMapping;
+  scene.background = null;
+  scene.fog = null;
+
+  const cam = new THREE.PerspectiveCamera(34, W / H, 0.1, 1200);
+  cam.position.set(1.5, 3.2, 24);
+  cam.lookAt(0.5, 5.2, -60);
+
+  const vert = `
+    varying vec3 vW; varying vec3 vN;
+    void main() {
+      vec4 wp = modelMatrix * vec4(position, 1.0);
+      vW = wp.xyz;
+      vN = normalize(mat3(modelMatrix) * normal);
+      gl_Position = projectionMatrix * viewMatrix * wp;
+    }`;
+  const frag = `
+    uniform vec3 uInk, uPaper, uLight, uAxis;
+    uniform float uSpacing, uDensity, uKind;
+    varying vec3 vW; varying vec3 vN;
+    void main() {
+      // Faceted world: the true face normal, so every facet is a flat plane of cuts.
+      vec3 N = normalize(cross(dFdx(vW), dFdy(vW)));
+      if (dot(N, vN) < 0.0) N = -N;
+      float lam = dot(N, normalize(uLight));
+      float lit = smoothstep(-0.05, 0.32, lam);
+
+      // Cut frame: contour along the facet, fall line down it. Lines run down the
+      // fall line, spaced along the contour. Water overrides the axis with one
+      // perpendicular to its flow.
+      vec3 c = cross(N, vec3(0.0, 1.0, 0.0));
+      c = length(c) > 1e-3 ? normalize(c) : vec3(1.0, 0.0, 0.0);
+      if (dot(uAxis, uAxis) > 0.5) c = normalize(uAxis);
+      vec3 fall = normalize(cross(c, N));
+
+      float s = dot(vW, c) / uSpacing;
+      float along = dot(vW, fall) / (uSpacing * 4.0);
+      s += 0.045 * sin(along * 2.3 + sin(along * 0.9));
+      float taper = 0.58 + 0.42 * sin(along * 4.4 + 1.3);
+      float hw = (0.17 + 0.20 * taper) * uDensity;
+      float fw = fwidth(s);
+      float line = 1.0 - smoothstep(hw - fw, hw + fw, abs(fract(s) - 0.5));
+
+      // When lines get denser than a pixel they would turn grey; fade to the
+      // field's solid value instead, the way a print closes up in the distance.
+      float dense = smoothstep(0.24, 0.55, fw);
+      vec3 col;
+      if (uKind < 0.5) {
+        // paper field: paper base, ink cuts. Shadow side inverts to ink with paper cuts.
+        vec3 base = mix(uInk, uPaper, lit);
+        vec3 mark = mix(uPaper, uInk, lit);
+        float cover = mix(0.70, 0.42, lit);
+        col = mix(base, mark, line * cover);
+        col = mix(col, base, dense);
+        // fine cuts gathered at the terminator
+        float term = exp(-pow((lam - 0.12) / 0.11, 2.0));
+        float s2 = s * 2.7;
+        float fw2 = fwidth(s2);
+        float fine = 1.0 - smoothstep(0.20 - fw2, 0.20 + fw2, abs(fract(s2) - 0.5));
+        fine *= 1.0 - smoothstep(0.18, 0.42, fw2);
+        col = mix(col, mix(uPaper, uInk, lit), fine * term * 0.55);
+      } else if (uKind < 1.5) {
+        // ink field: ink base, paper cuts, closing to solid ink with distance
+        col = mix(uInk, uPaper, line * 0.72 * uDensity);
+        col = mix(col, uInk, dense);
+      } else {
+        col = uInk;
+      }
+      gl_FragColor = vec4(col, 1.0);
+    }`;
+
+  stage.traverse((o) => {
+    if (!o.isMesh) return;
+    const tag = `${o.material?.name || ""} ${o.name}`;
+    if (/red|walker/.test(tag)) {
+      o.material = new THREE.MeshBasicMaterial({ color: RED });
+      return;
+    }
+    let kind = 0, spacing = 0.6, density = 1.0, axis = new THREE.Vector3();
+    if (/lip|snow|ground/.test(tag)) { kind = 0; spacing = 0.55; }
+    else if (/water|river/.test(tag)) { kind = 1; spacing = 0.5; axis.set(1, 0, 0); }
+    else if (/forest|pine/.test(tag)) { kind = 1; spacing = 0.62; density = 0.9; }
+    else if (/mountain|ridge/.test(tag)) { kind = 0; spacing = 1.35; }
+    else if (/field/.test(tag)) { kind = 0; spacing = 0.34; density = 0.8; }
+    else if (/branch|post|rail|rock|reed|trunk/.test(tag)) { kind = 2; }
+    o.material = new THREE.ShaderMaterial({
+      uniforms: {
+        uInk: { value: INK }, uPaper: { value: PAPER }, uLight: { value: L },
+        uAxis: { value: axis }, uSpacing: { value: spacing },
+        uDensity: { value: density }, uKind: { value: kind },
+      },
+      vertexShader: vert, fragmentShader: frag,
+    });
+  });
+  stage.rotation.x = 0;
+  scene.add(stage);
+
+  // Sky: a dome in direction space. Rows of constant elevation stay horizontal,
+  // thick near the horizon and thinning overhead - width makes the light.
+  const sky = new THREE.Mesh(
+    new THREE.SphereGeometry(520, 48, 32),
+    new THREE.ShaderMaterial({
+      side: THREE.BackSide, depthWrite: false, depthTest: false,
+      uniforms: { uInk: { value: INK }, uPaper: { value: PAPER } },
+      vertexShader: `varying vec3 vDir;
+        void main(){ vDir = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`,
+      fragmentShader: `
+        uniform vec3 uInk, uPaper; varying vec3 vDir;
+        void main(){
+          vec3 d = normalize(vDir);
+          float az = atan(d.x, d.z);
+          float band = d.y * 55.0 + 0.50 * sin(az * 6.0) + 0.22 * sin(az * 13.0 + 1.0);
+          float fw = fwidth(band);
+          float hw = mix(0.13, 0.36, smoothstep(0.38, -0.02, d.y));
+          float line = 1.0 - smoothstep(hw - fw, hw + fw, abs(fract(band) - 0.5));
+          float dens = 0.22 + 0.92 * smoothstep(0.50, 0.0, d.y);
+          vec3 col = mix(uPaper, uInk, line * dens);
+          col = mix(col, uInk, smoothstep(0.05, -0.01, d.y));
+          gl_FragColor = vec4(col, 1.0);
+        }`,
+    })
+  );
+  sky.position.copy(cam.position);
+  sky.renderOrder = -10;
+  sky.frustumCulled = false;
+  scene.add(sky);
+
+  // One warm yellow, for the sun itself.
+  const sun = new THREE.Mesh(
+    new THREE.SphereGeometry(7.0, 20, 14),
+    new THREE.MeshBasicMaterial({ color: 0xe6b24a })
+  );
+  sun.position.copy(L).multiplyScalar(430);
+  scene.add(sun);
+
+  // Print pass: 2x render, box-filtered down, fibre and ink mottling on top.
+  const rt = new THREE.WebGLRenderTarget(W * 2, H * 2, {
+    minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, depthBuffer: true,
+  });
+  const post = new THREE.Mesh(
+    new THREE.PlaneGeometry(2, 2),
+    new THREE.ShaderMaterial({
+      uniforms: { tSrc: { value: rt.texture }, uTexel: { value: new THREE.Vector2(1 / (W * 2), 1 / (H * 2)) } },
+      vertexShader: `varying vec2 vUv;
+        void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`,
+      fragmentShader: `
+        uniform sampler2D tSrc; uniform vec2 uTexel; varying vec2 vUv;
+        float h(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+        float vn(vec2 p){
+          vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+          return mix(mix(h(i), h(i + vec2(1,0)), f.x), mix(h(i + vec2(0,1)), h(i + vec2(1,1)), f.x), f.y);
+        }
+        void main(){
+          vec3 c = (texture2D(tSrc, vUv + vec2(-0.5,-0.5) * uTexel).rgb
+                  + texture2D(tSrc, vUv + vec2( 0.5,-0.5) * uTexel).rgb
+                  + texture2D(tSrc, vUv + vec2(-0.5, 0.5) * uTexel).rgb
+                  + texture2D(tSrc, vUv + vec2( 0.5, 0.5) * uTexel).rgb) * 0.25;
+          float lum = dot(c, vec3(0.2126, 0.7152, 0.0722));
+          c += (h(vUv * vec2(1800.0, 1000.0)) - 0.5) * 0.026 * (1.0 - 0.5 * smoothstep(0.05, 0.25, lum));
+          c += (vn(vUv * vec2(38.0, 24.0)) - 0.5) * 0.020 * (1.0 - smoothstep(0.02, 0.20, lum));
+          c *= 1.0 + (vn(vUv * vec2(7.0, 5.0) + 3.1) - 0.5) * 0.035;
+          vec2 q = (vUv - 0.5) * vec2(1.0, 0.82);
+          c *= 1.0 - 0.42 * dot(q, q);
+          gl_FragColor = vec4(c, 1.0);
+          #include <colorspace_fragment>
+        }`,
+    })
+  );
+  const postScene = new THREE.Scene();
+  const postCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+  postScene.add(post);
+  renderer.setRenderTarget(rt);
+  renderer.setClearColor(0x000000, 1);
+  renderer.clear();
+  renderer.render(scene, cam);
+  renderer.setRenderTarget(null);
+  renderer.render(postScene, postCam);
+
+  const url = renderer.domElement.toDataURL("image/png");
+  const div = document.createElement("div");
+  div.id = "frame";
+  div.textContent = url;
+  document.body.appendChild(div);
+
+  const gl = renderer.getContext();
+  const bw = gl.drawingBufferWidth, bh = gl.drawingBufferHeight;
+  const buf = new Uint8Array(bw * bh * 4);
+  gl.readPixels(0, 0, bw, bh, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+  let sum = 0, clip = 0, dark = 0;
+  for (let i = 0; i < buf.length; i += 4) {
+    const lum = (0.2126 * buf[i] + 0.7152 * buf[i + 1] + 0.0722 * buf[i + 2]) / 255;
+    sum += lum;
+    if (buf[i] > 250 && buf[i + 1] > 250 && buf[i + 2] > 250) clip += 1;
+    if (lum < 8 / 255) dark += 1;
+  }
+  const n = bw * bh;
+  document.title = `t=${t} mean:${(sum / n).toFixed(4)} clip:${(clip / n).toFixed(4)} dark:${(dark / n).toFixed(4)}`;
+}
+
+const camera = new THREE.PerspectiveCamera(32, W / H, 0.1, 200);
+
+// A slow dolly: the shot is the move, not the object.
+const z = 13.0 - t * 0.55;
+const y = 2.2 + t * 0.06;
+camera.position.set(Math.sin(t * 0.05) * 0.6, y, z);
+camera.lookAt(0, 2.9, 0);
+
+// Cold ambient fill, one warm key from behind the monolith, one cool rim from camera-left.
+scene.add(new THREE.HemisphereLight(0x3b4a63, 0x141018, 0.9));
+
+const key = new THREE.DirectionalLight(0xffb070, 1.9);
+key.position.set(2.5, 7.5, -5.5);
+key.castShadow = true;
+key.shadow.mapSize.set(1024, 1024);
+key.shadow.camera.near = 1;
+key.shadow.camera.far = 40;
+key.shadow.camera.left = -12; key.shadow.camera.right = 12;
+key.shadow.camera.top = 12; key.shadow.camera.bottom = -12;
+key.shadow.bias = -0.0012;
+scene.add(key);
+
+const rim = new THREE.DirectionalLight(0x6fa8ff, 1.1);
+rim.position.set(-6, 4, 6);
+scene.add(rim);
+
+const bounce = new THREE.PointLight(0xff7a3c, 5, 18, 2);
+bounce.position.set(0, 1.4, 3.2);
+scene.add(bounce);
+
+new GLTFLoader().load(set, (gltf) => {
+  const stage = gltf.scene;
+  if (PRINTED) return renderPrinted(stage);
+  // Sculta exports Z-up, three.js is Y-up. Without this the floor stands up as a wall
+  // and fills the frame with one flat surface - a bug no error message reports.
+  stage.rotation.x = 0; // Sculta exports glTF Y-up: the set is already oriented.
+  stage.traverse((o) => {
+    if (!o.isMesh) return;
+    o.castShadow = true;
+    o.receiveShadow = true;
+    o.material.envMapIntensity = 1.0;
+  });
+  scene.add(stage);
+  renderer.render(scene, camera);
+  // Harvest the frame as a data URL: screenshots race the compositor, the canvas does not.
+  const url = renderer.domElement.toDataURL("image/png");
+  const div = document.createElement("div");
+  div.id = "frame";
+  div.textContent = url;
+  document.body.appendChild(div);
+  // Measure the frame from the drawing buffer, not from opinion: exposure errors are
+  // invisible in code and obvious in pixels. Reported through the title because a
+  // headless Chrome with --dump-dom has no other channel back.
+  const gl = renderer.getContext();
+  const bw = gl.drawingBufferWidth, bh = gl.drawingBufferHeight;
+  const buf = new Uint8Array(bw * bh * 4);
+  gl.readPixels(0, 0, bw, bh, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+  let sum = 0, clip = 0, dark = 0;
+  for (let i = 0; i < buf.length; i += 4) {
+    const lum = (0.2126 * buf[i] + 0.7152 * buf[i + 1] + 0.0722 * buf[i + 2]) / 255;
+    sum += lum;
+    if (buf[i] > 250 && buf[i + 1] > 250 && buf[i + 2] > 250) clip += 1;
+    if (lum < 8 / 255) dark += 1;
+  }
+  const n = bw * bh;
+  document.title = `t=${t} mean:${(sum / n).toFixed(4)} clip:${(clip / n).toFixed(4)} dark:${(dark / n).toFixed(4)}`;
+}, undefined, (err) => {
+  document.title = "LOAD FAILED: " + err.message;
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${err.message}</pre>`);
+});
+</script></body></html>

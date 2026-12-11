@@ -1,0 +1,704 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>html,body{margin:0;background:#0c1013;overflow:hidden}canvas{display:block}</style>
+</head>
+<body><canvas id="c" width="1280" height="720"></canvas>
+<script type="module">
+// ---------------------------------------------------------------------------
+// Archive Light Table, frame 0.
+// The subject is two-dimensional: real archive objects lying on a backlit opal
+// table, seen square-on, with a loupe magnifying one of them. So the whole frame
+// is painted 1:1 in Canvas2D (no image assets, no textures) and exported as-is;
+// the pipe declares the physical table, frame and object slabs underneath.
+// One world, one camera: screen = table. A glass negative is in negative; inside
+// the loupe the same pixels are positive at 2.5x. One signal orange, used only
+// for the loupe reading. Everything else is the archive's own greys and paper.
+// ---------------------------------------------------------------------------
+const W = 1280, H = 720, S = 2, TAU = Math.PI * 2;
+window.addEventListener("error", (e) => {
+  document.title = "JS ERROR: " + (e.message || e.error);
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${e.message}</pre>`);
+});
+const t = Number(new URLSearchParams(location.search).get("t") || 0);
+
+const TABLE_HI = "#eef4f6", TABLE_LO = "#d7e1e6", TABLE_EDGE = "#bcc8cf";
+const GRAPHITE = "#4c565c", GRAPHITE_SOFT = "#69757b";
+const INK = "#2c2e2a", ORANGE = "#de4c16";
+const SANS = '"Segoe UI","Helvetica Neue",Arial,sans-serif';
+const MONO = '"Consolas","Courier New",monospace';
+
+// deterministic: the frame is a pure function of the seed, never the clock
+function rng(seed) {
+  let a = seed | 0;
+  return () => {
+    a = (a + 0x6D2B79F5) | 0;
+    let x = Math.imul(a ^ (a >>> 15), 1 | a);
+    x = (x + Math.imul(x ^ (x >>> 7), 61 | x)) ^ x;
+    return ((x ^ (x >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+const cv = document.createElement("canvas");
+cv.width = W * S; cv.height = H * S;
+const g = cv.getContext("2d");
+g.scale(S, S);
+g.lineCap = "round"; g.lineJoin = "round";
+
+function roundRect(c, x, y, w, h, r) {
+  c.beginPath();
+  c.moveTo(x + r, y);
+  c.lineTo(x + w - r, y); c.quadraticCurveTo(x + w, y, x + w, y + r);
+  c.lineTo(x + w, y + h - r); c.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  c.lineTo(x + r, y + h); c.quadraticCurveTo(x, y + h, x, y + h - r);
+  c.lineTo(x, y + r); c.quadraticCurveTo(x, y, x + r, y);
+  c.closePath();
+}
+
+// --- the glass-negative scan -------------------------------------------------
+// A harbour survey plate: sky, water, a steam tug, a wharf with a crane.
+// positive=true for the lens; false for the object on the table.
+function drawScan(c, w, h, positive) {
+  const R = rng(41041);
+  const P = positive;
+  const col = (pos, neg) => (P ? pos : neg);
+  const horizon = h * 0.545;
+
+  let sk = c.createLinearGradient(0, 0, 0, horizon);
+  sk.addColorStop(0, col("#c9ced2", "#191c1f"));
+  sk.addColorStop(0.72, col("#e2e5e4", "#282c2e"));
+  sk.addColorStop(1, col("#edece7", "#363a3b"));
+  c.fillStyle = sk; c.fillRect(0, 0, w, horizon);
+
+  // soft cloud bands: pale lift and a darker belly, so the sky is not a flat wash
+  for (let i = 0; i < 7; i++) {
+    const x = R() * w, y = h * (0.05 + R() * 0.42), rx = w * (0.10 + R() * 0.20), ry = h * (0.012 + R() * 0.022);
+    c.fillStyle = col("rgba(250,248,238,0.34)", "rgba(11,10,9,0.30)");
+    c.beginPath(); c.ellipse(x, y, rx, ry, 0, 0, TAU); c.fill();
+    c.fillStyle = col("rgba(120,132,136,0.16)", "rgba(190,192,184,0.10)");
+    c.beginPath(); c.ellipse(x + rx * 0.28, y + ry * 1.6, rx * 0.82, ry * 0.9, 0, 0, TAU); c.fill();
+  }
+  // low pale haze above the water
+  let hz = c.createLinearGradient(0, horizon - h * 0.10, 0, horizon);
+  hz.addColorStop(0, col("rgba(255,252,240,0)", "rgba(60,56,48,0)"));
+  hz.addColorStop(1, col("rgba(255,252,240,0.55)", "rgba(70,65,55,0.55)"));
+  c.fillStyle = hz; c.fillRect(0, horizon - h * 0.10, w, h * 0.10);
+
+  // water
+  let wt = c.createLinearGradient(0, horizon, 0, h);
+  wt.addColorStop(0, col("#a8adb0", "#3d4143"));
+  wt.addColorStop(0.45, col("#8b9195", "#505558"));
+  wt.addColorStop(1, col("#5f666a", "#70766f"));
+  c.fillStyle = wt; c.fillRect(0, horizon, w, h - horizon);
+
+  // far shore
+  c.strokeStyle = col("rgba(60,62,56,0.7)", "rgba(190,184,166,0.6)");
+  c.lineWidth = 1.4;
+  c.beginPath();
+  for (let x = 0; x <= w; x += 14) {
+    const y = horizon + Math.sin(x * 0.013) * 2.2 + (R() - 0.5) * 1.4;
+    x === 0 ? c.moveTo(x, y) : c.lineTo(x, y);
+  }
+  c.stroke();
+
+  // ripples: short horizontals, denser near the bottom
+  for (let i = 0; i < 140; i++) {
+    const y = horizon + Math.pow(R(), 1.4) * (h - horizon);
+    const len = 8 + R() * (18 + (y - horizon) / h * 70);
+    const x = R() * w;
+    c.strokeStyle = col(`rgba(245,242,230,${0.10 + R() * 0.16})`, `rgba(28,26,23,${0.10 + R() * 0.16})`);
+    c.lineWidth = 0.8 + R() * 0.9;
+    c.beginPath(); c.moveTo(x, y); c.lineTo(x + len, y); c.stroke();
+    if (R() > 0.72) { c.beginPath(); c.moveTo(x + len * 0.25, y + 2); c.lineTo(x + len * 0.8, y + 2); c.stroke(); }
+  }
+
+  const dark = col("#2c2f2d", "#dcdcd6");
+  const mid = col("#585d5c", "#b2b5b0");
+  const pale = col("#eeeee9", "#2a2d2a");
+
+  // wharf, right: deck, piles, warehouse, crane
+  const deckY = h * 0.615, wx0 = w * 0.575, wx1 = w * 0.985;
+  c.fillStyle = dark;
+  c.fillRect(wx0, deckY - h * 0.10, wx1 - wx0, h * 0.10);
+  c.fillStyle = mid;
+  c.fillRect(wx0, deckY - h * 0.10, wx1 - wx0, h * 0.012);
+  // warehouse
+  c.fillStyle = dark;
+  c.fillRect(w * 0.655, deckY - h * 0.235, w * 0.205, h * 0.135);
+  c.beginPath();
+  c.moveTo(w * 0.645, deckY - h * 0.235);
+  c.lineTo(w * 0.758, deckY - h * 0.285);
+  c.lineTo(w * 0.872, deckY - h * 0.235);
+  c.closePath(); c.fill();
+  c.fillStyle = pale;
+  for (let i = 0; i < 4; i++) c.fillRect(w * (0.675 + i * 0.043), deckY - h * 0.215, w * 0.018, h * 0.035);
+  // crane mast and jib
+  c.strokeStyle = dark; c.lineWidth = 2.4;
+  c.beginPath(); c.moveTo(w * 0.625, deckY); c.lineTo(w * 0.605, h * 0.30); c.stroke();
+  c.beginPath(); c.moveTo(w * 0.605, h * 0.315); c.lineTo(w * 0.735, h * 0.345); c.stroke();
+  c.lineWidth = 1.2;
+  c.beginPath(); c.moveTo(w * 0.605, h * 0.315); c.lineTo(w * 0.545, h * 0.39); c.stroke();
+  c.beginPath(); c.moveTo(w * 0.734, h * 0.345); c.lineTo(w * 0.734, h * 0.47); c.stroke();
+  // pilings
+  c.fillStyle = col("rgba(43,44,40,0.9)", "rgba(221,216,199,0.9)");
+  for (let x = wx0 + w * 0.012; x < wx1; x += w * 0.031) {
+    const yy = deckY + h * 0.005 + R() * 6;
+    c.fillRect(x, yy, 3.2, h * 0.055 + R() * h * 0.03);
+  }
+  // figures on the deck
+  c.fillStyle = dark;
+  for (const fx of [0.70, 0.727, 0.752]) {
+    const px = w * fx, py = deckY - h * 0.10;
+    c.beginPath(); c.ellipse(px, py - h * 0.026, 2.4, 5.5, 0, 0, TAU); c.fill();
+    c.fillRect(px - 2.6, py - h * 0.021, 5.2, h * 0.021);
+  }
+
+  // steam tug, left of centre
+  const tx = w * 0.185, ty = h * 0.635;
+  c.fillStyle = dark;
+  c.beginPath();
+  c.moveTo(tx, ty);
+  c.lineTo(tx + w * 0.010, ty - h * 0.055);
+  c.lineTo(tx + w * 0.175, ty - h * 0.055);
+  c.lineTo(tx + w * 0.205, ty - h * 0.018);
+  c.lineTo(tx + w * 0.195, ty);
+  c.closePath(); c.fill();
+  c.fillRect(tx + w * 0.045, ty - h * 0.105, w * 0.075, h * 0.052);
+  c.fillRect(tx + w * 0.125, ty - h * 0.125, w * 0.022, h * 0.072);
+  c.fillStyle = pale;
+  c.fillRect(tx + w * 0.055, ty - h * 0.094, w * 0.014, h * 0.014);
+  c.fillRect(tx + w * 0.078, ty - h * 0.094, w * 0.014, h * 0.014);
+  c.strokeStyle = dark; c.lineWidth = 1.6;
+  c.beginPath(); c.moveTo(tx + w * 0.062, ty - h * 0.105); c.lineTo(tx + w * 0.062, h * 0.40); c.stroke();
+  c.lineWidth = 1.0;
+  c.beginPath(); c.moveTo(tx + w * 0.062, h * 0.405); c.lineTo(tx + w * 0.195, ty - h * 0.095); c.stroke();
+  // smoke and reflection
+  c.fillStyle = col("rgba(90,92,85,0.20)", "rgba(225,220,204,0.16)");
+  for (let i = 0; i < 4; i++) {
+    c.beginPath(); c.ellipse(tx + w * 0.135 + i * 10, ty - h * 0.16 - i * 13, 9 + i * 4, 6 + i * 3, 0, 0, TAU); c.fill();
+  }
+  c.strokeStyle = col("rgba(230,228,214,0.22)", "rgba(35,33,29,0.22)");
+  c.lineWidth = 1.2;
+  for (let i = 0; i < 7; i++) {
+    const yy = ty + 6 + i * 5.5;
+    c.beginPath(); c.moveTo(tx + w * 0.02 + i * 4, yy); c.lineTo(tx + w * 0.17 - i * 3, yy); c.stroke();
+  }
+
+  // foreground water darkens the bottom edge
+  let fg = c.createLinearGradient(0, h * 0.80, 0, h);
+  fg.addColorStop(0, col("rgba(70,74,69,0)", "rgba(150,144,128,0)"));
+  fg.addColorStop(1, col("rgba(52,55,51,0.35)", "rgba(180,174,157,0.20)"));
+  c.fillStyle = fg; c.fillRect(0, h * 0.80, w, h * 0.20);
+
+  // emulsion texture: grain, dust, a few fine scratches, fogged edges
+  for (let i = 0; i < 4200; i++) {
+    const x = R() * w, y = R() * h, a = 0.025 + R() * 0.10;
+    c.fillStyle = R() > 0.5 ? `rgba(255,252,240,${a})` : `rgba(18,16,13,${a})`;
+    c.fillRect(x, y, 1 + R() * 1.4, 1 + R() * 1.4);
+  }
+  for (let i = 0; i < 26; i++) {
+    const x = R() * w, y = R() * h, r = 0.6 + R() * 2.4;
+    c.fillStyle = col(`rgba(255,255,250,${0.20 + R() * 0.35})`, `rgba(10,9,8,${0.25 + R() * 0.35})`);
+    c.beginPath(); c.arc(x, y, r, 0, TAU); c.fill();
+  }
+  c.strokeStyle = col("rgba(250,248,238,0.16)", "rgba(20,18,15,0.18)");
+  for (let i = 0; i < 7; i++) {
+    const x = R() * w, y = R() * h, l = 18 + R() * 90, ang = -0.4 + R() * 0.8;
+    c.lineWidth = 0.5 + R() * 0.7;
+    c.beginPath(); c.moveTo(x, y); c.lineTo(x + Math.cos(ang) * l, y + Math.sin(ang) * l); c.stroke();
+  }
+  let ef = c.createLinearGradient(0, 0, w * 0.10, 0);
+  ef.addColorStop(0, col("rgba(236,231,214,0.55)", "rgba(226,218,196,0.30)"));
+  ef.addColorStop(1, "rgba(236,231,214,0)");
+  c.fillStyle = ef; c.fillRect(0, 0, w * 0.10, h);
+  c.fillStyle = col("rgba(236,231,214,0.40)", "rgba(226,218,196,0.22)");
+  c.fillRect(0, 0, w, h * 0.022);
+  // silver-gelatin tint: a whisper of warmth, not a sepia grade
+  c.fillStyle = col("rgba(208,196,170,0.030)", "rgba(176,162,130,0.035)");
+  c.fillRect(0, 0, w, h);
+  c.fillStyle = col("rgba(120,145,160,0.020)", "rgba(110,132,148,0.045)");
+  c.fillRect(0, 0, w, h);
+}
+
+const SCW = 860, SCH = 644;
+const negCv = document.createElement("canvas"); negCv.width = SCW; negCv.height = SCH;
+drawScan(negCv.getContext("2d"), SCW, SCH, false);
+const posCv = document.createElement("canvas"); posCv.width = SCW; posCv.height = SCH;
+drawScan(posCv.getContext("2d"), SCW, SCH, true);
+
+// --- table ------------------------------------------------------------------
+let base = g.createLinearGradient(0, 0, 0, H);
+base.addColorStop(0, TABLE_HI);
+base.addColorStop(0.55, "#f1f5f6");
+base.addColorStop(1, TABLE_LO);
+g.fillStyle = base; g.fillRect(0, 0, W, H);
+
+let glow = g.createRadialGradient(560, 335, 40, 560, 335, 640);
+glow.addColorStop(0, "rgba(255,255,255,0.30)");
+glow.addColorStop(0.55, "rgba(255,255,255,0.10)");
+glow.addColorStop(1, "rgba(255,255,255,0)");
+g.fillStyle = glow; g.fillRect(0, 0, W, H);
+
+// diffuser: fine speckle and a faint woven direction, not a texture asset
+const R0 = rng(90210);
+for (let i = 0; i < 5200; i++) {
+  const x = R0() * W, y = R0() * H, a = 0.018 + R0() * 0.05;
+  g.fillStyle = R0() > 0.5 ? `rgba(255,255,255,${a})` : `rgba(70,95,110,${a * 0.7})`;
+  g.fillRect(x, y, 0.8 + R0() * 1.6, 0.8 + R0() * 1.8);
+}
+for (let y = 0; y < H; y += 3) {
+  g.fillStyle = `rgba(255,255,255,${0.010 + 0.008 * Math.sin(y * 0.7)})`;
+  g.fillRect(0, y, W, 1);
+}
+
+// cool falloff at the far edges, then the aluminium edge at the bottom
+let edge = g.createLinearGradient(0, 0, W, 0);
+edge.addColorStop(0, "rgba(122,146,160,0.16)");
+edge.addColorStop(0.12, "rgba(122,146,160,0)");
+edge.addColorStop(0.88, "rgba(122,146,160,0)");
+edge.addColorStop(1, "rgba(122,146,160,0.16)");
+g.fillStyle = edge; g.fillRect(0, 0, W, H);
+
+function aluRail() {
+  const y0 = 688, y1 = 704;
+  g.fillStyle = "rgba(37,48,55,0.55)"; g.fillRect(0, y0, W, 2);
+  let a = g.createLinearGradient(0, y0 + 2, 0, y1);
+  a.addColorStop(0, "#f6fbfc");
+  a.addColorStop(0.16, "#cdd7dc");
+  a.addColorStop(0.46, "#98a5ac");
+  a.addColorStop(0.64, "#e4ebee");
+  a.addColorStop(0.82, "#aab6bd");
+  a.addColorStop(1, "#77848b");
+  g.fillStyle = a; g.fillRect(0, y0 + 2, W, y1 - y0 - 2);
+  const R = rng(77);
+  for (let i = 0; i < 110; i++) {
+    const y = y0 + 4 + R() * (y1 - y0 - 7);
+    g.strokeStyle = R() > 0.5 ? "rgba(255,255,255,0.10)" : "rgba(30,42,50,0.08)";
+    g.lineWidth = 0.6;
+    g.beginPath(); g.moveTo(R() * W, y); g.lineTo(R() * W, y + 0.5); g.stroke();
+  }
+  // beyond the aluminium: the dark desk. Its top edge catches a little table light.
+  let desk = g.createLinearGradient(0, y1, 0, H);
+  desk.addColorStop(0, "#2b353b");
+  desk.addColorStop(0.22, "#151d22");
+  desk.addColorStop(1, "#0d1317");
+  g.fillStyle = desk; g.fillRect(0, y1, W, H - y1);
+  g.fillStyle = "rgba(210,230,238,0.16)"; g.fillRect(0, y1, W, 1.2);
+  g.fillStyle = "rgba(8,12,15,0.75)"; g.fillRect(0, H - 2, W, 2);
+}
+aluRail();
+
+// --- object 1: the glass negative ------------------------------------------
+// centre 445,330; 430x322 displayed; unscaled so the lens mapping is exact
+const PX = 445, PY = 332, PW = 430, PH = 322;
+const IMGX = PX - PW / 2 + 15, IMGY = PY - PH / 2 + 15, IMW = PW - 30, IMH = PH - 30;
+
+function platePath(c, x, y, w, h, broken) {
+  const cut = broken ? 46 : 0;
+  c.beginPath();
+  c.moveTo(x + 5, y);
+  if (cut) {
+    c.lineTo(x + w - cut, y);
+    c.lineTo(x + w, y + cut + 6);
+  } else {
+    c.lineTo(x + w - 5, y);
+    c.quadraticCurveTo(x + w, y, x + w, y + 5);
+  }
+  c.lineTo(x + w, y + h - 5);
+  c.quadraticCurveTo(x + w, y + h, x + w - 5, y + h);
+  c.lineTo(x + 5, y + h);
+  c.quadraticCurveTo(x, y + h, x, y + h - 5);
+  c.lineTo(x, y + 5);
+  c.quadraticCurveTo(x, y, x + 5, y);
+  c.closePath();
+}
+
+g.save();
+g.shadowColor = "rgba(25,40,50,0.34)";
+g.shadowBlur = 24; g.shadowOffsetX = 9; g.shadowOffsetY = 14;
+g.fillStyle = "#e9e2d0";
+platePath(g, PX - PW / 2, PY - PH / 2, PW, PH, true);
+g.fill();
+g.restore();
+
+g.save();
+platePath(g, PX - PW / 2, PY - PH / 2, PW, PH, true);
+g.clip();
+// glass/emulsion margin: brighter where the light comes through the bare glass
+let mg = g.createLinearGradient(0, PY - PH / 2, 0, PY + PH / 2);
+mg.addColorStop(0, "#f5f0e1");
+mg.addColorStop(0.6, "#e8e1cf");
+mg.addColorStop(1, "#efe9d8");
+g.fillStyle = mg; g.fillRect(PX - PW / 2, PY - PH / 2, PW, PH);
+g.drawImage(negCv, IMGX, IMGY, IMW, IMH);
+
+// the broken corner: bare table shows through a chipped wedge
+g.save();
+g.globalCompositeOperation = "destination-out";
+g.beginPath();
+g.moveTo(PX + PW / 2 - 44, PY - PH / 2 - 2);
+g.lineTo(PX + PW / 2 + 2, PY - PH / 2 - 2);
+g.lineTo(PX + PW / 2 + 2, PY - PH / 2 + 51);
+g.closePath(); g.fill();
+g.restore();
+// two hairline cracks running in from the break
+g.strokeStyle = "rgba(70,66,54,0.55)"; g.lineWidth = 0.9;
+g.beginPath(); g.moveTo(PX + PW / 2 - 44, PY - PH / 2); g.lineTo(PX + PW / 2 - 56, PY - PH / 2 + 44); g.stroke();
+g.beginPath(); g.moveTo(PX + PW / 2 - 44, PY - PH / 2); g.lineTo(PX + PW / 2 - 78, PY - PH / 2 + 16); g.stroke();
+
+// glass sheen, dust trapped under the plate, emulsion bubbles
+let sheen = g.createLinearGradient(PX - PW / 2, PY - PH / 2, PX + PW / 2, PY + PH / 2);
+sheen.addColorStop(0, "rgba(255,255,255,0.10)");
+sheen.addColorStop(0.42, "rgba(255,255,255,0)");
+sheen.addColorStop(0.62, "rgba(255,255,255,0.045)");
+sheen.addColorStop(1, "rgba(255,255,255,0)");
+g.fillStyle = sheen; g.fillRect(PX - PW / 2, PY - PH / 2, PW, PH);
+const R1 = rng(3104);
+for (let i = 0; i < 60; i++) {
+  const x = PX - PW / 2 + R1() * PW, y = PY - PH / 2 + R1() * PH;
+  g.fillStyle = `rgba(60,55,42,${0.05 + R1() * 0.16})`;
+  g.beginPath(); g.arc(x, y, 0.5 + R1() * 1.6, 0, TAU); g.fill();
+}
+g.restore();
+
+// plate edge line and the white film margin that says "no glass here"
+g.strokeStyle = "rgba(96,90,76,0.55)"; g.lineWidth = 1.2;
+platePath(g, PX - PW / 2, PY - PH / 2, PW, PH, true); g.stroke();
+g.strokeStyle = "rgba(255,255,255,0.65)"; g.lineWidth = 1.0;
+g.strokeRect(IMGX - 5, IMGY - 5, IMW + 10, IMH + 10);
+g.strokeStyle = "rgba(110,104,88,0.45)"; g.lineWidth = 1.0;
+g.strokeRect(IMGX - 14, IMGY - 14, IMW + 28, IMH + 28);
+
+// --- object 2: the telegram ------------------------------------------------
+function paperFibre(c, x, y, w, h, seed, n) {
+  const R = rng(seed);
+  for (let i = 0; i < n; i++) {
+    const px = x + R() * w, py = y + R() * h, l = 2 + R() * 10, a = R() * 0.5;
+    c.strokeStyle = `rgba(${a > 0.35 ? "120,104,76" : "255,252,240"},${0.025 + R() * 0.05})`;
+    c.lineWidth = 0.6;
+    c.beginPath(); c.moveTo(px, py); c.lineTo(px + l, py + (R() - 0.5) * 1.2); c.stroke();
+  }
+}
+
+const TX = 962, TY = 292, TW = 286, TH = 374, TA = 0.055;
+g.save();
+g.translate(TX, TY); g.rotate(TA);
+g.shadowColor = "rgba(25,38,46,0.30)"; g.shadowBlur = 20; g.shadowOffsetX = 7; g.shadowOffsetY = 12;
+let paper = g.createLinearGradient(-TW / 2, -TH / 2, TW / 2, TH / 2);
+paper.addColorStop(0, "#f2ead7");
+paper.addColorStop(0.5, "#e9dfc8");
+paper.addColorStop(1, "#ddd0b5");
+g.fillStyle = paper; g.fillRect(-TW / 2, -TH / 2, TW, TH);
+g.shadowColor = "transparent";
+paperFibre(g, -TW / 2, -TH / 2, TW, TH, 4721, 700);
+// transmitted light: edges lift, the middle is slightly denser
+let lg = g.createRadialGradient(0, 0, 20, 0, 0, TW * 0.72);
+lg.addColorStop(0, "rgba(120,96,60,0.075)");
+lg.addColorStop(0.75, "rgba(120,96,60,0.015)");
+lg.addColorStop(1, "rgba(255,250,232,0.10)");
+g.fillStyle = lg; g.fillRect(-TW / 2, -TH / 2, TW, TH);
+g.strokeStyle = "rgba(255,251,235,0.75)"; g.lineWidth = 1.6;
+g.strokeRect(-TW / 2 + 1, -TH / 2 + 1, TW - 2, TH - 2);
+g.strokeStyle = "rgba(140,126,98,0.35)"; g.lineWidth = 1;
+g.strokeRect(-TW / 2 + 6, -TH / 2 + 6, TW - 12, TH - 12);
+// two folds
+g.strokeStyle = "rgba(110,94,66,0.13)"; g.lineWidth = 1.4;
+g.beginPath(); g.moveTo(TW * 0.06, -TH / 2); g.lineTo(TW * 0.06, TH / 2); g.stroke();
+g.beginPath(); g.moveTo(-TW / 2, TH * 0.035); g.lineTo(TW / 2, TH * 0.035); g.stroke();
+g.strokeStyle = "rgba(255,252,238,0.35)"; g.lineWidth = 1;
+g.beginPath(); g.moveTo(TW * 0.06 + 1.5, -TH / 2); g.lineTo(TW * 0.06 + 1.5, TH / 2); g.stroke();
+
+// typed head
+g.textAlign = "center";
+g.fillStyle = INK;
+g.font = `600 10px ${SANS}`;
+g.letterSpacing = "2.6px";
+g.fillText("COASTAL SIGNAL OFFICE", 0, -TH / 2 + 30);
+g.letterSpacing = "0px";
+g.font = `9.5px ${MONO}`;
+g.fillStyle = "rgba(50,50,44,0.82)";
+g.fillText("RECEIVED 18 APR 1936   10:42", 0, -TH / 2 + 47);
+g.strokeStyle = "rgba(52,52,45,0.55)"; g.lineWidth = 1;
+g.beginPath(); g.moveTo(-TW / 2 + 22, -TH / 2 + 58); g.lineTo(TW / 2 - 22, -TH / 2 + 58); g.stroke();
+
+g.textAlign = "left";
+g.fillStyle = INK;
+g.font = `11.5px ${MONO}`;
+const lines = [
+  "PLATE FORTY ONE RECEIVED STOP",
+  "EMULSION EDGE BROKEN UPPER",
+  "RIGHT STOP  DENSITY GOOD STOP",
+  "HOLD FOR SURVEY COPY STOP"
+];
+lines.forEach((s, i) => {
+  g.fillStyle = `rgba(42,43,38,${0.90 - i * 0.02})`;
+  g.fillText(s, -TW / 2 + 22, -TH / 2 + 86 + i * 21);
+});
+g.strokeStyle = "rgba(52,52,45,0.40)";
+g.beginPath(); g.moveTo(-TW / 2 + 22, -TH / 2 + 176); g.lineTo(TW / 2 - 22, -TH / 2 + 176); g.stroke();
+// a second, quieter paragraph
+g.font = `10.5px ${MONO}`;
+g.fillStyle = "rgba(52,52,45,0.78)";
+["FILED WITH SERIES B", "DESK 14 / 041"].forEach((s, i) => {
+  g.fillText(s, -TW / 2 + 22, -TH / 2 + 198 + i * 18);
+});
+// pencil note in the lower margin
+g.save();
+g.translate(-TW / 2 + 24, TH / 2 - 34);
+g.rotate(-0.02);
+g.fillStyle = "rgba(70,70,62,0.62)";
+g.font = `italic 12px ${SANS}`;
+g.fillText("check emulsion before copy", 0, 0);
+g.restore();
+g.restore();
+
+// --- object 3: catalogue card ---------------------------------------------
+const CX = 296, CY = 596, CW = 262, CH = 118, CA = -0.021;
+g.save();
+g.translate(CX, CY); g.rotate(CA);
+g.shadowColor = "rgba(25,38,46,0.30)"; g.shadowBlur = 14; g.shadowOffsetX = 5; g.shadowOffsetY = 8;
+g.fillStyle = "#f0e8d6"; g.fillRect(-CW / 2, -CH / 2, CW, CH);
+g.shadowColor = "transparent";
+paperFibre(g, -CW / 2, -CH / 2, CW, CH, 8811, 260);
+g.strokeStyle = "rgba(255,252,240,0.7)"; g.lineWidth = 1.2;
+g.strokeRect(-CW / 2 + 1, -CH / 2 + 1, CW - 2, CH - 2);
+g.strokeStyle = "rgba(90,86,70,0.30)"; g.lineWidth = 1;
+g.beginPath(); g.moveTo(-CW / 2 + 14, -CH / 2 + 27); g.lineTo(CW / 2 - 14, -CH / 2 + 27); g.stroke();
+g.fillStyle = "rgba(56,56,48,0.86)";
+g.font = `600 8.5px ${SANS}`; g.letterSpacing = "2.1px";
+g.fillText("COASTAL SURVEY  /  SERIES B", -CW / 2 + 14, -CH / 2 + 20);
+g.letterSpacing = "0px";
+g.fillStyle = INK; g.font = `600 25px ${MONO}`;
+g.fillText("1936.041", -CW / 2 + 14, CH / 2 - 38);
+g.fillStyle = "rgba(56,56,48,0.78)"; g.font = `9.5px ${MONO}`;
+g.fillText("1 GLASS NEGATIVE", -CW / 2 + 14, CH / 2 - 21);
+g.fillText("11 × 8.5 CM  ·  SILVER GELATIN", -CW / 2 + 14, CH / 2 - 9);
+// a pencil tick, checked against the record
+g.strokeStyle = "rgba(80,78,66,0.65)"; g.lineWidth = 1.6;
+g.beginPath(); g.moveTo(CW / 2 - 34, CH / 2 - 30); g.lineTo(CW / 2 - 27, CH / 2 - 23); g.lineTo(CW / 2 - 15, CH / 2 - 38); g.stroke();
+g.restore();
+
+// --- two small lantern slides, lower right --------------------------------
+function slide(sx, sy, sw, sh, ang, srcX, seed) {
+  g.save(); g.translate(sx, sy); g.rotate(ang);
+  g.shadowColor = "rgba(25,38,46,0.28)"; g.shadowBlur = 10; g.shadowOffsetX = 4; g.shadowOffsetY = 6;
+  g.fillStyle = "#ece6d6"; g.fillRect(-sw / 2, -sh / 2, sw, sh);
+  g.shadowColor = "transparent";
+  const m = 7;
+  g.drawImage(negCv, srcX, 90, 300, 210, -sw / 2 + m, -sh / 2 + m, sw - m * 2, sh - m * 2);
+  g.strokeStyle = "rgba(90,86,72,0.45)"; g.lineWidth = 0.9;
+  g.strokeRect(-sw / 2, -sh / 2, sw, sh);
+  g.fillStyle = "rgba(60,60,52,0.55)"; g.font = `7px ${MONO}`;
+  g.fillText(String(seed).padStart(3, "0"), -sw / 2 + 8, sh / 2 - 7);
+  g.restore();
+}
+slide(1000, 578, 100, 74, -0.10, 120, 42);
+slide(1112, 604, 100, 74, 0.045, 430, 47);
+
+// --- catalogue marks above the picture (clipped out under the loupe) ------
+function cropCorners(x, y, w, h, arm, colour, lw) {
+  g.strokeStyle = colour; g.lineWidth = lw;
+  const pts = [[x, y, 1, 1], [x + w, y, -1, 1], [x, y + h, 1, -1], [x + w, y + h, -1, -1]];
+  for (const [px, py, dx, dy] of pts) {
+    g.beginPath(); g.moveTo(px + dx * arm, py); g.lineTo(px, py); g.lineTo(px, py + dy * arm); g.stroke();
+  }
+}
+cropCorners(IMGX - 6, IMGY - 6, IMW + 12, IMH + 12, 15, "rgba(58,68,74,0.78)", 1.6);
+// catalogue caption under the plate
+g.fillStyle = GRAPHITE;
+g.font = `600 9.5px ${SANS}`; g.letterSpacing = "1.7px";
+g.textAlign = "left";
+g.fillText("GLASS NEGATIVE  ·  11 × 8.5 CM", IMGX - 5, IMGY + IMH + 30);
+g.letterSpacing = "0.6px";
+g.fillStyle = GRAPHITE_SOFT; g.font = `9.5px ${MONO}`;
+g.fillText("ACC. 1936.041   /   PLATE 041   /   LOWER WHARF", IMGX - 5, IMGY + IMH + 44);
+// caption for the telegram
+g.fillStyle = GRAPHITE; g.font = `600 9px ${SANS}`; g.letterSpacing = "1.4px";
+g.fillText("TELEGRAM  ·  RECEIVED 18 APR 1936", 830, 512);
+g.letterSpacing = "0px";
+// hairline scale under the card
+g.strokeStyle = "rgba(70,80,86,0.55)"; g.lineWidth = 1.3;
+g.beginPath(); g.moveTo(178, 666); g.lineTo(412, 666); g.stroke();
+for (let i = 0; i <= 6; i++) {
+  const x = 178 + i * 39;
+  g.beginPath(); g.moveTo(x, 666); g.lineTo(x, 672 - (i % 3 === 0 ? 8 : 4)); g.stroke();
+}
+g.fillStyle = GRAPHITE_SOFT; g.font = `8.5px ${MONO}`; g.letterSpacing = "1px";
+g.fillText("0", 175, 684); g.fillText("6 CM", 394, 684);
+g.letterSpacing = "0px";
+
+// --- the loupe: black ring, clear acrylic skirt, the object turns positive --
+// centre 535,300; lens r=110; magnification 2.5x about the table point below it
+const LX = 535, LY = 312, LR = 110, RING = 14, SKIRT = 30;
+
+// soft shadow, offset by the key from above-left
+g.save();
+g.translate(LX + 12, LY + 17);
+let sh = g.createRadialGradient(0, 0, 60, 0, 0, 150);
+sh.addColorStop(0, "rgba(24,35,43,0.30)");
+sh.addColorStop(0.72, "rgba(24,35,43,0.16)");
+sh.addColorStop(1, "rgba(24,35,43,0)");
+g.fillStyle = sh; g.beginPath(); g.arc(0, 0, 150, 0, TAU); g.fill();
+g.restore();
+
+// acrylic skirt: it catches the table and throws a bright foot
+g.save();
+let ak = g.createRadialGradient(LX - 30, LY - 38, 40, LX, LY, LR + SKIRT);
+ak.addColorStop(0, "rgba(255,255,255,0.10)");
+ak.addColorStop(0.70, "rgba(226,241,246,0.10)");
+ak.addColorStop(0.86, "rgba(255,255,255,0.34)");
+ak.addColorStop(0.94, "rgba(190,214,222,0.18)");
+ak.addColorStop(1, "rgba(255,255,255,0.0)");
+g.fillStyle = ak;
+g.beginPath(); g.arc(LX, LY, LR + SKIRT, 0, TAU); g.fill();
+g.strokeStyle = "rgba(255,255,255,0.55)"; g.lineWidth = 1.2;
+g.beginPath(); g.arc(LX, LY, LR + SKIRT - 2, 0, TAU); g.stroke();
+g.strokeStyle = "rgba(150,175,184,0.35)"; g.lineWidth = 1;
+g.beginPath(); g.arc(LX, LY, LR + SKIRT - 12, 0, TAU); g.stroke();
+// refracted highlight in the skirt at the lower right
+g.strokeStyle = "rgba(255,255,255,0.45)"; g.lineWidth = 5;
+g.beginPath(); g.arc(LX, LY, LR + SKIRT - 7, 0.35, 1.05); g.stroke();
+g.restore();
+
+// lens contents: the same scan, positive, magnified 2.5x. Each pixel maps back
+// through the lens: a pincushion term (k = 0.16 at the rim) and a slightly
+// different scale per channel, so the distortion and the colour fringing are in
+// the mapping, not painted on afterwards.
+const LENS_PX = 2 * LR;
+const lensCv = document.createElement("canvas");
+lensCv.width = lensCv.height = LENS_PX * S;
+const lensG = lensCv.getContext("2d");
+const lensImg = lensG.createImageData(lensCv.width, lensCv.height);
+const posData = posCv.getContext("2d").getImageData(0, 0, SCW, SCH).data;
+const posU = ((LX - IMGX) / IMW) * SCW;   // the table point under the lens centre
+const posV = ((LY - IMGY) / IMH) * SCH;
+const KX = SCW / IMW, KY = SCH / IMH;
+function bilinear(u, v, c) {
+  const x0 = Math.max(0, Math.min(SCW - 1, Math.floor(u)));
+  const y0 = Math.max(0, Math.min(SCH - 1, Math.floor(v)));
+  const x1 = Math.min(x0 + 1, SCW - 1), y1 = Math.min(y0 + 1, SCH - 1);
+  const fx = u - x0, fy = v - y0;
+  const i00 = (y0 * SCW + x0) * 4 + c, i10 = (y0 * SCW + x1) * 4 + c;
+  const i01 = (y1 * SCW + x0) * 4 + c, i11 = (y1 * SCW + x1) * 4 + c;
+  return (posData[i00] * (1 - fx) + posData[i10] * fx) * (1 - fy)
+       + (posData[i01] * (1 - fx) + posData[i11] * fx) * fy;
+}
+const K_PIN = 0.16, CA_FR = 0.005;
+for (let py = 0; py < lensCv.height; py++) {
+  const cy = ((py + 0.5) / lensCv.height) * 2 - 1;
+  for (let px = 0; px < lensCv.width; px++) {
+    const cx = ((px + 0.5) / lensCv.width) * 2 - 1;
+    const r2 = cx * cx + cy * cy;
+    if (r2 > 1) continue;
+    const o = (py * lensCv.width + px) * 4;
+    const base = 2.5 * (1 + K_PIN * r2);
+    for (let c = 0; c < 3; c++) {
+      const m = base * (1 + (c - 1) * CA_FR);
+      const u = posU + ((cx * LR) / m) * KX;
+      const v = posV + ((cy * LR) / m) * KY;
+      lensImg.data[o + c] = bilinear(u, v, c);
+    }
+    lensImg.data[o + 3] = 255;
+  }
+}
+lensG.putImageData(lensImg, 0, 0);
+
+g.save();
+g.beginPath(); g.arc(LX, LY, LR, 0, TAU); g.clip();
+g.fillStyle = "#efeade"; g.fillRect(LX - LR, LY - LR, LR * 2, LR * 2);
+g.drawImage(lensCv, LX - LR, LY - LR, LR * 2, LR * 2);
+// transmissive glass: a little cool lift and a soft centre light
+let lensLight = g.createRadialGradient(LX - 26, LY - 30, 12, LX, LY, LR);
+lensLight.addColorStop(0, "rgba(255,255,255,0.14)");
+lensLight.addColorStop(0.7, "rgba(255,255,255,0.03)");
+lensLight.addColorStop(1, "rgba(30,45,55,0.16)");
+g.fillStyle = lensLight; g.beginPath(); g.arc(LX, LY, LR, 0, TAU); g.fill();
+// the rim gathers the table light and loses it again at the very edge
+let rim = g.createRadialGradient(LX, LY, LR * 0.82, LX, LY, LR);
+rim.addColorStop(0, "rgba(255,255,255,0)");
+rim.addColorStop(0.85, "rgba(255,255,255,0.05)");
+rim.addColorStop(1, "rgba(30,42,50,0.20)");
+g.fillStyle = rim; g.beginPath(); g.arc(LX, LY, LR, 0, TAU); g.fill();
+// specular streak
+g.strokeStyle = "rgba(255,255,255,0.20)"; g.lineWidth = 9;
+g.beginPath(); g.arc(LX, LY, LR - 34, -2.35, -1.72); g.stroke();
+g.restore();
+
+// black ring with a bevelled top edge
+g.save();
+g.strokeStyle = "#14181a"; g.lineWidth = RING;
+g.beginPath(); g.arc(LX, LY, LR + RING / 2, 0, TAU); g.stroke();
+let bev = g.createLinearGradient(LX - 90, LY - 90, LX + 90, LY + 90);
+bev.addColorStop(0, "rgba(150,164,170,0.85)");
+bev.addColorStop(0.45, "rgba(20,24,26,0.0)");
+bev.addColorStop(1, "rgba(0,0,0,0.75)");
+g.strokeStyle = bev; g.lineWidth = 2.4;
+g.beginPath(); g.arc(LX, LY, LR + RING - 2, 0, TAU); g.stroke();
+g.strokeStyle = "rgba(255,255,255,0.28)"; g.lineWidth = 1;
+g.beginPath(); g.arc(LX, LY, LR + 1.5, 0, TAU); g.stroke();
+// a short specular on the ring's upper left
+g.strokeStyle = "rgba(235,246,250,0.55)"; g.lineWidth = 2.2;
+g.beginPath(); g.arc(LX, LY, LR + RING - 3, -2.55, -1.55); g.stroke();
+// engraved magnification on the lower ring
+g.fillStyle = "rgba(168,180,186,0.85)";
+g.font = `600 8.5px ${SANS}`; g.textAlign = "center"; g.letterSpacing = "0.8px";
+g.fillText("2.5×", LX, LY + LR + 9.5);
+g.letterSpacing = "0px";
+g.restore();
+
+// --- the one signal colour: the reading pinned to the loupe ---------------
+const AX = LX + 125, AY = LY + 32;
+g.strokeStyle = ORANGE; g.lineWidth = 1.7;
+g.beginPath(); g.moveTo(AX, AY); g.lineTo(AX + 37, AY); g.lineTo(AX + 37, AY + 34); g.stroke();
+g.fillStyle = ORANGE;
+g.beginPath(); g.arc(AX, AY, 3.1, 0, TAU); g.fill();
+g.strokeStyle = "rgba(222,76,22,0.35)"; g.lineWidth = 1;
+g.beginPath(); g.arc(AX, AY, 7, 0, TAU); g.stroke();
+g.textAlign = "left";
+g.fillStyle = ORANGE; g.font = `600 10px ${SANS}`; g.letterSpacing = "1.9px";
+g.fillText("041 / GLASS", AX + 43, AY + 42);
+g.fillStyle = "rgba(72,82,88,0.88)"; g.font = `9px ${MONO}`; g.letterSpacing = "0.8px";
+g.fillText("SILVER GELATIN · POSITIVE", AX + 43, AY + 56);
+g.letterSpacing = "0px";
+
+// --- post: light vignette and fine moving grain ---------------------------
+let vig = g.createRadialGradient(560, 340, 260, 560, 340, 780);
+vig.addColorStop(0, "rgba(20,34,44,0)");
+vig.addColorStop(0.68, "rgba(20,34,44,0.02)");
+vig.addColorStop(1, "rgba(20,34,44,0.16)");
+g.fillStyle = vig; g.fillRect(0, 0, W, H);
+
+// export 1:1 and measure from the pixels, not from opinion
+const out = document.createElement("canvas");
+out.width = W; out.height = H;
+const og = out.getContext("2d", { willReadFrequently: true });
+og.drawImage(cv, 0, 0, W, H);
+// deterministic grain: heavier inside the lens, as the brief asks of photographs
+const id = og.getImageData(0, 0, W, H);
+const d = id.data;
+const RG = rng(1936041);
+for (let y = 0; y < H; y++) {
+  for (let x = 0; x < W; x++) {
+    const i = (y * W + x) * 4;
+    const inLens = (x - LX) * (x - LX) + (y - LY) * (y - LY) < LR * LR;
+    const n = (RG() - 0.5) * (inLens ? 9.0 : 5.2);
+    d[i] = Math.max(0, Math.min(255, d[i] + n));
+    d[i + 1] = Math.max(0, Math.min(255, d[i + 1] + n));
+    d[i + 2] = Math.max(0, Math.min(255, d[i + 2] + n));
+  }
+}
+og.putImageData(id, 0, 0);
+const div = document.createElement("div");
+div.id = "frame";
+div.textContent = out.toDataURL("image/png");
+document.body.appendChild(div);
+
+let sum = 0, clip = 0, dark = 0;
+for (let i = 0; i < d.length; i += 4) {
+  const lum = (0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2]) / 255;
+  sum += lum;
+  if (d[i] > 250 && d[i + 1] > 250 && d[i + 2] > 250) clip += 1;
+  if (lum < 8 / 255) dark += 1;
+}
+const npix = W * H;
+document.title = `t=${t} mean:${(sum / npix).toFixed(4)} clip:${(clip / npix).toFixed(4)} dark:${(dark / npix).toFixed(4)}`;
+</script></body></html>

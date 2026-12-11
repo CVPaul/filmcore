@@ -1,0 +1,7 @@
+# Data Storytelling, frame 0. The film is a chart: one dot for every Sunday of
+# 2025, day length at one window (39.9N), drawn in red-blue pencil on cream
+# paper. The chart is the set; web/stage.html draws it 1:1. Sculta is Z-up, so
+# the sheet is wide in x and y and thin in z.
+sheet = box(12.8, 7.2, 0.004) | align("z","max",0) | mat("paper", color=(0.953,0.925,0.863), metallic=0.0, roughness=0.97)
+# The sheet has an edge: a second sheet sits a hair below, very slightly larger.
+under = box(12.84, 7.24, 0.003) | align("z","max",-0.004) | mat("paper_shadow", color=(0.902,0.867,0.796), metallic=0.0, roughness=0.98)

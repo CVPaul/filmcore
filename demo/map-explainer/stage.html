@@ -1,0 +1,439 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>html,body{margin:0;background:#000;overflow:hidden}canvas{display:block}</style>
+<script type="importmap">
+{ "imports": {
+  "three": "/three/build/three.module.js",
+  "three/addons/": "/three/examples/jsm/"
+} }
+</script>
+</head>
+<body><canvas id="c"></canvas>
+<script type="module">
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
+import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
+import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js";
+import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
+
+// ---------------------------------------------------------------------------
+// 3D map explainer, frame 0. A real heightfield (one column per cell) read as a
+// relief model: one warm 21-degree sun, warm-graded land, sea shaded by the
+// seabed's real depth, and a data layer that is the only thing that glows.
+// Type and measurement live on a 2D overlay projected from world anchors.
+// ---------------------------------------------------------------------------
+const W = 1280, H = 720;
+const p = new URLSearchParams(location.search);
+const t = Number(p.get("t") || 0);
+const set = p.get("set") || "/film/sets/demo-map-explainer.glb";
+
+const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById("c"), antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1);
+const SS = 2;
+renderer.setSize(W * SS, H * SS, false);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.72;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x050a11);
+scene.fog = new THREE.FogExp2(0x0a1822, 0.0080);
+
+const pmrem = new THREE.PMREMGenerator(renderer);
+const envScene = new THREE.Scene();
+const skyMat = new THREE.ShaderMaterial({
+  side: THREE.BackSide,
+  uniforms: {
+    top: { value: new THREE.Color(0x081018) },
+    hor: { value: new THREE.Color(0x8a5a30) },
+    bot: { value: new THREE.Color(0x04070a) },
+  },
+  vertexShader: "varying vec3 vP; void main(){ vP = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }",
+  fragmentShader: "varying vec3 vP; uniform vec3 top; uniform vec3 hor; uniform vec3 bot; void main(){ float h = normalize(vP).y; vec3 c = h > 0.0 ? mix(hor, top, pow(h, 0.55)) : mix(hor, bot, pow(-h, 0.4)); gl_FragColor = vec4(c, 1.0); }",
+});
+envScene.add(new THREE.Mesh(new THREE.SphereGeometry(80, 32, 16), skyMat));
+scene.environment = pmrem.fromScene(envScene, 0.02).texture;
+scene.environmentIntensity = 0.35;
+
+// Sculta is Z-up; the GLB is Y-up. Convert design coordinates once, here.
+const V = (x, y, z) => new THREE.Vector3(x, z, -y);
+
+const camera = new THREE.PerspectiveCamera(40, W / H, 0.4, 420);
+camera.position.copy(V(15, -46, 24));
+camera.lookAt(V(13, 2, 1.2));
+
+// One low warm sun from the west-south-west. The camera looks north, so light
+// rakes in from camera-left and relief stands up in its own shadow.
+const sun = new THREE.DirectionalLight(0xffb680, 6.2);
+sun.position.copy(V(-46, -10, 21));
+sun.target.position.copy(V(0, 2, 0));
+scene.add(sun, sun.target);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+sun.shadow.camera.near = 1;
+sun.shadow.camera.far = 150;
+sun.shadow.camera.left = -46; sun.shadow.camera.right = 46;
+sun.shadow.camera.top = 46; sun.shadow.camera.bottom = -46;
+sun.shadow.bias = -0.0007;
+sun.shadow.normalBias = 0.03;
+
+scene.add(new THREE.HemisphereLight(0x4a6a93, 0x2a1b12, 1.35));
+const fill = new THREE.DirectionalLight(0x5f86b0, 0.55); // weak sky-side fill from the north-east
+fill.position.copy(V(30, 40, 24));
+scene.add(fill);
+
+// Glow materials. Additive and HDR so only the data layer feeds the bloom.
+const addMat = (r, g, b, opacity = 1) => new THREE.MeshBasicMaterial({
+  color: new THREE.Color(r, g, b), transparent: true, opacity,
+  blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, toneMapped: false,
+});
+const glowMats = {
+  glow_route: addMat(1.1, 0.45, 0.11),
+  glow_lane: addMat(0.55, 0.42, 0.24),
+  glow_head: addMat(1.6, 1.2, 0.7),
+  glow_rim: addMat(0.12, 0.06, 0.015),
+  glow_lane_ribbon: addMat(0.10, 0.06, 0.025, 0.4),
+  glow_wake: addMat(0.22, 0.13, 0.06, 0.7),
+};
+
+const waterMat = new THREE.MeshPhysicalMaterial({
+  color: new THREE.Color(0x1b4f5e), roughness: 0.20, metalness: 0.0,
+  transparent: true, opacity: 0.50, depthWrite: false,
+  clearcoat: 1.0, clearcoatRoughness: 0.10, envMapIntensity: 0.7,
+  side: THREE.DoubleSide,
+});
+
+function glowKey(name) {
+  for (const k of Object.keys(glowMats)) if (name.includes(k)) return k;
+  return null;
+}
+
+const terrainTag = (name) => /terrain_/.test(name);
+const hash3 = (x, y, z) => {
+  const s = Math.sin(x * 12.9898 + y * 78.233 + z * 37.719) * 43758.5453;
+  return s - Math.floor(s);
+};
+
+// Procedural albedo detail: fine grain and broad mottling so the skinned
+// terrain reads as imagery rather than flat paint. Generated, not sourced.
+function detailTexture() {
+  const N = 256, cv = document.createElement("canvas");
+  cv.width = cv.height = N;
+  const cx = cv.getContext("2d"), img = cx.createImageData(N, N);
+  const vn = (x, y) => {
+    const i = Math.floor(x), j = Math.floor(y), fx = x - i, fy = y - j;
+    const sm = (t) => t * t * (3 - 2 * t);
+    const a = hash3(i, j, 1), b = hash3(i + 1, j, 1), c = hash3(i, j + 1, 1), d = hash3(i + 1, j + 1, 1);
+    const u = sm(fx), v = sm(fy);
+    return (a + (b - a) * u) * (1 - v) + (c + (d - c) * u) * v;
+  };
+  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+    const n = 0.55 * vn(x / 32, y / 32) + 0.30 * vn(x / 12 + 7, y / 12 - 3) + 0.15 * vn(x / 5 + 2, y / 5 + 9);
+    const v = 0.74 + 0.26 * n;
+    const k = (y * N + x) * 4;
+    img.data[k] = 255 * v; img.data[k + 1] = 255 * v * 0.985; img.data[k + 2] = 255 * v * 0.95; img.data[k + 3] = 255;
+  }
+  cx.putImageData(img, 0, 0);
+  const t = new THREE.CanvasTexture(cv);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.colorSpace = THREE.LinearSRGBColorSpace;
+  t.anisotropy = 4;
+  return t;
+}
+const detail = detailTexture();
+const terrainMat = new THREE.MeshStandardMaterial({
+  vertexColors: true, roughness: 0.93, metalness: 0.0, envMapIntensity: 0.28, map: detail,
+});
+
+new GLTFLoader().load(set, (gltf) => {
+  const stage = gltf.scene;
+  stage.updateMatrixWorld(true);
+
+  // The columns are heightfield samples, not the final surface. Skin them into
+  // one continuous mesh per LOD (fine place, coarse region), which is how relief
+  // actually reads: slopes and a coastline, not a wall of bricks.
+  const terrainSamples = { fine: [], coarse: [] };
+  const groups = new Map();
+  const originals = [];
+  let waterMesh = null;
+  stage.traverse((o) => {
+    if (!o.isMesh) return;
+    if (o.name.includes("sea_surface")) { waterMesh = o; originals.push(o); return; }
+    if (terrainTag(o.name)) {
+      const e = o.matrixWorld.elements;
+      terrainSamples[o.name.includes("coarse") ? "coarse" : "fine"].push({
+        x: e[12], up: e[13], z: e[14], color: o.material.color.clone(),
+      });
+      originals.push(o); return;
+    }
+    const gk = glowKey(o.name);
+    const key = o.geometry.uuid + "|" + (gk || o.material.uuid);
+    if (!groups.has(key)) groups.set(key, { geo: o.geometry, mat: gk ? glowMats[gk] : o.material, items: [], glow: !!gk });
+    groups.get(key).items.push(o.matrixWorld.clone());
+    originals.push(o);
+  });
+  for (const o of originals) o.visible = false;
+
+  function terrainMesh(samples, lift, name) {
+    const xset = new Set(), zset = new Set();
+    for (const s of samples) { xset.add(+s.x.toFixed(3)); zset.add(+s.z.toFixed(3)); }
+    const xs = [...xset].sort((a, b) => a - b), zs = [...zset].sort((a, b) => a - b);
+    const cell = new Map();
+    for (const s of samples) cell.set(`${s.x.toFixed(3)}|${s.z.toFixed(3)}`, s);
+    const pos = [], col = [], uvs = [], vid = new Map();
+    for (let j = 0; j < zs.length; j++) for (let i = 0; i < xs.length; i++) {
+      const s = cell.get(`${xs[i].toFixed(3)}|${zs[j].toFixed(3)}`);
+      if (!s) continue;
+      vid.set(i + "," + j, pos.length / 3);
+      pos.push(s.x, s.up + lift, s.z);
+      uvs.push(s.x / 12, s.z / 12);
+      const h = hash3(s.x, s.up, s.z);
+      col.push(s.color.r * (0.87 + 0.22 * h), s.color.g * (0.86 + 0.20 * h), s.color.b * (0.84 + 0.18 * h));
+    }
+    const idx = [];
+    for (let j = 0; j < zs.length - 1; j++) for (let i = 0; i < xs.length - 1; i++) {
+      const a = vid.get(i + "," + j), b = vid.get((i + 1) + "," + j);
+      const c = vid.get(i + "," + (j + 1)), d = vid.get((i + 1) + "," + (j + 1));
+      if (a === undefined || b === undefined || c === undefined || d === undefined) continue;
+      idx.push(a, c, b, b, c, d);
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute("color", new THREE.Float32BufferAttribute(col, 3));
+    geo.setAttribute("uv", new THREE.Float32BufferAttribute(uvs, 2));
+    geo.setIndex(idx);
+    geo.computeVertexNormals();
+    const mesh = new THREE.Mesh(geo, terrainMat);
+    mesh.name = name;
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    scene.add(mesh);
+  }
+  terrainMesh(terrainSamples.coarse, -0.06, "terrain_skin_coarse");
+  terrainMesh(terrainSamples.fine, 0, "terrain_skin_fine");
+  // Sea surface from the same samples: colour is the depth below each vertex.
+  // Fine sheet for the place, coarse sheet for the region, both opacity 1 so the
+  // two never stack; shallow shelf teal, channel navy.
+  function buildWater(samples, lift) {
+    const xset = new Set(), zset = new Set();
+    for (const s of samples) { xset.add(+s.x.toFixed(3)); zset.add(+s.z.toFixed(3)); }
+    const xs = [...xset].sort((a, b) => a - b), zs = [...zset].sort((a, b) => a - b);
+    const cell = new Map();
+    for (const s of samples) cell.set(`${s.x.toFixed(3)}|${s.z.toFixed(3)}`, s);
+    const pos = [], col = [], hgt = [], vid = new Map();
+    for (let j = 0; j < zs.length; j++) for (let i = 0; i < xs.length; i++) {
+      const s = cell.get(`${xs[i].toFixed(3)}|${zs[j].toFixed(3)}`);
+      if (!s) continue;
+      const depth = Math.max(0, -s.up) / 1.15;
+      const t = Math.min(1, depth / 1.5);
+      const h = hash3(s.x, 0, s.z);
+      vid.set(i + "," + j, pos.length / 3);
+      pos.push(s.x, lift, s.z);
+      hgt.push(s.up);
+      const k = (1 - t) * (1 - t);
+      col.push(0.005 + 0.010 * k + 0.004 * h, 0.020 + 0.032 * k + 0.006 * h, 0.040 + 0.036 * k + 0.004 * h);
+    }
+    const idx = [];
+    for (let j = 0; j < zs.length - 1; j++) for (let i = 0; i < xs.length - 1; i++) {
+      const a = vid.get(i + "," + j), b = vid.get((i + 1) + "," + j);
+      const c = vid.get(i + "," + (j + 1)), d = vid.get((i + 1) + "," + (j + 1));
+      if (a === undefined || b === undefined || c === undefined || d === undefined) continue;
+      // Land triangles are not water. This keeps the coast from being veiled.
+      if (Math.min(hgt[a], hgt[b], hgt[c], hgt[d]) > 0.0) continue;
+      idx.push(a, c, b, b, c, d);
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute("color", new THREE.Float32BufferAttribute(col, 3));
+    geo.setIndex(idx);
+    geo.computeVertexNormals();
+    const water = new THREE.Mesh(geo, new THREE.MeshPhysicalMaterial({
+      vertexColors: true, roughness: 0.24, metalness: 0.0,
+      clearcoat: 0.35, clearcoatRoughness: 0.18, envMapIntensity: 0.35,
+      side: THREE.DoubleSide,
+    }));
+    water.receiveShadow = false;
+    scene.add(water);
+  }
+  buildWater(terrainSamples.coarse, 0.0);
+  buildWater(terrainSamples.fine, 0.02);
+
+  for (const g of groups.values()) {
+    const im = new THREE.InstancedMesh(g.geo, g.mat, g.items.length);
+    for (let i = 0; i < g.items.length; i++) im.setMatrixAt(i, g.items[i]);
+    im.instanceMatrix.needsUpdate = true;
+    im.frustumCulled = false;
+    im.castShadow = !g.glow;
+    im.receiveShadow = true;
+    scene.add(im);
+  }
+
+  renderer.render(scene, camera); // warm up matrices & shaders before the post chain
+
+  const composer = new EffectComposer(renderer);
+  composer.setSize(W * SS, H * SS);
+  composer.addPass(new RenderPass(scene, camera));
+  const bloom = new UnrealBloomPass(new THREE.Vector2(W * SS, H * SS), 0.34, 0.42, 1.1);
+  composer.addPass(bloom);
+  composer.addPass(new OutputPass());
+  composer.render();
+
+  // ---------------- 2D chart overlay ------------------------------------------
+  const OV = document.createElement("canvas");
+  OV.width = W * 2; OV.height = H * 2;
+  const g = OV.getContext("2d");
+  g.scale(2, 2);
+  const IVORY = "rgba(235,226,206,0.94)", DIM = "rgba(170,185,190,0.72)", AMBER = "rgba(255,176,102,0.95)";
+  const SANS = '"Bahnschrift","DIN Alternate","Segoe UI","Microsoft YaHei",sans-serif';
+  const MONO = '"Consolas","Cascadia Mono","Segoe UI",monospace';
+  const proj = (x, y, z) => {
+    const v = V(x, y, z).project(camera);
+    return { x: (v.x * 0.5 + 0.5) * W, y: (-v.y * 0.5 + 0.5) * H, behind: v.z > 1 };
+  };
+  const halo = (txt, x, y, font, color, align = "left", track = 0) => {
+    g.font = font; g.textAlign = align; g.textBaseline = "alphabetic";
+    g.letterSpacing = track + "px";
+    g.lineWidth = 3.4; g.strokeStyle = "rgba(3,7,11,0.75)"; g.strokeText(txt, x, y);
+    g.fillStyle = color; g.fillText(txt, x, y);
+  };
+  const line = (a, b, color, w = 1) => { g.beginPath(); g.moveTo(a.x, a.y); g.lineTo(b.x, b.y); g.strokeStyle = color; g.lineWidth = w; g.stroke(); };
+
+  // Chart corner ticks.
+  g.strokeStyle = "rgba(220,210,190,0.30)"; g.lineWidth = 1;
+  for (const [cx, cy, sx, sy] of [[20, 20, 1, 1], [W - 20, 20, -1, 1], [20, H - 20, 1, -1], [W - 20, H - 20, -1, -1]]) {
+    g.beginPath(); g.moveTo(cx, cy + sy * 15); g.lineTo(cx, cy); g.lineTo(cx + sx * 15, cy); g.stroke();
+  }
+
+  // Top-right datum block.
+  halo("VERTICAL EXAGGERATION  ×3", W - 30, 44, `10px ${MONO}`, IVORY, "right", 2.2);
+  halo("LAND RELIEF ABOVE MSL · SEA DEPTH REAL", W - 30, 58, `8px ${SANS}`, DIM, "right", 1.4);
+  halo("54°21′N   012°08′E", W - 30, 72, `8px ${MONO}`, DIM, "right", 1.2);
+  line({ x: W - 30, y: 80 }, { x: W - 158, y: 80 }, "rgba(220,210,190,0.28)", 1);
+
+  // Peak label with a leader down to the summit.
+  const peak = proj(-20.0, 14.2, 5.15);
+  const peakBase = proj(-20.0, 14.2, 4.4);
+  if (!peak.behind) {
+    line(peak, { x: peak.x + 54, y: peak.y - 34 }, "rgba(225,215,195,0.55)", 1);
+    halo("MT. OSPREY", peak.x + 58, peak.y - 37, `9px ${SANS}`, IVORY, "left", 1.8);
+    halo("1,670 m", peak.x + 58, peak.y - 25, `9px ${MONO}`, DIM, "left", 1);
+    g.beginPath(); g.arc(peakBase.x, peakBase.y, 1.8, 0, Math.PI * 2); g.fillStyle = IVORY; g.fill();
+  }
+
+  // Soundings: dot at the anchor, figure beside it.
+  for (const [x, y, label] of [[-8.0, -10.0, "−1 180"], [-4.0, -24.0, "−1 780"], [17.0, -24.0, "− 760"]]) {
+    const q = proj(x, y, 0.03);
+    if (q.behind) continue;
+    g.beginPath(); g.arc(q.x, q.y, 1.7, 0, Math.PI * 2); g.fillStyle = "rgba(225,215,195,0.8)"; g.fill();
+    halo(label, q.x + 7, q.y + 3, `9px ${MONO}`, "rgba(220,225,220,0.86)", "left", 0.6);
+  }
+
+  // Narrowest-crossing bracket across the strait.
+  const A = proj(20.0, 8.65, 0.35), B = proj(20.0, -10.5, 0.35);
+  if (!A.behind && !B.behind) {
+    const dx = B.x - A.x, dy = B.y - A.y, L = Math.hypot(dx, dy) || 1, nx = -dy / L, ny = dx / L;
+    line(A, B, "rgba(240,225,200,0.9)", 1.2);
+    for (const [P0, s] of [[A, 1], [B, -1]]) {
+      line({ x: P0.x - nx * 7, y: P0.y - ny * 7 }, { x: P0.x + nx * 7, y: P0.y + ny * 7 }, "rgba(240,225,200,0.9)", 1.2);
+    }
+    const mx = (A.x + B.x) / 2, my = (A.y + B.y) / 2;
+    g.fillStyle = "rgba(4,8,12,0.62)"; g.fillRect(mx - 160, my - 34, 148, 38);
+    halo("17.8 km", mx - 22, my - 19, `12px ${MONO}`, IVORY, "right", 1.6);
+    halo("NARROWEST CROSSING", mx - 22, my - 7, `7.5px ${SANS}`, DIM, "right", 2.4);
+  }
+
+  // Port and lane labels.
+  const port = proj(11.0, 6.4, 0.55);
+  if (!port.behind) {
+    g.beginPath(); g.arc(port.x, port.y, 2.4, 0, Math.PI * 2); g.fillStyle = IVORY; g.fill();
+    halo("PORT KESTREL", port.x + 8, port.y - 5, `9px ${SANS}`, IVORY, "left", 1.8);
+    halo("EASTERN TERMINAL", port.x + 8, port.y + 5, `7.5px ${SANS}`, DIM, "left", 1.4);
+  }
+  const laneLab = proj(5.0, -24.0, 0.12);
+  if (!laneLab.behind) {
+    halo("SCHEMATIC LANE", laneLab.x + 12, laneLab.y - 4, `8px ${SANS}`, "rgba(255,214,170,0.9)", "left", 2.0);
+    halo("ONE-WAY · NOT FOR NAVIGATION", laneLab.x + 12, laneLab.y + 6, `7px ${SANS}`, DIM, "left", 1.2);
+  }
+
+  // Nautical title block, bottom-left. Corner-anchored, never a centred slide.
+  const bx = 26, by = H - 128, bw = 352, bh = 94;
+  g.fillStyle = "rgba(4,8,12,0.56)"; g.fillRect(bx, by, bw, bh);
+  g.strokeStyle = "rgba(225,215,195,0.34)"; g.lineWidth = 1; g.strokeRect(bx + 0.5, by + 0.5, bw - 1, bh - 1);
+  g.fillStyle = "rgba(255,176,102,0.9)"; g.fillRect(bx, by, 2, bh);
+  halo("KESTREL STRAIT", bx + 14, by + 27, `600 19px ${SANS}`, IVORY, "left", 2.6);
+  halo("鹗峡 · 航道与水深", bx + 14, by + 43, `11px "Microsoft YaHei",${SANS}`, "rgba(228,218,198,0.86)", "left", 1.2);
+  halo("EASTERN APPROACH — SCHEMATIC LANE", bx + 14, by + 59, `8px ${SANS}`, DIM, "left", 1.8);
+  halo("BATHYMETRY GENERALISED · NOT FOR NAVIGATION", bx + 14, by + 72, `7.2px ${SANS}`, "rgba(150,160,165,0.62)", "left", 1.0);
+  halo("RELIEF ×3 · SEA ×1.15", bx + 14, by + 85, `7.2px ${MONO}`, "rgba(180,170,150,0.7)", "left", 1.0);
+
+  // Scale bar and north arrow, bottom-right, drawn on the map's own north.
+  const sa = proj(0, 2, 0), sb = proj(10, 2, 0);
+  let scalePx = Math.abs(sb.x - sa.x);
+  if (!isFinite(scalePx) || scalePx < 40) scalePx = 120;
+  scalePx = Math.min(scalePx, 220);
+  const sx = W - 30 - scalePx, sy = H - 34;
+  line({ x: sx, y: sy }, { x: sx + scalePx, y: sy }, "rgba(235,226,206,0.8)", 1.2);
+  for (let i = 0; i <= 2; i++) {
+    const x = sx + (scalePx * i) / 2;
+    line({ x, y: sy - 4 }, { x, y: sy + 4 }, "rgba(235,226,206,0.8)", 1.2);
+  }
+  halo("0", sx, sy + 16, `8px ${MONO}`, DIM, "center");
+  halo("5", sx + scalePx / 2, sy + 16, `8px ${MONO}`, DIM, "center");
+  halo("10 km", sx + scalePx, sy + 16, `8px ${MONO}`, DIM, "center");
+  const north = proj(0, 2, 0), north2 = proj(0, 12, 0);
+  let nx = north2.x - north.x, ny = north2.y - north.y;
+  const nl = Math.hypot(nx, ny) || 1; nx /= nl; ny /= nl;
+  const ncx = W - 46, ncy = H - 92;
+  g.beginPath();
+  g.moveTo(ncx + nx * 13, ncy + ny * 13);
+  g.lineTo(ncx - nx * 7 - ny * 5, ncy - ny * 7 + nx * 5);
+  g.lineTo(ncx - nx * 7 + ny * 5, ncy - ny * 7 - nx * 5);
+  g.closePath(); g.fillStyle = "rgba(235,226,206,0.85)"; g.fill();
+  halo("N", ncx + nx * 17, ncy + ny * 17 + 3, `9px ${SANS}`, IVORY, "center", 1);
+
+  // ---------------- composite, grade, measure --------------------------------
+  const FINAL = document.createElement("canvas");
+  FINAL.width = W; FINAL.height = H;
+  const f = FINAL.getContext("2d");
+  f.drawImage(renderer.domElement, 0, 0, W, H);
+  f.drawImage(OV, 0, 0, W, H);
+  // Warm grade: a thin amber wash lifted through overlay, then a vignette.
+  f.globalCompositeOperation = "overlay";
+  f.fillStyle = "rgba(255,138,62,0.075)"; f.fillRect(0, 0, W, H);
+  f.globalCompositeOperation = "screen";
+  const haze = f.createRadialGradient(0, 0, 0, 0, 0, 760);
+  haze.addColorStop(0, "rgba(120,74,34,0.16)");
+  haze.addColorStop(0.55, "rgba(70,44,22,0.06)");
+  haze.addColorStop(1, "rgba(0,0,0,0)");
+  f.fillStyle = haze; f.fillRect(0, 0, W, H);
+  f.globalCompositeOperation = "source-over";
+  const vig = f.createRadialGradient(W * 0.5, H * 0.48, H * 0.28, W * 0.5, H * 0.5, H * 0.82);
+  vig.addColorStop(0, "rgba(0,0,0,0)");
+  vig.addColorStop(1, "rgba(0,3,7,0.34)");
+  f.fillStyle = vig; f.fillRect(0, 0, W, H);
+
+  const url = FINAL.toDataURL("image/png");
+  const div = document.createElement("div");
+  div.id = "frame";
+  div.textContent = url;
+  document.body.appendChild(div);
+
+  const buf = f.getImageData(0, 0, W, H).data;
+  let sum = 0, clip = 0, dark = 0;
+  for (let i = 0; i < buf.length; i += 4) {
+    const lum = (0.2126 * buf[i] + 0.7152 * buf[i + 1] + 0.0722 * buf[i + 2]) / 255;
+    sum += lum;
+    if (buf[i] > 250 && buf[i + 1] > 250 && buf[i + 2] > 250) clip += 1;
+    if (lum < 8 / 255) dark += 1;
+  }
+  const n = W * H;
+  document.title = `t=${t} mean:${(sum / n).toFixed(4)} clip:${(clip / n).toFixed(4)} dark:${(dark / n).toFixed(4)}`;
+}, undefined, (err) => {
+  document.title = "LOAD FAILED: " + err.message;
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${err.message}</pre>`);
+});
+</script></body></html>

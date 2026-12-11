@@ -1,0 +1,275 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>html,body{margin:0;background:#000;overflow:hidden}canvas{display:block}</style>
+<script type="importmap">
+{ "imports": {
+  "three": "/three/build/three.module.js",
+  "three/addons/": "/three/examples/jsm/"
+} }
+</script>
+</head>
+<body><canvas id="c"></canvas>
+<script type="module">
+import * as THREE from "three";
+
+// Silhouette Rhythm, frame 0. This style is a 2D picture: three layers (silhouettes,
+// their reflections, water light) over a painted sunset. It is drawn in one fragment
+// shader, not built as geometry - the pipe is only the substrate the picture stands on.
+const W = 1280, H = 720;
+const p = new URLSearchParams(location.search);
+const t = Number(p.get("t") || 0);
+
+const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById("c"), antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1);
+renderer.setSize(W, H, false);
+renderer.toneMapping = THREE.NoToneMapping;
+renderer.outputColorSpace = THREE.LinearSRGBColorSpace; // shader writes display values directly
+renderer.setClearColor(0x000000, 1);
+
+const ASPECT = W / H, Y0 = -0.05, SUN = [0.22, Y0 + 0.035], SUNR = 0.16;
+
+const VERT = `varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`;
+
+const MASK_FRAG = `
+precision highp float;
+varying vec2 vUv;
+uniform float uAspect, uY0;
+float sdCapsule(vec2 p, vec2 a, vec2 b, float r){
+  vec2 pa = p - a, ba = b - a;
+  float h = clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0);
+  return length(pa - ba * h) - r;
+}
+float sdTriangle(vec2 p, vec2 p0, vec2 p1, vec2 p2){
+  vec2 e0 = p1 - p0, e1 = p2 - p1, e2 = p0 - p2;
+  vec2 v0 = p - p0, v1 = p - p1, v2 = p - p2;
+  vec2 pq0 = v0 - e0 * clamp(dot(v0, e0) / dot(e0, e0), 0.0, 1.0);
+  vec2 pq1 = v1 - e1 * clamp(dot(v1, e1) / dot(e1, e1), 0.0, 1.0);
+  vec2 pq2 = v2 - e2 * clamp(dot(v2, e2) / dot(e2, e2), 0.0, 1.0);
+  float s = sign(e0.x * e2.y - e0.y * e2.x);
+  vec2 d = min(min(vec2(dot(pq0, pq0), s * (v0.x * e0.y - v0.y * e0.x)),
+                   vec2(dot(pq1, pq1), s * (v1.x * e1.y - v1.y * e1.x))),
+                   vec2(dot(pq2, pq2), s * (v2.x * e2.y - v2.y * e2.x)));
+  return -sqrt(d.x) * sign(d.y);
+}
+// One dancer, profile facing right, feet at y=0, height about 1.06.
+// The whole performance is in the contour: head, ponytail, torso, flared skirt,
+// both arms thrown up on the beat, standing leg and a knee lifted forward.
+float figure(vec2 q){
+  float d = 1e9;
+  d = min(d, length(q - vec2(0.06, 0.93)) - 0.085);
+  d = min(d, sdCapsule(q, vec2(-0.01, 0.96), vec2(-0.13, 0.86), 0.022));
+  d = min(d, sdCapsule(q, vec2(0.02, 0.86), vec2(0.00, 0.78), 0.045));
+  d = min(d, sdCapsule(q, vec2(0.00, 0.79), vec2(-0.02, 0.53), 0.075));
+  d = min(d, sdTriangle(q, vec2(-0.19, 0.56), vec2(0.14, 0.56), vec2(-0.02, 0.24)));
+  d = min(d, sdCapsule(q, vec2(-0.02, 0.75), vec2(-0.19, 0.91), 0.028));
+  d = min(d, sdCapsule(q, vec2(-0.19, 0.91), vec2(-0.35, 1.09), 0.024));
+  d = min(d, sdCapsule(q, vec2(0.03, 0.75), vec2(0.21, 0.92), 0.028));
+  d = min(d, sdCapsule(q, vec2(0.21, 0.92), vec2(0.37, 1.11), 0.024));
+  d = min(d, sdCapsule(q, vec2(-0.02, 0.52), vec2(-0.06, 0.10), 0.040));
+  d = min(d, sdCapsule(q, vec2(-0.06, 0.10), vec2(-0.14, 0.02), 0.032));
+  d = min(d, sdCapsule(q, vec2(0.02, 0.50), vec2(0.20, 0.38), 0.040));
+  d = min(d, sdCapsule(q, vec2(0.20, 0.38), vec2(0.32, 0.46), 0.030));
+  return d;
+}
+void main(){
+  vec2 p = (vUv - 0.5) * vec2(uAspect, 1.0);
+  float m = 0.0;
+  for (int i = 0; i < 8; i++){
+    float fi = float(i);
+    float x = -0.58 + fi * 0.155;
+    float s = 0.205 - fi * 0.008;
+    vec2 q = (p - vec2(x, uY0)) / s;
+    float d = figure(q) * s;
+    m = max(m, smoothstep(0.0022, 0.0004, d));
+  }
+  gl_FragColor = vec4(vec3(m), 1.0);
+}`;
+
+const MAIN_FRAG = `
+precision highp float;
+varying vec2 vUv;
+uniform sampler2D uMask;
+uniform float uAspect, uY0, uSunR;
+uniform vec2 uSun;
+
+float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123); }
+float vnoise(vec2 p){
+  vec2 i = floor(p), f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash(i), hash(i + vec2(1, 0)), u.x),
+             mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), u.x), u.y);
+}
+float fbm(vec2 p){
+  float v = 0.0, a = 0.5;
+  for (int i = 0; i < 4; i++){ v += a * vnoise(p); p = p * 2.03 + vec2(11.7, 7.3); a *= 0.5; }
+  return v;
+}
+vec2 uvOf(vec2 p){ return vec2(p.x / uAspect + 0.5, p.y + 0.5); }
+float maskAt(vec2 p){ return texture2D(uMask, uvOf(p)).r; }
+
+// Gold at the waterline sinking through coral and crimson to violet overhead.
+vec3 skyBase(vec2 p){
+  float h = clamp((p.y - uY0) / (0.5 - uY0), 0.0, 1.0);
+  vec3 c = mix(vec3(1.00, 0.70, 0.28), vec3(0.99, 0.30, 0.17), smoothstep(0.00, 0.10, h));
+  c = mix(c, vec3(0.88, 0.14, 0.36), smoothstep(0.09, 0.38, h));
+  c = mix(c, vec3(0.62, 0.10, 0.36), smoothstep(0.36, 0.66, h));
+  c = mix(c, vec3(0.22, 0.04, 0.32), smoothstep(0.64, 1.00, h));
+  c += vec3(1.00, 0.62, 0.25) * 0.48 * exp(-abs(p.y - uY0) * 26.0);
+  float d = length(p - uSun);
+  c += vec3(1.00, 0.55, 0.22) * 0.40 * exp(-d * 7.0);
+  c += vec3(1.00, 0.75, 0.40) * 0.16 * exp(-d * 18.0);
+  c += vec3(1.00, 0.65, 0.35) * 0.22 * exp(-abs(p.y - uSun.y) * 70.0) * exp(-abs(p.x - uSun.x) * 1.1);
+  float f = fbm(vec2(p.x * 1.7 + 3.1, (p.y - uY0) * 38.0));
+  float band = smoothstep(uY0 + 0.10, uY0 + 0.22, p.y) * (1.0 - smoothstep(uY0 + 0.46, 0.5, p.y));
+  float cloud = smoothstep(0.52, 0.68, f) * band;
+  c = mix(c, vec3(0.26, 0.03, 0.20), cloud * 0.40);
+  float rim = smoothstep(0.42, 0.50, f) * (1.0 - smoothstep(0.50, 0.58, f)) * band;
+  c += vec3(1.00, 0.55, 0.25) * rim * 0.36;
+  return c;
+}
+vec3 skyFull(vec2 p){
+  vec3 c = skyBase(p);
+  float d = length(p - uSun);
+  return mix(c, vec3(1.00, 0.965, 0.86), smoothstep(uSunR + 0.003, uSunR - 0.003, d));
+}
+// crest and dark trough, so a ripple reads on both bright and dark water.
+vec2 ripple(vec2 q, vec2 c, float r, float w){
+  float l = length((q - c) * vec2(1.0, 1.55)) + (vnoise(q * 9.0) - 0.5) * 0.008;
+  return vec2(smoothstep(w, 0.0, abs(l - r)), smoothstep(w, 0.0, abs(l - (r - 0.014))));
+}
+
+vec3 water(vec2 p){
+  float d = clamp((uY0 - p.y) / (uY0 + 0.5), 0.0, 1.0);
+  float n1 = vnoise(vec2(p.x * 6.0 + 2.0, d * 9.0)) * 2.0 - 1.0;
+  float n2 = vnoise(vec2(p.x * 17.0 - 4.0, d * 24.0)) * 2.0 - 1.0;
+  float wob = (n1 * 0.010 + n2 * 0.004) * (0.25 + d * 1.5);
+  vec2 pm = vec2(p.x + wob, uY0 + (uY0 - p.y) * 0.80 + n2 * 0.003);
+  vec3 c = mix(skyBase(pm) * 0.72, vec3(0.050, 0.018, 0.120), smoothstep(0.0, 1.0, d) * 0.70);
+  c *= 1.0 - 0.35 * exp(-abs(p.y - uY0) * 45.0);
+  float col = exp(-abs(p.x - uSun.x) * 9.0);
+  float sp = vnoise(vec2(p.x * 120.0, (uY0 - p.y) * 160.0));
+  c += vec3(1.00, 0.80, 0.45) * (col * 0.50 * exp(-d * 2.4)
+       + col * smoothstep(0.70, 0.92, sp) * 0.55 * exp(-d * 1.5));
+  vec2 q = vec2(p.x, uY0 - p.y);
+  vec3 tint = vec3(1.00, 0.72, 0.42);
+  vec2 r1 = ripple(q, vec2(-0.62, 0.30), 0.080, 0.005);
+  vec2 r2 = ripple(q, vec2(-0.34, 0.28), 0.055, 0.004);
+  vec2 r3 = ripple(q, vec2(0.12, 0.20), 0.085, 0.005);
+  vec2 r4 = ripple(q, vec2(0.48, 0.26), 0.045, 0.004);
+  c += tint * (r1.x + r2.x + r3.x + r4.x) * 0.42;
+  c *= 1.0 - (r1.y + r2.y + r3.y + r4.y) * 0.14;
+  vec2 ruv = uvOf(vec2(p.x + wob * 0.6, 2.0 * uY0 - p.y + wob * 1.6));
+  float refl = max(texture2D(uMask, ruv).r,
+               max(texture2D(uMask, ruv + vec2(wob * 1.6, 0.0)).r * 0.65,
+                   texture2D(uMask, ruv - vec2(wob * 1.6, 0.0)).r * 0.65));
+  c = mix(c, vec3(0.045, 0.018, 0.050), refl * 0.85 * exp(-d * 1.5));
+  return c;
+}
+
+void main(){
+  vec2 p = (vUv - 0.5) * vec2(uAspect, 1.0);
+  vec3 col = p.y > uY0 ? skyFull(p) : water(p);
+  vec3 warm = vec3(1.00, 0.70, 0.36);
+  vec3 sil = vec3(0.035, 0.012, 0.038);
+
+  if (p.y > uY0){
+    // back-lit droplets, frozen around the feet: bright beads, never black specks.
+    for (int i = 0; i < 18; i++){
+      float fi = float(i);
+      vec2 c = vec2(-0.60 + fi * 0.068, uY0 + 0.025 + abs(sin(fi * 2.7)) * 0.12);
+      float r = 0.0028 + 0.0022 * fract(sin(fi * 17.3) * 43758.5);
+      float dd = length(p - c);
+      col = mix(col, vec3(1.00, 0.96, 0.82), smoothstep(r, r * 0.35, dd));
+      col += vec3(1.00, 0.72, 0.38) * exp(-dd * 160.0) * 0.30;
+    }
+    // volumetric shafts: march to the sun and let the silhouettes occlude them.
+    float occ = 0.0;
+    for (int i = 0; i < 40; i++){
+      float s = (float(i) + 0.5) / 40.0;
+      occ += maskAt(mix(p, uSun, s));
+    }
+    col += warm * exp(-occ * 0.09) * 0.16 * exp(-length(p - uSun) * 3.5);
+  }
+
+  // rim on the sun-facing edge, plus a soft halo that thickens near the sun.
+  vec2 toSun = normalize(uSun - p + vec2(1e-4));
+  float rim = clamp(maskAt(p + toSun * 0.004) - maskAt(p), 0.0, 1.0);
+  float halo = 0.0;
+  for (int i = 0; i < 6; i++){
+    float a = float(i) * 1.0472;
+    halo += maskAt(p + vec2(cos(a), sin(a)) * 0.012);
+  }
+  col += warm * rim * 0.80 * exp(-length(p - uSun) * 2.0);
+  col += warm * (halo / 6.0) * 0.10 * exp(-length(p - uSun) * 3.0);
+  col = mix(col, sil, maskAt(p));
+  col += (hash(gl_FragCoord.xy) - 0.5) * 0.012; // light master grain
+  gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+}`;
+
+const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+const quad = new THREE.PlaneGeometry(2, 2);
+
+const maskRT = new THREE.WebGLRenderTarget(W, H, {
+  minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, depthBuffer: false,
+});
+maskRT.texture.generateMipmaps = false;
+
+const maskScene = new THREE.Scene();
+maskScene.add(new THREE.Mesh(quad, new THREE.ShaderMaterial({
+  vertexShader: VERT, fragmentShader: MASK_FRAG,
+  uniforms: { uAspect: { value: ASPECT }, uY0: { value: Y0 } },
+  depthTest: false, depthWrite: false,
+})));
+
+const mainScene = new THREE.Scene();
+mainScene.add(new THREE.Mesh(quad, new THREE.ShaderMaterial({
+  vertexShader: VERT, fragmentShader: MAIN_FRAG,
+  uniforms: {
+    uMask: { value: maskRT.texture }, uAspect: { value: ASPECT },
+    uY0: { value: Y0 }, uSun: { value: new THREE.Vector2(SUN[0], SUN[1]) },
+    uSunR: { value: SUNR },
+  },
+  depthTest: false, depthWrite: false,
+})));
+
+renderer.setRenderTarget(maskRT);
+renderer.render(maskScene, camera);
+renderer.setRenderTarget(null);
+renderer.render(mainScene, camera);
+
+// Type is screen-space by design (the one 2D layer that is not part of the shader):
+// cream on the dark lower water, left aligned, no shadow, no stroke.
+const out = document.createElement("canvas");
+out.width = W; out.height = H;
+const ctx = out.getContext("2d");
+ctx.drawImage(renderer.domElement, 0, 0);
+ctx.fillStyle = "#FFF6DC";
+ctx.textAlign = "left";
+ctx.textBaseline = "alphabetic";
+ctx.letterSpacing = "7px";
+ctx.font = '600 27px "Arial Narrow", Arial, sans-serif';
+ctx.fillText("SILHOUETTE RHYTHM · FRAME ZERO", 84, 512);
+ctx.letterSpacing = "0px";
+ctx.font = '400 108px Impact, "Arial Black", sans-serif';
+ctx.fillText("STILL", 80, 612);
+ctx.fillText("MOVING", 80, 704);
+ctx.textAlign = "right";
+ctx.font = '700 34px "Microsoft YaHei", "Noto Sans SC", sans-serif';
+ctx.fillText("天空还在走", 1196, 700);
+
+const div = document.createElement("div");
+div.id = "frame";
+div.textContent = out.toDataURL("image/png");
+document.body.appendChild(div);
+
+const img = ctx.getImageData(0, 0, W, H).data;
+let sum = 0, clip = 0, dark = 0;
+for (let i = 0; i < img.length; i += 4){
+  const lum = (0.2126 * img[i] + 0.7152 * img[i + 1] + 0.0722 * img[i + 2]) / 255;
+  sum += lum;
+  if (img[i] > 250 && img[i + 1] > 250 && img[i + 2] > 250) clip++;
+  if (lum < 8 / 255) dark++;
+}
+const n = W * H;
+document.title = `t=${t} mean:${(sum / n).toFixed(4)} clip:${(clip / n).toFixed(4)} dark:${(dark / n).toFixed(4)}`;
+</script></body></html>

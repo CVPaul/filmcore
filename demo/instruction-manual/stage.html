@@ -1,0 +1,331 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>html,body{margin:0;background:#F4F1EA;overflow:hidden}canvas{display:block}</style>
+</head>
+<body><canvas id="c" width="1280" height="720"></canvas>
+<script>
+// ---------------------------------------------------------------------------
+// Instruction Manual Art, frame 0. The frame is one printed sheet, seen square-on,
+// so the page is drawn 1:1 in Canvas2D (the orthographic camera fills the frame).
+// The only 3D grammar is the drawing's own: true isometric, azimuth 45, elevation
+// arctan(1/sqrt2) = 35.264. x runs down-left, y down-right, z up; horizontal edges
+// lie at 30 degrees, vertical edges stay vertical. Flat fills, one ink weight, no
+// gradients and no cast shadows. Yellow is the part added in this step.
+// ---------------------------------------------------------------------------
+window.addEventListener("error", (e) => {
+  document.title = "JS ERROR: " + (e.message || e.error);
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${e.message}</pre>`);
+});
+
+const W = 1280, H = 720, TAU = Math.PI * 2;
+const t = Number(new URLSearchParams(location.search).get("t") || 0);
+const cv = document.getElementById("c"), g = cv.getContext("2d");
+
+const C = {
+  paper: "#F4F1EA", card: "#FAF7EF", ink: "#1E1D1B",
+  top: "#FCFBF7", left: "#ECE8DF", right: "#DCD7CC",
+  yTop: "#F7D35A", yLeft: "#F2C230", yRight: "#DEAA1F",
+  grey: "#CFCBC2", grey2: "#9C988F", metal: "#D9D7D1", metal2: "#A3A099",
+  red: "#D23A2E", blue: "#2C66AC"
+};
+const LW = 2.4;
+const C45 = Math.SQRT1_2, SEC = 0.40824829, CE = 0.81649658;
+
+// world centimetres -> page pixels. (x,y,z) with z up.
+function P(x, y, z, cx, cy, k) {
+  return [cx + (y - x) * C45 * k, cy + (SEC * (x + y) - CE * z) * k];
+}
+function path(pts) {
+  g.beginPath();
+  pts.forEach((p, i) => i ? g.lineTo(p[0], p[1]) : g.moveTo(p[0], p[1]));
+  g.closePath();
+}
+function fillPoly(pts, fill) { path(pts); g.fillStyle = fill; g.fill(); }
+function strokePoly(pts, color, lw = LW, dash = null) {
+  g.save();
+  g.lineJoin = "miter"; g.lineWidth = lw; g.strokeStyle = color;
+  if (dash) { g.setLineDash(dash); g.lineCap = "round"; }
+  path(pts); g.stroke(); g.restore();
+}
+function seg(a, b, color, lw = LW, dash = null) {
+  g.save();
+  g.lineWidth = lw; g.strokeStyle = color; g.lineCap = dash ? "round" : "butt";
+  if (dash) g.setLineDash(dash);
+  g.beginPath(); g.moveTo(a[0], a[1]); g.lineTo(b[0], b[1]); g.stroke();
+  g.restore();
+}
+function hull(pts) {
+  const p = pts.slice().sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const cr = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+  const lo = [];
+  for (const q of p) { while (lo.length > 1 && cr(lo[lo.length - 2], lo[lo.length - 1], q) <= 0) lo.pop(); lo.push(q); }
+  const up = [];
+  for (let i = p.length - 1; i >= 0; i--) {
+    const q = p[i];
+    while (up.length > 1 && cr(up[up.length - 2], up[up.length - 1], q) <= 0) up.pop();
+    up.push(q);
+  }
+  return lo.slice(0, -1).concat(up.slice(0, -1));
+}
+// fill, then one outline per part: no lines inside a part, a line wherever parts meet.
+function box3(x0, x1, y0, y1, z0, z1, cols, cx, cy, k, lw = LW) {
+  const q = (x, y, z) => P(x, y, z, cx, cy, k);
+  const top = [q(x0, y0, z1), q(x1, y0, z1), q(x1, y1, z1), q(x0, y1, z1)];
+  const xf = [q(x1, y0, z0), q(x1, y1, z0), q(x1, y1, z1), q(x1, y0, z1)];
+  const yf = [q(x0, y1, z0), q(x1, y1, z0), q(x1, y1, z1), q(x0, y1, z1)];
+  fillPoly(top, cols[0]); fillPoly(xf, cols[1]); fillPoly(yf, cols[2]);
+  strokePoly(hull(top.concat(xf, yf)), C.ink, lw);
+}
+function head(x, y, dx, dy, size, color) {
+  const a = Math.atan2(dy, dx);
+  path([
+    [x, y],
+    [x - size * Math.cos(a - 0.42), y - size * Math.sin(a - 0.42)],
+    [x - size * Math.cos(a + 0.42), y - size * Math.sin(a + 0.42)]
+  ]);
+  g.fillStyle = color; g.fill();
+}
+function num(text, x, y, px, color = C.ink, weight = "bold") {
+  g.save();
+  g.fillStyle = color;
+  g.font = `${weight} ${px}px "Arial Narrow", "Helvetica Neue", Arial, sans-serif`;
+  g.textAlign = "center"; g.textBaseline = "middle";
+  g.fillText(text, x, y);
+  g.restore();
+}
+function cap(xw, yw, zw, cx, cy, k, r = 1.2) {
+  const hex = [], inner = [];
+  for (let i = 0; i < 6; i++) {
+    const a = Math.PI / 6 + i * Math.PI / 3;
+    hex.push(P(xw + r * Math.cos(a), yw + r * Math.sin(a), zw, cx, cy, k));
+    inner.push(P(xw + r * 0.46 * Math.cos(a), yw + r * 0.46 * Math.sin(a), zw + 0.02, cx, cy, k));
+  }
+  fillPoly(hex, C.metal); strokePoly(hex, C.ink, Math.max(1.6, LW * 0.78));
+  strokePoly(inner, C.grey2, 1.2);
+}
+function tick(x, y, color) {
+  g.save(); g.strokeStyle = color; g.lineWidth = 5; g.lineCap = "round"; g.lineJoin = "round";
+  g.beginPath(); g.moveTo(x - 11, y + 1); g.lineTo(x - 3, y + 9); g.lineTo(x + 13, y - 12); g.stroke(); g.restore();
+}
+function cross(x, y, color) {
+  g.save(); g.strokeStyle = color; g.lineWidth = 5; g.lineCap = "round";
+  g.beginPath(); g.moveTo(x - 10, y - 10); g.lineTo(x + 10, y + 10); g.moveTo(x + 10, y - 10); g.lineTo(x - 10, y + 10); g.stroke(); g.restore();
+}
+
+// --- paper: off-white stock with faint fibres that belong to the page ---------
+g.fillStyle = C.paper; g.fillRect(0, 0, W, H);
+let seed = 20261211;
+const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
+g.save();
+for (let i = 0; i < 260; i++) {
+  const x = rnd() * W, y = rnd() * H, len = 6 + rnd() * 22, a = -0.5 + rnd() * 0.35;
+  g.strokeStyle = `rgba(120,110,92,${0.035 + rnd() * 0.035})`;
+  g.lineWidth = 0.7 + rnd() * 0.6;
+  g.beginPath(); g.moveTo(x, y); g.lineTo(x + Math.cos(a) * len, y + Math.sin(a) * len); g.stroke();
+}
+g.restore();
+
+// ===========================================================================
+// PRINTED PAGE FURNITURE
+// ===========================================================================
+// step number, the one large mark on the sheet
+num("3", 98, 138, 148);
+g.save();
+g.strokeStyle = C.ink; g.lineWidth = 3;
+g.beginPath(); g.moveTo(62, 200); g.lineTo(212, 200); g.stroke();
+g.restore();
+
+// parts box: frame, the new panel, four caps, with counts only
+g.save();
+g.fillStyle = C.card; g.strokeStyle = C.ink; g.lineWidth = LW;
+g.fillRect(62, 218, 270, 138); g.strokeRect(62, 218, 270, 138);
+g.strokeStyle = "rgba(30,29,27,0.55)"; g.lineWidth = 1.4;
+g.beginPath(); g.moveTo(152, 218); g.lineTo(152, 356);
+g.moveTo(242, 218); g.lineTo(242, 356); g.stroke();
+g.restore();
+
+// mini frame
+{
+  const mcx = 107, mcy = 306, k = 1.15;
+  const parts = [];
+  for (const [x, y] of [[-19, -19], [19, -19], [-19, 19], [19, 19]])
+    parts.push({ x0: x - 2, x1: x + 2, y0: y - 2, y1: y + 2, z0: 0, z1: 42 });
+  parts.push({ x0: -17, x1: 17, y0: 17.5, y1: 20.5, z0: 35, z1: 39 });
+  parts.push({ x0: -20.5, x1: -17.5, y0: -17, y1: 17, z0: 35, z1: 39 });
+  parts.push({ x0: -17, x1: 17, y0: -20.5, y1: -17.5, z0: 35, z1: 39 });
+  parts.push({ x0: 17.5, x1: 20.5, y0: -17, y1: 17, z0: 35, z1: 39 });
+  parts.sort((a, b) => (a.x1 + a.y1 + a.z1) - (b.x1 + b.y1 + b.z1));
+  for (const o of parts) box3(o.x0, o.x1, o.y0, o.y1, o.z0, o.z1, [C.top, C.left, C.right], mcx, mcy, k, 1.7);
+}
+// mini new panel
+box3(-23, 23, -23, 23, 56, 59, [C.yTop, C.yLeft, C.yRight], 196, 316, 1.1, 1.7);
+// mini cap
+cap(0, 0, 0, 274, 303, 6, 1.5);
+num("×1", 107, 341, 18);
+num("×1", 196, 341, 18);
+num("×4", 276, 341, 18);
+
+// do / don't box: the same cap, seated or left proud
+g.save();
+g.fillStyle = C.card; g.strokeStyle = C.ink; g.lineWidth = LW;
+g.fillRect(958, 64, 266, 182); g.strokeRect(958, 64, 266, 182);
+g.strokeStyle = "rgba(30,29,27,0.55)"; g.lineWidth = 1.4;
+g.beginPath(); g.moveTo(1091, 64); g.lineTo(1091, 246); g.stroke();
+g.restore();
+tick(1024, 102, C.blue);
+cross(1158, 102, C.red);
+// correct: cap flush on the yellow panel
+box3(-4, 4, -4, 4, 0, 2.4, [C.yTop, C.yLeft, C.yRight], 1024, 214, 5.6, 1.8);
+cap(0, 0, 2.4, 1024, 214, 5.6, 1.2);
+// wrong: cap left proud of the panel
+box3(-4, 4, -4, 4, 0, 2.4, [C.yTop, C.yLeft, C.yRight], 1158, 214, 5.6, 1.8);
+cap(0, 0, 5.8, 1158, 214, 5.6, 1.2);
+
+// ===========================================================================
+// THE STEP: the new yellow panel is lowered onto the four legs
+// ===========================================================================
+const CX = 700, CY = 520, K = 6;
+
+// frame, painter order by nearest point; far legs first, near legs and rail last
+const frame = [];
+for (const [x, y] of [[-19, -19], [19, -19], [-19, 19], [19, 19]])
+  frame.push({ x0: x - 2, x1: x + 2, y0: y - 2, y1: y + 2, z0: 0, z1: 42 });
+frame.push({ x0: -17, x1: 17, y0: 17.5, y1: 20.5, z0: 35, z1: 39 });   // front rail
+frame.push({ x0: -17, x1: 17, y0: -20.5, y1: -17.5, z0: 35, z1: 39 }); // back rail
+frame.push({ x0: -20.5, x1: -17.5, y0: -17, y1: 17, z0: 35, z1: 39 }); // left rail
+frame.push({ x0: 17.5, x1: 20.5, y0: -17, y1: 17, z0: 35, z1: 39 });   // right rail
+frame.sort((a, b) => (a.x1 + a.y1 + a.z1) - (b.x1 + b.y1 + b.z1));
+for (const o of frame) box3(o.x0, o.x1, o.y0, o.y1, o.z0, o.z1, [C.top, C.left, C.right], CX, CY, K);
+
+// the new part, yellow, floating one hand above its seat
+box3(-23, 23, -23, 23, 56, 59, [C.yTop, C.yLeft, C.yRight], CX, CY, K);
+
+// four caps on the panel, painter order far to near
+for (const [x, y] of [[-18, -18], [18, -18], [-18, 18], [18, 18]])
+  cap(x, y, 59, CX, CY, K, 1.2);
+
+// rotation arrow lying on the panel, around the cap at screen-left
+{
+  const pts = [];
+  for (let i = 0; i <= 26; i++) {
+    const a = 0.55 + (i / 26) * 1.55 * Math.PI;
+    pts.push(P(18 + 4.4 * Math.cos(a), -18 + 4.4 * Math.sin(a), 59.15, CX, CY, K));
+  }
+  g.save(); g.strokeStyle = C.ink; g.lineWidth = 2.6; g.lineCap = "round";
+  g.beginPath(); pts.forEach((p, i) => i ? g.lineTo(p[0], p[1]) : g.moveTo(p[0], p[1])); g.stroke(); g.restore();
+  const a = pts[pts.length - 1], b = pts[pts.length - 3];
+  head(a[0], a[1], a[0] - b[0], a[1] - b[1], 11, C.ink);
+}
+
+// dotted guides from the panel corners to the legs; the far one is hidden by the panel
+const guides = [
+  [[23, 23, 56], [19, 19, 42]],
+  [[23, -23, 56], [19, -19, 42]],
+  [[-23, 23, 56], [-19, 19, 42]]
+];
+for (const [a, b] of guides) {
+  const p = P(a[0], a[1], a[2], CX, CY, K), q = P(b[0], b[1], b[2], CX, CY, K);
+  seg(p, q, C.ink, 3, [0.1, 7]);
+}
+{
+  const p = P(23, 23, 56, CX, CY, K), q = P(19, 19, 42, CX, CY, K);
+  head(q[0], q[1] - 2, 0, 1, 10, C.ink);
+}
+
+// flat arrow, in the vertical plane: the panel travels down
+{
+  const ax = 930, ay = 324, by = 400;
+  seg([ax, ay], [ax, by], C.ink, 4);
+  head(ax, by + 12, 0, 1, 17, C.ink);
+}
+
+// parts call-out: one circle, one dotted leader, no words
+g.save();
+g.fillStyle = C.paper; g.strokeStyle = C.ink; g.lineWidth = LW;
+g.beginPath(); g.arc(963, 286, 13, 0, TAU); g.fill(); g.stroke();
+g.restore();
+num("1", 963, 287, 16);
+seg([950, 278], [899, 249], C.ink, 2.2, [0.1, 5]);
+
+// ===========================================================================
+// MAGNIFIER: hands in close-up, finer than the full drawing
+// ===========================================================================
+const MX = 1044, MY = 520, MR = 82;
+// dotted leader from the panel to the lens
+{
+  const sx = 872, sy = 254, dx = MX - sx, dy = MY - sy, L = Math.hypot(dx, dy);
+  seg([sx, sy], [MX - dx / L * (MR + 7), MY - dy / L * (MR + 7)], C.ink, 2.4, [0.1, 6]);
+}
+g.save();
+g.beginPath(); g.arc(MX, MY, MR - 2, 0, TAU); g.clip();
+g.fillStyle = C.paper; g.fillRect(MX - MR, MY - MR, 2 * MR, 2 * MR);
+
+// zoomed yellow panel corner, so paper still shows at the top-left of the lens
+box3(-4, 4, -4, 4, 0, 3, [C.yTop, C.yLeft, C.yRight], 1090, 545, 18, 2.8);
+// the cap the hand is pressing
+cap(2, -2, 3, 1090, 545, 18, 1.0);
+
+// the hand: grey sleeve, white palm, thumb, four fingers, ink outline only
+{
+  const hx = 1090, hy = 545, rot = -0.55;
+  g.save();
+  g.translate(hx, hy); g.rotate(rot);
+  // sleeve in the wearer's shirt colour, runs past the rim and is cut by it
+  g.fillStyle = C.grey; g.strokeStyle = C.ink; g.lineWidth = 2.2;
+  g.beginPath(); g.roundRect(-31, 36, 62, 105, 8); g.fill(); g.stroke();
+  seg([-31, 43], [31, 43], C.ink, 1.8);
+  // palm
+  g.fillStyle = C.top; g.strokeStyle = C.ink; g.lineWidth = 2.0;
+  g.beginPath(); g.roundRect(-25, -6, 50, 48, 16); g.fill(); g.stroke();
+  // thumb
+  g.lineCap = "round";
+  g.strokeStyle = C.ink; g.lineWidth = 19;
+  g.beginPath(); g.moveTo(-21, 12); g.lineTo(-36, -13); g.stroke();
+  g.strokeStyle = C.top; g.lineWidth = 15;
+  g.beginPath(); g.moveTo(-21, 12); g.lineTo(-36, -13); g.stroke();
+  // four separate fingers; the outline between two fingers is the whole description
+  const fingers = [[-18, 44], [-6, 47], [6, 43], [18, 33]];
+  for (const [fx, fl] of fingers) {
+    g.strokeStyle = C.ink; g.lineWidth = 15;
+    g.beginPath(); g.moveTo(fx, 0); g.lineTo(fx, -fl); g.stroke();
+    g.strokeStyle = C.top; g.lineWidth = 11.4;
+    g.beginPath(); g.moveTo(fx, 0); g.lineTo(fx, -fl); g.stroke();
+  }
+  g.restore();
+}
+// click mark: the cap seats
+{
+  const bx = 1022, by = 480;
+  for (let i = 0; i < 7; i++) {
+    const a = -0.8 + i * 0.9, r0 = 7, r1 = 16 + (i % 2) * 5;
+    seg([bx + Math.cos(a) * r0, by + Math.sin(a) * r0], [bx + Math.cos(a) * r1, by + Math.sin(a) * r1], C.ink, 2.2);
+  }
+}
+g.restore();
+// rim: paper halo first, then one ink line
+g.save();
+g.strokeStyle = C.paper; g.lineWidth = 11;
+g.beginPath(); g.arc(MX, MY, MR, 0, TAU); g.stroke();
+g.strokeStyle = C.ink; g.lineWidth = LW + 0.2;
+g.beginPath(); g.arc(MX, MY, MR, 0, TAU); g.stroke();
+g.restore();
+
+// ---------------------------------------------------------------------------
+// Harvest the frame and measure it; exposure is a number, not an opinion.
+// ---------------------------------------------------------------------------
+const url = cv.toDataURL("image/png");
+const data = g.getImageData(0, 0, W, H).data;
+let sum = 0, clip = 0, dark = 0;
+for (let i = 0; i < data.length; i += 4) {
+  const lum = (0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2]) / 255;
+  sum += lum;
+  if (data[i] > 250 && data[i + 1] > 250 && data[i + 2] > 250) clip++;
+  if (lum < 8 / 255) dark++;
+}
+const n = W * H;
+document.title = `t=${t} mean:${(sum / n).toFixed(4)} clip:${(clip / n).toFixed(4)} dark:${(dark / n).toFixed(4)}`;
+const div = document.createElement("div");
+div.id = "frame";
+div.textContent = url;
+document.body.appendChild(div);
+</script></body></html>

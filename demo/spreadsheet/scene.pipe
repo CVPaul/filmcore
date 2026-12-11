@@ -1,0 +1,11 @@
+# Spreadsheet Film, frame 0. The style is a software window: cells are the pixels,
+# the shell is the frame. It is drawn at 1:1 in web/stage.html through an orthographic
+# camera, so Sculta only supplies the physical medium — a lit pane on a desk.
+# Sculta is Z-up: the pane is wide in x, tall in z, thin in y.
+pane    = box(16.2, 0.06, 9.2)  | mat("pane", color=(0.965, 0.957, 0.929), metallic=0.0, roughness=0.55)
+bezel_l = box(0.34, 0.22, 9.6)  | align("x", "min", -8.44) | mat("bezel", color=(0.42, 0.40, 0.35), metallic=0.0, roughness=0.70)
+bezel_r = box(0.34, 0.22, 9.6)  | align("x", "max",  8.44) | mat("bezel", color=(0.42, 0.40, 0.35), metallic=0.0, roughness=0.70)
+bezel_b = box(16.9, 0.22, 0.38) | align("z", "min", -4.78) | mat("bezel", color=(0.42, 0.40, 0.35), metallic=0.0, roughness=0.70)
+bezel_t = box(16.9, 0.22, 0.38) | align("z", "max",  4.43) | mat("bezel", color=(0.42, 0.40, 0.35), metallic=0.0, roughness=0.70)
+desk    = box(24, 14, 0.36)     | align("z", "max", -5.00) | mat("desk", color=(0.20, 0.18, 0.15), metallic=0.0, roughness=0.80)
+cable   = tube([(5.2, 3.4, -5.00), (6.4, 4.7, -5.06), (8.3, 5.7, -5.14)], r=0.055) | mat("cable", color=(0.10, 0.095, 0.085), metallic=0.0, roughness=0.85)

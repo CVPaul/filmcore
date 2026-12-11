@@ -1,0 +1,5 @@
+# Risograph still, frame 0. The artwork is printed, not modelled: three spot-ink plates
+# are drawn as density maps in web/stage.html and struck through a halftone shader.
+# Sculta supplies the sheet they are printed on. Z-up: the page is thin in y, its big
+# face x-z, so the exported Y-up box faces the camera instead of lying edge-on.
+page = box(12.8, 0.03, 7.2) | mat("paper", color=(0.957, 0.933, 0.886), metallic=0, roughness=0.98)

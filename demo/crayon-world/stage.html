@@ -1,0 +1,378 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>html,body{margin:0;background:#1a1712;overflow:hidden}canvas{display:block}</style>
+<script type="importmap">
+{ "imports": {
+  "three": "/three/build/three.module.js",
+  "three/addons/": "/three/examples/jsm/"
+} }
+</script>
+</head>
+<body><canvas id="c"></canvas>
+<script type="module">
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+
+// Crayon World 3D: the world is real 3D, the picture is drawn again in wax on one
+// sheet of paper. Two invisible half-res passes (flat region colour, view normals),
+// then each region is scribbled in Canvas2D and composited onto fixed paper tooth.
+const W = 1280, H = 720, HW = 640, HH = 360;
+const p = new URLSearchParams(location.search);
+const t = Number(p.get("t") || 0);
+const set = p.get("set") || "/film/sets/hall.glb";
+
+// A box of about a dozen crayons. One dark outline colour, never black. Values come
+// from pressure and a dark-side pass, not from more hues.
+// fill = wax pressure of the base coat, hatch = scribble pressure, gap = row spacing
+// at half res, ang = hatching angle, cross = a second lighter cross-hatch.
+const RECIPES = [
+  { key: "sky",     hex: "#a9cae6", fill: 0.30, hatch: 0.24, gap: 9.5, ang: 62, cross: true,  dark: false, paper: false },
+  { key: "white",   hex: "#faf7ee", fill: 0.00, hatch: 0.00, gap: 8,   ang: 72, cross: false, dark: false, paper: true  },
+  { key: "cream",   hex: "#f4e3b8", fill: 0.58, hatch: 0.30, gap: 6.5, ang: 74, cross: false, dark: true,  paper: false },
+  { key: "grass",   hex: "#7fae4e", fill: 0.52, hatch: 0.42, gap: 7,   ang: 15, cross: true,  dark: true,  paper: false },
+  { key: "olive",   hex: "#6f8a3c", fill: 0.58, hatch: 0.44, gap: 6.5, ang: 38, cross: true,  dark: true,  paper: false },
+  { key: "lemon",   hex: "#f2c64b", fill: 0.62, hatch: 0.38, gap: 6,   ang: 52, cross: false, dark: true,  paper: false },
+  { key: "caramel", hex: "#c98a4b", fill: 0.62, hatch: 0.42, gap: 6,   ang: 30, cross: false, dark: true,  paper: false },
+  { key: "earth",   hex: "#d9b98a", fill: 0.44, hatch: 0.30, gap: 8,   ang: 7,  cross: true,  dark: true,  paper: false },
+  { key: "brick",   hex: "#b4573f", fill: 0.64, hatch: 0.46, gap: 6,   ang: 66, cross: false, dark: true,  paper: false },
+  { key: "rose",    hex: "#e0505e", fill: 0.68, hatch: 0.40, gap: 5,   ang: 44, cross: false, dark: true,  paper: false },
+  { key: "plum",    hex: "#7a4b78", fill: 0.64, hatch: 0.42, gap: 6,   ang: 58, cross: false, dark: true,  paper: false },
+];
+const RIDX = new Map(RECIPES.map((r, i) => [r.key, i]));
+const INK = "#3b2e63";
+const SKY = RECIPES[RIDX.get("sky")].hex;
+
+// paper, drawn once: warm stock, tooth, fibres, vignette
+const paper = document.createElement("canvas");
+paper.width = W; paper.height = H;
+const pctx = paper.getContext("2d");
+function mulberry32(a) { return function () { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+pctx.fillStyle = "#f4ecd9"; pctx.fillRect(0, 0, W, H);
+{
+  const img = pctx.getImageData(0, 0, W, H), d = img.data, rnd = mulberry32(7);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const i = (y * W + x) * 4;
+    // tooth: fine grain + a slow mottle so the sheet has body
+    const grain = (rnd() - 0.5) * 15 + Math.sin(x * 0.011 + 1.7) * Math.sin(y * 0.013) * 4;
+    d[i] = Math.min(255, d[i] + grain);
+    d[i + 1] = Math.min(255, d[i + 1] + grain);
+    d[i + 2] = Math.min(255, d[i + 2] + grain * 0.85);
+  }
+  pctx.putImageData(img, 0, 0);
+}
+{
+  const rnd = mulberry32(11);
+  pctx.strokeStyle = "rgba(120,92,58,0.05)"; pctx.lineWidth = 0.7;
+  for (let k = 0; k < 900; k++) {
+    const x = rnd() * W, y = rnd() * H, a = rnd() * Math.PI;
+    pctx.beginPath(); pctx.moveTo(x, y); pctx.lineTo(x + Math.cos(a) * 7, y + Math.sin(a) * 7); pctx.stroke();
+  }
+}
+{
+  const g = pctx.createRadialGradient(W / 2, H * 0.48, H * 0.34, W / 2, H * 0.48, H * 0.86);
+  g.addColorStop(0, "rgba(255,255,255,0)");
+  g.addColorStop(1, "rgba(74,50,28,0.16)");
+  pctx.fillStyle = g; pctx.fillRect(0, 0, W, H);
+}
+
+const renderer = new THREE.WebGLRenderer({ antialias: false, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1);
+renderer.setSize(HW, HH, false);
+renderer.toneMapping = THREE.NoToneMapping;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+const scene = new THREE.Scene();
+// The camera is someone standing on the path at eye height looking into the village.
+// Sculta is Z-up and its glTF export is Y-up: (x, y_sculta, -z?) -> (x, z, -y).
+const camera = new THREE.PerspectiveCamera(55, W / H, 0.1, 300);
+camera.position.set(0, 1.55, 12);
+camera.lookAt(0, 2.35, -4);
+
+const rtID = new THREE.WebGLRenderTarget(HW, HH);
+const rtN = new THREE.WebGLRenderTarget(HW, HH);
+const idMat = RECIPES.map((r) => new THREE.MeshBasicMaterial({ color: new THREE.Color(r.hex), toneMapped: false, fog: false }));
+const flatLookup = RECIPES.map((r) => new THREE.Color(r.hex));       // linear, as the RT stores it
+const normalMat = new THREE.MeshNormalMaterial();
+
+new GLTFLoader().load(set, (gltf) => {
+  const stage = gltf.scene;
+  const used = new Uint8Array(RECIPES.length);
+  const unknown = [];
+  stage.traverse((o) => {
+    if (!o.isMesh) return;
+    const name = (o.material && o.material.name || "").toLowerCase();
+    let k = RIDX.get(name);
+    if (k === undefined) {
+      // fall back to the nearest crayon by hue/value
+      const c = o.material && o.material.color ? o.material.color : new THREE.Color(0.5, 0.5, 0.5);
+      let best = 1e9;
+      for (let i = 0; i < flatLookup.length; i++) {
+        const d = (c.r - flatLookup[i].r) ** 2 + (c.g - flatLookup[i].g) ** 2 + (c.b - flatLookup[i].b) ** 2;
+        if (d < best) { best = d; k = i; }
+      }
+      unknown.push(name || "(unnamed)");
+    }
+    o.material = idMat[k];
+    o.castShadow = o.receiveShadow = false;
+    used[k] = 1;
+  });
+  used[RIDX.get("sky")] = 1;
+  scene.add(stage);
+
+  // pass 1: flat region colour (the drawing recipe for every pixel)
+  scene.background = new THREE.Color(SKY);
+  renderer.setRenderTarget(rtID);
+  renderer.render(scene, camera);
+  const idBuf = new Uint8Array(HW * HH * 4);
+  renderer.readRenderTargetPixels(rtID, 0, 0, HW, HH, idBuf);
+
+  // pass 2: view-space normal, so value can be a dark-side pass rather than a ramp
+  scene.background = null;
+  scene.overrideMaterial = normalMat;
+  renderer.setRenderTarget(rtN);
+  renderer.render(scene, camera);
+  const nBuf = new Uint8Array(HW * HH * 4);
+  renderer.readRenderTargetPixels(rtN, 0, 0, HW, HH, nBuf);
+  scene.overrideMaterial = null;
+  renderer.setRenderTarget(null);
+
+  // --- read the two invisible passes into pixel maps ---
+  const N = HW * HH;
+  const rid = new Uint8Array(N);
+  const shade = new Float32Array(N);
+  const nx = new Float32Array(N), ny = new Float32Array(N), nz = new Float32Array(N);
+  const Lx = -0.50, Ly = 0.58, Lz = 0.64;          // key from upper camera-left
+  const plane = [0, 0, 0];
+  for (let y = 0; y < HH; y++) {
+    for (let x = 0; x < HW; x++) {
+      const i = y * HW + x;
+      const j = ((HH - 1 - y) * HW + x) * 4;       // readPixels is bottom-up
+      const r = idBuf[j] / 255, g = idBuf[j + 1] / 255, b = idBuf[j + 2] / 255;
+      let best = 1e9, bk = 0;
+      for (let k = 0; k < flatLookup.length; k++) {
+        const c = flatLookup[k];
+        // RT is in the working (linear) space; materials were set from sRGB hex
+        const d = (r - c.r) ** 2 + (g - c.g) ** 2 + (b - c.b) ** 2;
+        if (d < best) { best = d; bk = k; }
+      }
+      rid[i] = bk;
+      const vx = nBuf[j] / 127.5 - 1, vy = nBuf[j + 1] / 127.5 - 1, vz = nBuf[j + 2] / 127.5 - 1;
+      const len = Math.hypot(vx, vy, vz) || 1;
+      nx[i] = vx / len; ny[i] = vy / len; nz[i] = vz / len;
+      shade[i] = (nx[i] * Lx + ny[i] * Ly + nz[i] * Lz) / Math.hypot(Lx, Ly, Lz);
+    }
+  }
+
+  // --- masks: one per recipe, plus a dark-side mask; region edges for outlines ---
+  const maskCanvases = [], maskCtxs = [], darkCanvases = [], darkCtxs = [], darkHas = [];
+  for (let k = 0; k < RECIPES.length; k++) {
+    if (!used[k]) { maskCanvases.push(null); maskCtxs.push(null); darkCanvases.push(null); darkCtxs.push(null); darkHas.push(false); continue; }
+    const mk = () => { const c = document.createElement("canvas"); c.width = HW; c.height = HH; return c; };
+    const mc = mk(), dc = mk();
+    const mi = mc.getContext("2d").createImageData(HW, HH), di = dc.getContext("2d").createImageData(HW, HH);
+    maskCanvases.push(mc); maskCtxs.push(mc.getContext("2d"));
+    darkCanvases.push(dc); darkCtxs.push(dc.getContext("2d"));
+    maskCtxs[k].putImageData(mi, 0, 0); darkCtxs[k].putImageData(di, 0, 0);
+  }
+  const maskImg = maskCanvases.map((c, k) => c ? maskCtxs[k].getImageData(0, 0, HW, HH) : null);
+  const darkImg = darkCanvases.map((c, k) => c ? darkCtxs[k].getImageData(0, 0, HW, HH) : null);
+  const edgeC = document.createElement("canvas"); edgeC.width = HW; edgeC.height = HH;
+  const edgeCtx = edgeC.getContext("2d");
+  const edgeImg = edgeCtx.createImageData(HW, HH);
+
+  for (let i = 0; i < N; i++) {
+    const k = rid[i];
+    if (maskImg[k]) {
+      const d = maskImg[k].data;
+      d[i * 4] = d[i * 4 + 1] = d[i * 4 + 2] = 255; d[i * 4 + 3] = 255;
+      if (RECIPES[k].dark && shade[i] < 0.13) {
+        const e = darkImg[k].data;
+        e[i * 4] = e[i * 4 + 1] = e[i * 4 + 2] = 255; e[i * 4 + 3] = 255;
+        darkHas[k] = true;
+      }
+    }
+  }
+  for (let y = 2; y < HH - 2; y++) {
+    for (let x = 2; x < HW - 2; x++) {
+      const i = y * HW + x;
+      let edge = 0;
+      for (const j of [i + 1, i + HW]) {
+        if (rid[i] !== rid[j]) edge = 1;
+        else {
+          const dot = nx[i] * nx[j] + ny[i] * ny[j] + nz[i] * nz[j];
+          if (dot < 0.72) edge = 1;                        // a box crease, not a sphere terminator
+        }
+        if (edge) break;
+      }
+      if (edge) {
+        const o = i * 4;
+        edgeImg.data[o] = edgeImg.data[o + 1] = edgeImg.data[o + 2] = 255;
+        // wax pressure is not constant: the line thins, skips, comes back
+        const n = Math.sin(x * 0.23 + y * 0.71) * Math.sin(x * 0.047 - y * 0.13);
+        let a = 178 + n * 52;
+        if (((x * 31 + y * 17) % 97) < 6) a = 55;
+        edgeImg.data[o + 3] = a;
+      }
+    }
+  }
+  maskImg.forEach((im, k) => im && maskCtxs[k].putImageData(im, 0, 0));
+  darkImg.forEach((im, k) => im && darkCtxs[k].putImageData(im, 0, 0));
+  edgeCtx.putImageData(edgeImg, 0, 0);
+  edgeCtx.globalCompositeOperation = "source-in";
+  edgeCtx.fillStyle = INK;
+  edgeCtx.fillRect(0, 0, HW, HH);
+  edgeCtx.globalCompositeOperation = "source-over";
+
+  // --- crayon strokes: bowed, leaning rows, skipped rows, long rows broken up ---
+  const out = document.createElement("canvas"); out.width = W; out.height = H;
+  const ctx = out.getContext("2d");
+  ctx.drawImage(paper, 0, 0);
+
+  function darken(hex, f) {
+    const n = parseInt(hex.slice(1), 16);
+    const r = Math.min(255, ((n >> 16) & 255) * f), g = Math.min(255, ((n >> 8) & 255) * f), b = Math.min(255, (n & 255) * f);
+    return `rgb(${r | 0},${g | 0},${b | 0})`;
+  }
+
+  function scribble(c, rec, rng, alpha, gap, width, ang, scale) {
+    c.save();
+    c.translate(HW / 2, HH / 2);
+    c.rotate(ang * Math.PI / 180);
+    const R = Math.hypot(HW, HH) * 0.62;
+    c.lineCap = "round";
+    c.lineWidth = width;
+    c.strokeStyle = darken(rec.hex, 0.78);
+    for (let y = -R; y < R; y += gap * (0.7 + rng() * 0.65)) {
+      if (rng() < 0.16) continue;                          // a skipped row
+      const lean = (rng() - 0.5) * 0.10;                   // rows lean, they are not ruled
+      let x = -R;
+      while (x < R) {
+        const len = (26 + rng() * 92) * scale;
+        const gpx = 5 + rng() * 30;
+        const x1 = Math.min(R, x + len);
+        const y0 = y + (rng() - 0.5) * 1.8;
+        const y1 = y0 + len * lean + (rng() - 0.5) * 2.4;
+        const bow = (rng() - 0.5) * 7;
+        c.globalAlpha = alpha * (0.55 + rng() * 0.65);
+        c.beginPath();
+        c.moveTo(x, y0);
+        c.quadraticCurveTo((x + x1) / 2, (y0 + y1) / 2 + bow, x1, y1);
+        c.stroke();
+        x = x1 - rng() * 7 + gpx;                          // a little overlap
+      }
+    }
+    c.restore();
+  }
+
+  const ORDER = ["sky", "olive", "grass", "earth", "cream", "caramel", "white", "lemon", "brick", "plum", "rose"];
+  const layer = document.createElement("canvas"); layer.width = HW; layer.height = HH;
+  const lctx = layer.getContext("2d");
+  const wax = document.createElement("canvas"); wax.width = HW; wax.height = HH;
+  const wctx = wax.getContext("2d");
+
+  for (const key of ORDER) {
+    const k = RIDX.get(key), rec = RECIPES[k];
+    if (!maskCanvases[k] || rec.paper) continue;
+    const rng = mulberry32(101 + k * 977);
+    lctx.clearRect(0, 0, HW, HH);
+    // base wax coat, unevenly pressed
+    lctx.globalAlpha = rec.fill;
+    lctx.fillStyle = rec.hex;
+    lctx.fillRect(0, 0, HW, HH);
+    lctx.globalAlpha = 1;
+    scribble(lctx, rec, rng, rec.hatch, rec.gap, 1.55, rec.ang, 1);
+    if (rec.cross) scribble(lctx, rec, rng, rec.hatch * 0.62, rec.gap * 1.5, 1.1, rec.ang + 78, 1.15);
+
+    // dark side: a second, denser pass, only where the normal turns away from the key
+    if (rec.dark && darkHas[k]) {
+      wctx.clearRect(0, 0, HW, HH);
+      wctx.globalAlpha = 0.34; wctx.fillStyle = rec.hex; wctx.fillRect(0, 0, HW, HH); wctx.globalAlpha = 1;
+      scribble(wctx, rec, mulberry32(31 + k), rec.hatch * 1.0, rec.gap * 0.58, 1.6, rec.ang + 6, 0.9);
+      wctx.globalCompositeOperation = "destination-in";
+      wctx.drawImage(darkCanvases[k], 0, 0);
+      wctx.globalCompositeOperation = "source-over";
+      lctx.drawImage(wax, 0, 0);
+    }
+
+    // clip to the region; the smoothing on upscale lets wax spill a little past the line
+    lctx.globalCompositeOperation = "destination-in";
+    lctx.drawImage(maskCanvases[k], 0, 0);
+    lctx.globalCompositeOperation = "source-over";
+    ctx.globalCompositeOperation = "multiply";
+    ctx.drawImage(layer, 0, 0, W, H);
+    ctx.globalCompositeOperation = "source-over";
+  }
+
+  // One outline colour for everything; never drawn along the frame edge.
+  // The ink is pulled in short horizontal bands so long straights wobble like a hand.
+  function inkPass(alpha, phase) {
+    const band = 16;
+    ctx.globalAlpha = alpha;
+    for (let y0 = 0; y0 < HH; y0 += band) {
+      const h = Math.min(band, HH - y0);
+      const off = Math.sin((y0 + phase) * 0.075) * 1.15 + Math.sin((y0 + phase) * 0.21) * 0.45;
+      ctx.drawImage(edgeC, 0, y0, HW, h, off, y0 * 2, W, h * 2);
+    }
+  }
+  inkPass(0.84, 0);
+  inkPass(0.24, 40);
+  ctx.globalAlpha = 1;
+
+  // far birds are too small to trace: 2D doodles at their projected positions
+  const rndB = mulberry32(5);
+  const birds = [[-5.4, 7.2, -26], [-3.2, 8.0, -26], [2.6, 7.6, -26]];
+  ctx.strokeStyle = INK; ctx.lineWidth = 1.8; ctx.lineCap = "round";
+  for (const b of birds) {
+    const v = new THREE.Vector3(b[0], b[1], b[2]).project(camera);
+    const x = (v.x * 0.5 + 0.5) * W, y = (-v.y * 0.5 + 0.5) * H;
+    if (x < 0 || x > W || y < 0 || y > H) continue;
+    const s = 9 + rndB() * 5;
+    ctx.globalAlpha = 0.75;
+    ctx.beginPath();
+    ctx.moveTo(x - s, y);
+    ctx.quadraticCurveTo(x - s * 0.45, y - s * 0.55, x, y);
+    ctx.quadraticCurveTo(x + s * 0.45, y - s * 0.55, x + s, y);
+    ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+
+  // tooth over everything: wax sits in the paper, it does not replace it
+  const tooth = document.createElement("canvas"); tooth.width = W; tooth.height = H;
+  const tctx = tooth.getContext("2d");
+  const ti = tctx.createImageData(W, H), td = ti.data, rndT = mulberry32(23);
+  for (let i = 0; i < td.length; i += 4) {
+    const v = 238 + rndT() * 17;
+    td[i] = v; td[i + 1] = v; td[i + 2] = v; td[i + 3] = 255;
+  }
+  tctx.putImageData(ti, 0, 0);
+  ctx.globalCompositeOperation = "multiply";
+  ctx.globalAlpha = 0.55;
+  ctx.drawImage(tooth, 0, 0);
+  ctx.globalCompositeOperation = "source-over";
+  ctx.globalAlpha = 1;
+
+  // The frame as a data URL: the compositor is the source of truth, not a screenshot.
+  const url = out.toDataURL("image/png");
+  out.id = "picture";
+  document.body.appendChild(out);
+  const div = document.createElement("div");
+  div.id = "frame";
+  div.textContent = url;
+  document.body.appendChild(div);
+
+  const pixels = ctx.getImageData(0, 0, W, H).data;
+  let sum = 0, clip = 0, dark = 0;
+  for (let i = 0; i < pixels.length; i += 4) {
+    const lum = (0.2126 * pixels[i] + 0.7152 * pixels[i + 1] + 0.0722 * pixels[i + 2]) / 255;
+    sum += lum;
+    if (pixels[i] > 250 && pixels[i + 1] > 250 && pixels[i + 2] > 250) clip += 1;
+    if (lum < 8 / 255) dark += 1;
+  }
+  const n = W * H;
+  document.title = `t=${t} mean:${(sum / n).toFixed(4)} clip:${(clip / n).toFixed(4)} dark:${(dark / n).toFixed(4)} unknown:${unknown.length}`;
+  if (unknown.length) console.log("unmapped materials:", [...new Set(unknown)].join(", "));
+}, undefined, (err) => {
+  document.title = "LOAD FAILED: " + err.message;
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${err.message}</pre>`);
+});
+</script></body></html>

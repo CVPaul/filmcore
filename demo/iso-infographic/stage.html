@@ -1,0 +1,380 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>html,body{margin:0;background:#F3ECDD;overflow:hidden}canvas{display:block}</style>
+</head>
+<body><canvas id="c" width="1280" height="720"></canvas>
+<script type="module">
+// ---------------------------------------------------------------------------
+// Isometric Infographic, frame 0. A cutaway board of one city lot: rain is
+// caught on a flat roof, stored in a buried cistern, then fed to a planter by a
+// drip line. The style is a true 30-degree parallel projection with three fixed
+// tones per face, so the whole frame is drawn 1:1 in Canvas2D (no textures, no
+// image assets). The pipe declares the same board, strata, tank and house in
+// Sculta; this file is the picture, the pipe is the set it describes.
+//
+// Projection: sx = (x-y)*cos30*k, sy = ((x+y)/2 - z)*k. x runs down-right,
+// y down-left, z up. Painter depth = x+y+z. Top faces are the light tone,
+// the +y face (left) is mid, the +x face (right) is dark; dark is mixed toward
+// cool #231A2C so shadow sits slightly blue.
+// ---------------------------------------------------------------------------
+window.addEventListener("error", (e) => {
+  document.title = "JS ERROR: " + (e.message || e.error);
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${e.message}</pre>`);
+});
+
+const W = 1280, H = 720, S = 2, TAU = Math.PI * 2;
+const t = Number(new URLSearchParams(location.search).get("t") || 0);
+
+const PAPER = "#F3ECDD", CARD = "#FBF6EA", INK = "#241B2F", MUT = "#8E8677";
+const WATER = "#3F7FB0", TEAL = "#2E9B8C", SAGE = "#8CA678", CLAY = "#C8794F";
+const MUST = "#D9A33C", STONE = "#E6DFC9", SOIL = "#6B5138";
+const SANS = '"Jost","Century Gothic","Futura","Segoe UI",sans-serif';
+const HAN = '"Microsoft YaHei","Noto Sans SC",sans-serif';
+
+const cv = document.createElement("canvas");
+cv.width = W * S; cv.height = H * S;
+const g = cv.getContext("2d");
+g.scale(S, S);
+
+// --- three-tone generator ---------------------------------------------------
+const hx = (h) => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)];
+const rgb = (a) => `rgb(${a.map((v) => Math.round(v)).join(",")})`;
+function mix(a, b, k) {
+  const A = hx(a), B = hx(b);
+  return rgb(A.map((v, i) => v + (B[i] - v) * k));
+}
+const TC = {};
+function tone(base) {
+  if (!TC[base]) TC[base] = { top: mix(base, "#FFF3E2", 0.20), mid: base, dark: mix(base, "#231A2C", 0.24) };
+  return TC[base];
+}
+
+// --- projection and queues --------------------------------------------------
+const K = 30, COS = Math.cos(Math.PI / 6), OX = 588, OY = 175;
+const P = (x, y, z) => [OX + (x - y) * COS * K, OY + ((x + y) * 0.5 - z) * K];
+
+function path(pts) {
+  g.beginPath(); g.moveTo(pts[0][0], pts[0][1]);
+  for (let i = 1; i < pts.length; i++) g.lineTo(pts[i][0], pts[i][1]);
+}
+function poly(pts, fill) { path(pts); g.closePath(); if (fill) { g.fillStyle = fill; g.fill(); } }
+function strokePoly(pts, color, lw, dash) {
+  g.save(); if (dash) g.setLineDash(dash);
+  g.strokeStyle = color; g.lineWidth = lw; g.lineJoin = "round";
+  path(pts); g.closePath(); g.stroke(); g.restore();
+}
+function disc(x, y, r, fill, stroke, lw) {
+  g.beginPath(); g.arc(x, y, r, 0, TAU);
+  if (fill) { g.fillStyle = fill; g.fill(); }
+  if (stroke) { g.strokeStyle = stroke; g.lineWidth = lw || 1.5; g.stroke(); }
+}
+function box3(x, y, z, w, d, h, base) {
+  const c = tone(base);
+  poly([P(x, y + d, z), P(x + w, y + d, z), P(x + w, y + d, z + h), P(x, y + d, z + h)], c.mid);
+  poly([P(x + w, y, z), P(x + w, y + d, z), P(x + w, y + d, z + h), P(x + w, y, z + h)], c.dark);
+  poly([P(x, y, z + h), P(x + w, y, z + h), P(x + w, y + d, z + h), P(x, y + d, z + h)], c.top);
+}
+// A section face gets a fine 45-degree ink hatch, the mark of a cutaway.
+function hatch(pts, spacing = 9) {
+  g.save(); path(pts); g.closePath(); g.clip();
+  let minx = 1e9, miny = 1e9, maxx = -1e9, maxy = -1e9;
+  for (const [x, y] of pts) { minx = Math.min(minx, x); miny = Math.min(miny, y); maxx = Math.max(maxx, x); maxy = Math.max(maxy, y); }
+  g.strokeStyle = "rgba(36,27,47,0.20)"; g.lineWidth = 1;
+  for (let c = minx - maxy; c <= maxx - miny; c += spacing) {
+    g.beginPath(); g.moveTo(c + miny, miny); g.lineTo(c + maxy, maxy); g.stroke();
+  }
+  g.restore();
+}
+
+// ===========================================================================
+// 1. Pale ground, faint isometric dot lattice, soft shadow under the board.
+// ===========================================================================
+g.fillStyle = PAPER; g.fillRect(0, 0, W, H);
+for (let x = -16; x <= 32; x += 0.8) {
+  for (let y = -16; y <= 30; y += 0.8) {
+    const [sx, sy] = P(x, y, -2.3);
+    if (sx > -4 && sx < W + 4 && sy > -4 && sy < H + 4) disc(sx, sy, 0.85, "rgba(36,27,47,0.055)");
+  }
+}
+g.save();
+g.filter = "blur(18px)";
+g.fillStyle = "rgba(36,27,47,0.15)";
+poly([P(0.45, 0.45, -1.30), P(13.45, 0.45, -1.30), P(13.45, 9.45, -1.30), P(0.45, 9.45, -1.30)]);
+g.fill(); g.restore();
+
+// ===========================================================================
+// 2. The floating board: strata on its two near faces, top cut open for the pit.
+// ===========================================================================
+const PX0 = 4.2, PX1 = 8.0, PY0 = 5.2, PY1 = 8.2;
+const BANDS = [
+  [-1.10, -0.62, "#6C6860"],   // bedrock
+  [-0.62, -0.34, "#7B6751"],   // clay
+  [-0.34, -0.10, "#55788C"],   // water table
+  [-0.10, 0.00, "#6B5138"],    // topsoil
+];
+for (const [lo, hi, c] of BANDS) {
+  poly([P(0, 9, lo), P(13, 9, lo), P(13, 9, hi), P(0, 9, hi)], c);
+  poly([P(13, 0, lo), P(13, 9, lo), P(13, 9, hi), P(13, 0, hi)], mix(c, "#231A2C", 0.08));
+}
+const topC = mix(STONE, "#FFF3E2", 0.20);
+function topQuad(x0, y0, x1, y1) {
+  poly([P(x0, y0, 0), P(x1, y0, 0), P(x1, y1, 0), P(x0, y1, 0)], topC);
+}
+topQuad(0, 0, 13, PY0);
+topQuad(0, PY0, PX0, PY1);
+topQuad(PX1, PY0, 13, PY1);
+topQuad(0, PY1, 13, 9);
+
+// ===========================================================================
+// 3. The cutaway: pit walls and floor, hatched; then the cistern inside.
+// ===========================================================================
+poly([P(PX0, PY0, -0.95), P(PX1, PY0, -0.95), P(PX1, PY1, -0.95), P(PX0, PY1, -0.95)], "#4A3D2E");
+const PITBANDS = [[-0.95, -0.62, "#5C5851"], [-0.62, -0.34, "#6B5A46"], [-0.34, -0.10, "#4C6A7D"], [-0.10, 0, "#5E4832"]];
+for (const [lo, hi, c] of PITBANDS) {
+  poly([P(PX0, PY0, lo), P(PX0, PY1, lo), P(PX0, PY1, hi), P(PX0, PY0, hi)], c);
+  poly([P(PX0, PY0, lo), P(PX1, PY0, lo), P(PX1, PY0, hi), P(PX0, PY0, hi)], mix(c, "#231A2C", 0.10));
+}
+hatch([P(PX0, PY0, -0.95), P(PX0, PY1, -0.95), P(PX0, PY1, 0), P(PX0, PY0, 0)], 7);
+hatch([P(PX0, PY0, -0.95), P(PX1, PY0, -0.95), P(PX1, PY0, 0), P(PX0, PY0, 0)], 7);
+strokePoly([P(PX0, PY0, 0.01), P(PX1, PY0, 0.01), P(PX1, PY1, 0.01), P(PX0, PY1, 0.01)],
+  "rgba(36,27,47,0.55)", 1.4, [6, 5]);
+
+// cistern: teal shell, water level shown on both near faces, hatch lid, vent.
+box3(4.7, 5.7, -0.92, 2.7, 1.9, 0.74, TEAL);
+poly([P(4.7, 7.6, -0.92), P(7.4, 7.6, -0.92), P(7.4, 7.6, -0.38), P(4.7, 7.6, -0.38)], WATER);
+poly([P(7.4, 5.7, -0.92), P(7.4, 7.6, -0.92), P(7.4, 7.6, -0.38), P(7.4, 5.7, -0.38)], mix(WATER, "#231A2C", 0.10));
+g.strokeStyle = "rgba(36,27,47,0.68)"; g.lineWidth = 1.3; g.beginPath();
+for (let i = 0; i <= 24; i++) {
+  const x = 4.7 + (2.7 * i) / 24, z = -0.38 + 0.045 * Math.sin((x - 4.7) * 8.5);
+  const [sx, sy] = P(x, 7.61, z);
+  if (i === 0) g.moveTo(sx, sy); else g.lineTo(sx, sy);
+}
+g.stroke();
+for (let z = -0.85; z <= -0.40; z += 0.10) {
+  const a = P(7.41, 5.85, z), b = P(7.41, 6.20, z);
+  g.strokeStyle = "rgba(251,246,234,0.65)"; g.lineWidth = 1;
+  g.beginPath(); g.moveTo(a[0], a[1]); g.lineTo(b[0], b[1]); g.stroke();
+}
+const lid = [P(5.55, 6.35, -0.17), P(6.25, 6.35, -0.17), P(6.25, 6.90, -0.17), P(5.55, 6.90, -0.17)];
+poly(lid, mix(TEAL, "#231A2C", 0.18)); strokePoly(lid, INK, 1.2);
+box3(6.85, 6.20, -0.18, 0.14, 0.14, 0.52, TEAL);
+
+// ===========================================================================
+// 4. Objects on the board, as ordered composites, painter-sorted by x+y+z.
+// ===========================================================================
+function drawHouse() {
+  box3(1.2, 1.2, 0, 3.8, 3.0, 2.5, CLAY);
+  const z = 2.51;
+  const plate = [P(1.48, 1.48, z), P(4.72, 1.48, z), P(4.72, 3.92, z), P(1.48, 3.92, z)];
+  poly(plate, mix(WATER, "#FFF3E2", 0.58));
+  strokePoly(plate, "rgba(36,27,47,0.65)", 1.4, [6, 5]);
+  // door and knob on the +y face
+  const door = [P(2.35, 4.21, 0), P(3.18, 4.21, 0), P(3.18, 4.21, 1.05), P(2.35, 4.21, 1.05)];
+  poly(door, "#2E2438");
+  const knob = P(3.03, 4.22, 0.56); disc(knob[0], knob[1], 1.5, MUST);
+  // window on the +y (warm) face
+  const w1 = [P(3.42, 4.21, 1.38), P(4.60, 4.21, 1.38), P(4.60, 4.21, 2.02), P(3.42, 4.21, 2.02)];
+  poly(w1, CARD); strokePoly(w1, INK, 1.4);
+  const mv = P(4.01, 4.215, 1.38), mv2 = P(4.01, 4.215, 2.02);
+  const mh = P(3.42, 4.215, 1.70), mh2 = P(4.60, 4.215, 1.70);
+  g.strokeStyle = INK; g.lineWidth = 1.1;
+  g.beginPath(); g.moveTo(mv[0], mv[1]); g.lineTo(mv2[0], mv2[1]); g.stroke();
+  g.beginPath(); g.moveTo(mh[0], mh[1]); g.lineTo(mh2[0], mh2[1]); g.stroke();
+  // window on the +x (cool) face
+  const w2 = [P(5.01, 2.55, 1.38), P(5.01, 3.55, 1.38), P(5.01, 3.55, 2.00), P(5.01, 2.55, 2.00)];
+  poly(w2, CARD); strokePoly(w2, INK, 1.4);
+  const mv3 = P(5.015, 3.05, 1.38), mv4 = P(5.015, 3.05, 2.00);
+  g.beginPath(); g.moveTo(mv3[0], mv3[1]); g.lineTo(mv4[0], mv4[1]); g.stroke();
+  // roof vent
+  box3(4.35, 1.40, 2.50, 0.20, 0.20, 0.62, CLAY);
+}
+function drawGarden() {
+  box3(8.6, 1.4, 0, 3.6, 3.2, 0.18, SAGE);
+  box3(9.00, 1.85, 0.18, 0.55, 0.50, 0.50, SAGE);
+  box3(9.90, 2.55, 0.18, 0.70, 0.65, 0.70, SAGE);
+  box3(11.25, 1.85, 0.18, 0.50, 0.50, 0.45, SAGE);
+  box3(11.35, 3.30, 0.18, 0.14, 0.14, 1.05, "#7A6248");
+  box3(10.95, 2.95, 1.05, 0.85, 0.85, 0.55, SAGE);
+}
+function drawPerson() {
+  const [px, py] = P(3.55, 4.85, 0);
+  g.fillStyle = "rgba(36,27,47,0.10)";
+  g.beginPath(); g.ellipse(px, py, 7, 3.2, 0, 0, TAU); g.fill();
+  const bm = "#E6D9C0", bd = mix("#E6D9C0", "#231A2C", 0.38);
+  poly([[px, py - 10], [px - 4.2, py - 10], [px - 3.0, py - 22], [px, py - 22]], bm);
+  poly([[px, py - 10], [px + 4.2, py - 10], [px + 3.0, py - 22], [px, py - 22]], bd);
+  g.strokeStyle = bm; g.lineWidth = 2.6; g.lineCap = "round";
+  g.beginPath(); g.moveTo(px + 2, py - 20); g.lineTo(px + 9, py - 14); g.stroke();
+  disc(px, py - 25.4, 3.9, "#E3B98F");
+  poly([[px - 3.6, py - 27.4], [px + 3.6, py - 27.4], [px + 2.9, py - 30.2], [px - 2.9, py - 30.2]], MUST);
+}
+const items = [
+  { d: 1.2 + 3.8 / 2 + 1.2 + 3.0 / 2 + 2.5 / 2, draw: drawHouse },
+  { d: 3.55 + 4.85 + 0.5, draw: drawPerson },
+  { d: 5.00 + 4.35 + 0.3, draw: () => box3(5.00, 4.35, 0, 0.50, 0.50, 0.55, MUST) },
+  { d: 8.6 + 3.6 / 2 + 1.4 + 3.2 / 2 + 0.9, draw: drawGarden },
+];
+items.sort((a, b) => a.d - b.d).forEach((it) => it.draw());
+
+// ===========================================================================
+// 5. The route line: roof -> downpipe -> cistern -> drip line -> planter.
+// ===========================================================================
+function route(pts) {
+  const s = pts.map((p) => P(p[0], p[1], p[2]));
+  g.lineCap = "round"; g.lineJoin = "round";
+  g.strokeStyle = INK; g.lineWidth = 6.2; path(s); g.stroke();
+  g.strokeStyle = WATER; g.lineWidth = 3.0; path(s); g.stroke();
+}
+route([[4.72, 3.55, 2.53], [5.03, 3.55, 2.53], [5.03, 3.55, 0.06], [5.03, 5.15, 0.06], [5.60, 5.78, -0.18]]);
+route([[6.10, 5.90, -0.18], [6.95, 5.90, -0.18], [7.62, 6.02, 0.06], [8.45, 5.10, 0.06], [9.05, 4.30, 0.20], [10.20, 3.32, 0.20]]);
+for (const q of [[5.03, 3.55, 2.53], [5.03, 3.55, 0.08], [5.60, 5.78, -0.16], [6.10, 5.90, -0.16]]) {
+  const [sx, sy] = P(q[0], q[1], q[2]);
+  disc(sx, sy, 3.4, PAPER, INK, 1.4);
+}
+for (const q of [[8.45, 5.10, 0.07], [9.05, 4.30, 0.21], [9.65, 3.80, 0.21]]) {
+  const [sx, sy] = P(q[0], q[1], q[2]);
+  disc(sx, sy, 2.3, WATER);
+}
+const emit = P(10.20, 3.32, 0.21);
+disc(emit[0], emit[1], 4.2, PAPER, INK, 1.5); disc(emit[0], emit[1], 1.5, WATER);
+
+// four rain icons above the roof, draw-not-simulate
+function drop(cx, cy, s, fill) {
+  g.beginPath();
+  g.moveTo(cx, cy - s);
+  g.bezierCurveTo(cx + s * 0.62, cy - s * 0.05, cx + s * 0.52, cy + s * 0.62, cx, cy + s * 0.62);
+  g.bezierCurveTo(cx - s * 0.52, cy + s * 0.62, cx - s * 0.62, cy - s * 0.05, cx, cy - s);
+  g.closePath(); g.fillStyle = fill; g.fill();
+}
+for (const [x, y, z] of [[2.15, 1.75, 3.75], [2.95, 2.40, 4.10], [3.85, 1.70, 3.65], [4.35, 2.90, 4.20]]) {
+  const [sx, sy] = P(x, y, z);
+  g.strokeStyle = "rgba(36,27,47,0.55)"; g.lineWidth = 1.4; g.lineCap = "round";
+  g.beginPath(); g.moveTo(sx, sy - 13); g.lineTo(sx, sy - 6); g.stroke();
+  drop(sx, sy, 7, WATER);
+}
+
+// ===========================================================================
+// 6. Label pins: dot -> leader -> rule -> text. Text gets a paper-colour halo.
+// ===========================================================================
+function haloText(text, x, y, font, color, align, halo, hw) {
+  g.font = font; g.textAlign = align || "left"; g.textBaseline = "alphabetic";
+  g.lineJoin = "round"; g.lineWidth = hw || 7; g.strokeStyle = halo || PAPER;
+  g.strokeText(text, x, y);
+  g.fillStyle = color; g.fillText(text, x, y);
+}
+function capText(text, x, y, size, color, tracking, align, halo) {
+  g.font = `600 ${size}px ${SANS}`;
+  if ("letterSpacing" in g) g.letterSpacing = tracking + "px";
+  g.textAlign = align || "left"; g.lineJoin = "round";
+  g.lineWidth = 7; g.strokeStyle = halo || PAPER; g.strokeText(text, x, y);
+  g.fillStyle = color; g.fillText(text, x, y);
+  if ("letterSpacing" in g) g.letterSpacing = "0px";
+}
+function pin(n, ax, ay, ex, ey, tx, ty, dir) {
+  g.strokeStyle = INK; g.lineWidth = 1.6; g.lineCap = "round"; g.lineJoin = "round";
+  g.beginPath(); g.moveTo(ax, ay); g.lineTo(ex, ey); g.lineTo(ex + (dir === "left" ? -14 : 14), ey); g.stroke();
+  disc(ax, ay, 8.5, PAPER, INK, 1.8);
+  g.fillStyle = INK; g.font = `600 11px ${SANS}`; g.textAlign = "center"; g.textBaseline = "middle";
+  g.fillText(String(n), ax, ay + 0.5); g.textBaseline = "alphabetic";
+}
+{
+  const a = P(4.72, 3.90, 2.53);
+  pin(1, a[0], a[1], 700, 156, 724, 160, "right");
+  haloText("ROOF CATCHMENT · 46 m²", 724, 160, `600 11px ${SANS}`, INK, "left");
+}
+{
+  const a = P(4.70, 7.60, -0.18);
+  pin(2, a[0], a[1], 445, 410, 423, 414, "left");
+  haloText("STORED · 1,800 L", 423, 414, `600 12px ${SANS}`, INK, "right");
+}
+{
+  const a = P(10.80, 3.40, 0.21);
+  pin(3, a[0], a[1], 858, 446, 878, 450, "right");
+  haloText("DRIP FEED · 12 L/DAY", 878, 450, `600 11px ${SANS}`, INK, "left");
+}
+
+// ===========================================================================
+// 7. Screen furniture: key, Isotype tally, title, subtitle map label.
+// ===========================================================================
+function card(x, y, w, h) {
+  g.save(); g.fillStyle = CARD; g.strokeStyle = INK; g.lineWidth = 1.4;
+  g.beginPath();
+  if (g.roundRect) g.roundRect(x, y, w, h, 4); else g.rect(x, y, w, h);
+  g.fill(); g.stroke(); g.restore();
+}
+function chip(cx, cy, base, s) {
+  const c = tone(base);
+  poly([[cx, cy - s], [cx + s * 0.87, cy - s * 0.5], [cx, cy], [cx - s * 0.87, cy - s * 0.5]], c.top);
+  poly([[cx, cy], [cx - s * 0.87, cy - s * 0.5], [cx - s * 0.87, cy + s * 0.5], [cx, cy + s]], c.mid);
+  poly([[cx, cy], [cx + s * 0.87, cy - s * 0.5], [cx + s * 0.87, cy + s * 0.5], [cx, cy + s]], c.dark);
+}
+
+// key card
+card(1010, 64, 206, 152);
+capText("THE SYSTEM", 1026, 88, 10, INK, 2.2, "left", CARD);
+const rows = [
+  [1, WATER, "CATCH · 46 m²"],
+  [2, TEAL, "STORE · 1,800 L"],
+  [3, SAGE, "FEED · 12 L/DAY"],
+];
+rows.forEach((r, i) => {
+  const y = 116 + i * 28;
+  g.fillStyle = INK; g.font = `600 11px ${SANS}`; g.textAlign = "left"; g.fillText(String(r[0]), 1026, y);
+  chip(1048, y - 4, r[1], 6.5);
+  g.fillStyle = MUT; g.font = `500 10.5px ${SANS}`; g.fillText(r[2], 1064, y);
+});
+g.strokeStyle = "rgba(36,27,47,0.25)"; g.lineWidth = 1;
+g.beginPath(); g.moveTo(1026, 180); g.lineTo(1200, 180); g.stroke();
+capText("ONE LOT · ONE YEAR", 1026, 199, 8.5, MUT, 2.0, "left", CARD);
+
+// Isotype tally: 18 identical drops, 100 L each, so the numeral adds up.
+card(1010, 232, 206, 272);
+capText("CAPTURED IN A YEAR", 1026, 258, 10, INK, 1.9, "left", CARD);
+g.fillStyle = INK; g.font = `600 46px ${SANS}`; g.textAlign = "left"; g.fillText("1,800", 1024, 310);
+g.font = `500 20px ${SANS}`; g.fillStyle = MUT; g.fillText("L", 1156, 308);
+capText("18 STORED DROPS, 100 L EACH", 1026, 330, 8.5, MUT, 1.3, "left", CARD);
+for (let r = 0; r < 3; r++) {
+  for (let c = 0; c < 6; c++) drop(1046 + c * 29, 360 + r * 31, 12, WATER);
+}
+g.strokeStyle = "rgba(36,27,47,0.25)"; g.lineWidth = 1;
+g.beginPath(); g.moveTo(1026, 444); g.lineTo(1200, 444); g.stroke();
+g.fillStyle = INK; g.font = `500 9.5px ${SANS}`; g.textAlign = "left";
+g.fillText("1 DROP = 100 L", 1026, 463);
+capText("NOT TO SCALE", 1200, 490, 8, MUT, 1.6, "right", CARD);
+
+// title
+chip(72, 78, TEAL, 7.5);
+capText("ONE LOT, CUT OPEN", 90, 82, 9.5, MUT, 2.6);
+capText("THE RAIN LEDGER", 64, 118, 33, INK, 5);
+g.fillStyle = MUST; g.fillRect(64, 130, 58, 3);
+capText("CATCH → STORE → FEED", 64, 152, 10, MUT, 2.4);
+
+// subtitle: a map label, bottom-centre, border first then text
+card(338, 590, 604, 96);
+chip(370, 640, WATER, 10);
+haloText("一滴雨，走完三段路。", 398, 632, `600 31px ${HAN}`, INK, "left", CARD, 6);
+haloText("One drop, three stops.", 398, 661, `500 15px ${SANS}`, MUT, "left", CARD, 5);
+
+// ===========================================================================
+// 8. Export 1:1 and measure the pixels, not the opinion.
+// ===========================================================================
+const out = document.createElement("canvas");
+out.width = W; out.height = H;
+const og = out.getContext("2d", { willReadFrequently: true });
+og.drawImage(cv, 0, 0, W, H);
+const div = document.createElement("div");
+div.id = "frame";
+div.textContent = out.toDataURL("image/png");
+document.body.appendChild(div);
+
+const id = og.getImageData(0, 0, W, H).data;
+let sum = 0, clip = 0, dark = 0;
+for (let i = 0; i < id.length; i += 4) {
+  const lum = (0.2126 * id[i] + 0.7152 * id[i + 1] + 0.0722 * id[i + 2]) / 255;
+  sum += lum;
+  if (id[i] > 250 && id[i + 1] > 250 && id[i + 2] > 250) clip += 1;
+  if (lum < 8 / 255) dark += 1;
+}
+const n = W * H;
+document.title = `t=${t} mean:${(sum / n).toFixed(4)} clip:${(clip / n).toFixed(4)} dark:${(dark / n).toFixed(4)}`;
+</script></body></html>

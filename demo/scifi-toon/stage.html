@@ -1,0 +1,540 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<title>Sci-Fi Sitcom Toon</title>
+<style>html,body{margin:0;background:#123F43;overflow:hidden}canvas{display:block}</style>
+</head>
+<body><canvas id="c" width="2560" height="1440" style="width:1280px;height:720px"></canvas>
+<script>
+// ---------------------------------------------------------------------------
+// Sci-Fi Sitcom Toon, frame 0. Hand-drawn-looking 2D TV animation: near-black
+// purple outlines that boil, flat fills, one hard shadow per form, big white
+// eyes with tiny pupils, an elastic mouth, a glowing portal in a laundry
+// machine. Painted 1:1 at 1280x720 (2x supersampled), no textures, no assets.
+// Deterministic: the frame is a pure function of the seed, not the clock.
+// ---------------------------------------------------------------------------
+window.addEventListener("error", (e) => {
+  document.title = "JS ERROR: " + (e.message || e.error);
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${e.message}</pre>`);
+});
+const W = 1280, H = 720, S = 2, TAU = Math.PI * 2;
+const cv = document.getElementById("c");
+cv.width = W * S; cv.height = H * S;
+const g = cv.getContext("2d");
+g.scale(S, S);
+g.lineCap = "round"; g.lineJoin = "round";
+
+// --- palette: one world, five flat colours + line + eye white --------------
+const INK = "#1B0F22";          // slightly purple black, never pure black
+const EYE = "#FFF8EE";          // eye white, constant across worlds
+const TEAL = "#1D5A5E", TEAL_D = "#123F43", TEAL_DD = "#0B2C30";
+const SAND = "#DDA24E", SAND_D = "#B97C33", SAND_L = "#F0CFA0";
+const RUST = "#BF4A33", RUST_D = "#8C3323", RUST_DD = "#43161A";
+const CREAM = "#F4DCA8", GOLD = "#E8B455", GOLD_D = "#B57F2B";
+const SKIN = "#F2CD9B", SKIN_D = "#D8A96E";
+const GLOW = "#6FE7F2", GLOW_PALE = "#DFFBFF", GLOW_WHITE = "#F4FFFF";
+const SUB = '"Baloo 2","Arial Rounded MT Bold","Segoe UI Black","Arial Black",sans-serif';
+const MONO = '"VT323","Consolas","Courier New",monospace';
+
+// --- deterministic boil: resample at 7 px, push along the normal -----------
+function resample(pts, step) {
+  const out = [], n = pts.length;
+  for (let i = 0; i < n; i++) {
+    const a = pts[i], b = pts[(i + 1) % n];
+    const d = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    const k = Math.max(1, Math.ceil(d / step));
+    for (let j = 0; j < k; j++)
+      out.push([a[0] + (b[0] - a[0]) * j / k, a[1] + (b[1] - a[1]) * j / k]);
+  }
+  return out;
+}
+function wobble(pts, amp, seed) {
+  const n = pts.length, out = [];
+  for (let i = 0; i < n; i++) {
+    const a = pts[(i - 1 + n) % n], b = pts[(i + 1) % n], p = pts[i];
+    const tx = b[0] - a[0], ty = b[1] - a[1], L = Math.hypot(tx, ty) || 1;
+    const nx = -ty / L, ny = tx / L;
+    const v = 0.62 * Math.sin(seed * 0.71 + i * 0.23) + 0.38 * Math.sin(seed * 1.37 + i * 0.09);
+    out.push([p[0] + nx * v * amp, p[1] + ny * v * amp]);
+  }
+  return out;
+}
+let beat = 1.3;
+function pathOf(pts) {
+  const p = new Path2D();
+  p.moveTo(pts[0][0], pts[0][1]);
+  for (let i = 1; i < pts.length; i++) p.lineTo(pts[i][0], pts[i][1]);
+  p.closePath();
+  return p;
+}
+function prep(pts, amp, seed) {
+  return pathOf(wobble(resample(pts, 7), amp ?? 1.7, seed ?? (beat += 1.618)));
+}
+// fill + one hard shade clipped inside, then the boiling outline on top
+function form(pts, fill, shade, lw = 7, amp = 1.7, off = [14, 10], seed) {
+  const p = prep(pts, amp, seed);
+  g.fillStyle = fill; g.fill(p);
+  if (shade) {
+    g.save(); g.clip(p);
+    g.translate(off[0], off[1]);
+    g.fillStyle = shade; g.fill(pathOf(wobble(resample(pts, 7), amp, seed ?? beat)));
+    g.restore();
+  }
+  g.lineWidth = lw; g.strokeStyle = INK; g.stroke(p);
+  return p;
+}
+function ell(cx, cy, rx, ry, rot = 0, n = 64) {
+  const a = [];
+  for (let i = 0; i < n; i++) {
+    const t = i / n * TAU;
+    const x = Math.cos(t) * rx, y = Math.sin(t) * ry;
+    a.push([cx + x * Math.cos(rot) - y * Math.sin(rot), cy + x * Math.sin(rot) + y * Math.cos(rot)]);
+  }
+  return a;
+}
+function lumpy(cx, cy, r, seed, amp = 5, n = 56) {
+  const a = [];
+  for (let i = 0; i < n; i++) {
+    const t = i / n * TAU;
+    const rr = r + amp * Math.sin(seed * 1.7 + t * 5) + amp * 0.5 * Math.sin(seed * 0.9 + t * 9);
+    a.push([cx + Math.cos(t) * rr, cy + Math.sin(t) * rr]);
+  }
+  return a;
+}
+function rr(x, y, w, h, r) {
+  const a = [];
+  const arc = (cx, cy, a0) => {
+    for (let i = 0; i <= 5; i++) {
+      const t = a0 + i / 5 * Math.PI / 2;
+      a.push([cx + Math.cos(t) * r, cy + Math.sin(t) * r]);
+    }
+  };
+  arc(x + w - r, y + r, -Math.PI / 2);
+  arc(x + w - r, y + h - r, 0);
+  arc(x + r, y + h - r, Math.PI / 2);
+  arc(x + r, y + r, Math.PI);
+  return a;
+}
+function line(pts, lw, color = INK) {
+  g.strokeStyle = color; g.lineWidth = lw;
+  g.beginPath(); g.moveTo(pts[0][0], pts[0][1]);
+  for (let i = 1; i < pts.length; i++) g.lineTo(pts[i][0], pts[i][1]);
+  g.stroke();
+}
+function clipInside(pts, draw) {
+  const p = pathOf(pts);
+  g.save(); g.clip(p); draw(); g.restore();
+}
+function star(cx, cy, r, color) {
+  g.fillStyle = color; g.beginPath();
+  for (let i = 0; i < 8; i++) {
+    const t = -Math.PI / 2 + i / 8 * TAU;
+    const rad = i % 2 === 0 ? r : r * 0.32;
+    const x = cx + Math.cos(t) * rad, y = cy + Math.sin(t) * rad;
+    i ? g.lineTo(x, y) : g.moveTo(x, y);
+  }
+  g.closePath(); g.fill();
+}
+
+// ===========================================================================
+// 1. Room: flat colour bands, hard shadow shapes, no gradients anywhere.
+// ===========================================================================
+g.fillStyle = TEAL; g.fillRect(0, 0, W, 472);
+g.fillStyle = TEAL_D; g.fillRect(0, 0, W, 54);            // ceiling band
+g.fillStyle = TEAL_DD; g.fillRect(842, 0, W - 842, 472);   // shadow behind the machine
+g.fillStyle = TEAL_DD; g.fillRect(0, 380, W, 72);          // wainscot, flat band
+line([[0, 54], [W, 54]], 5);
+line([[0, 380], [W, 380]], 4);
+g.fillStyle = SAND; g.fillRect(0, 472, W, H - 472);        // floor
+g.fillStyle = SAND_D; g.fillRect(0, 472, W, 12);
+g.fillStyle = TEAL_D; g.fillRect(0, 452, W, 20);           // skirting
+line([[0, 452], [W, 452]], 5);
+line([[0, 472], [W, 472]], 5);
+// floor shadows: flat, no outline
+g.fillStyle = SAND_D; g.beginPath(); g.ellipse(330, 512, 330, 74, 0, 0, TAU); g.fill();
+g.fillStyle = SAND_D; g.beginPath(); g.ellipse(1050, 536, 210, 44, 0, 0, TAU); g.fill();
+// rug
+form(ell(350, 518, 292, 56), RUST_D, RUST_DD, 5, 1.2, [12, 8]);
+clipInside(ell(350, 518, 292, 56), () => {
+  g.strokeStyle = CREAM; g.lineWidth = 4;
+  g.beginPath(); g.ellipse(350, 518, 246, 38, 0, 0, TAU); g.stroke();
+  g.beginPath(); g.ellipse(350, 518, 188, 26, 0, 0, TAU); g.stroke();
+});
+
+// window, flat sky bands, crooked blind
+form(rr(92, 84, 292, 208, 6), TEAL_DD, null, 6);
+g.fillStyle = "#0A262A"; g.fillRect(102, 94, 272, 58);
+g.fillStyle = "#14464B"; g.fillRect(102, 152, 272, 62);
+g.fillStyle = "#236A70"; g.fillRect(102, 214, 272, 68);    // last band, sky glow
+g.fillStyle = CREAM; g.beginPath(); g.arc(330, 134, 17, 0, TAU); g.fill();
+g.fillStyle = SAND_D; g.beginPath(); g.arc(326, 130, 4, 0, TAU); g.arc(337, 139, 3, 0, TAU); g.fill();
+g.save(); g.translate(102, 96); g.rotate(-0.035);
+for (let i = 0; i < 6; i++) {
+  const p = rr(0, i * 21, 278, 9, 3);
+  g.fillStyle = CREAM; g.fill(pathOf(p));
+  g.strokeStyle = INK; g.lineWidth = 4; g.stroke(pathOf(p));
+}
+g.restore();
+line([[238, 94], [238, 282]], 4);                          // mullion
+form(rr(84, 288, 308, 13, 4), CREAM, SAND_L, 5);           // sill
+
+// framed picture: tiny landscape in the same palette
+form(rr(500, 112, 132, 100, 4), GOLD, GOLD_D, 5);
+g.fillStyle = SAND_L; g.fillRect(512, 124, 108, 76);
+g.fillStyle = TEAL; g.beginPath(); g.moveTo(512, 184); g.lineTo(548, 148); g.lineTo(580, 176); g.lineTo(610, 150); g.lineTo(620, 200); g.lineTo(512, 200); g.closePath(); g.fill();
+g.fillStyle = RUST; g.beginPath(); g.arc(596, 142, 8, 0, TAU); g.fill();
+g.strokeStyle = INK; g.lineWidth = 4; g.strokeRect(512, 124, 108, 76);
+
+// wall clock, background weight (clear of Mox's hat and the portal)
+form(ell(800, 126, 30, 30), CREAM, SAND_L, 5);
+line([[800, 126], [800, 108]], 5);
+line([[800, 126], [815, 134]], 5);
+g.fillStyle = INK; g.beginPath(); g.arc(800, 126, 4, 0, TAU); g.fill();
+
+// ===========================================================================
+// 2. Couch and the alarmed half of the duo.
+// ===========================================================================
+form(rr(52, 306, 500, 142, 28), TEAL, TEAL_DD, 7);         // back
+for (const x of [180, 300, 420]) {                          // tuft stitches
+  line([[x - 9, 342], [x, 352], [x + 9, 342]], 3);
+}
+form(rr(40, 356, 84, 126, 26), TEAL, TEAL_DD, 7);          // left arm
+form(rr(484, 356, 84, 126, 26), TEAL, TEAL_DD, 7);         // right arm
+form(rr(104, 412, 404, 56, 16), TEAL_D, TEAL_DD, 6);       // seat base
+form(rr(116, 390, 178, 60, 15), RUST, RUST_D, 6);          // cushions
+form(rr(302, 390, 178, 60, 15), RUST, RUST_D, 6);
+// piping and little feet
+line([[70, 330], [70, 462]], 3, CREAM);
+line([[534, 330], [534, 462]], 3, CREAM);
+form(rr(92, 466, 30, 16, 4), CREAM, SAND_L, 5);
+form(rr(500, 466, 30, 16, 4), CREAM, SAND_L, 5);
+// throw pillow
+g.save(); g.translate(150, 372); g.rotate(-0.22);
+form(rr(-34, -26, 68, 52, 12), CREAM, SAND_L, 6);
+line([[-25, 0], [25, 0]], 4, GOLD);
+g.restore();
+
+// --- Pen: round, striped robe, two hair buns, elastic mouth ----------------
+// body
+const robe = ell(300, 400, 82, 88);
+form(robe, RUST, RUST_D, 7);
+clipInside(robe, () => {
+  g.fillStyle = CREAM;
+  for (const x of [240, 268, 296, 324, 352]) {
+    g.save(); g.translate(x, 330);
+    g.beginPath(); g.moveTo(-5, 0);
+    for (let y = 0; y <= 160; y += 16) g.lineTo(-5 + Math.sin(y * 0.06) * 2, y);
+    for (let y = 160; y >= 0; y -= 16) g.lineTo(5 + Math.sin(y * 0.06) * 2, y);
+    g.closePath(); g.fill(); g.restore();
+  }
+});
+g.strokeStyle = INK; g.lineWidth = 7; g.stroke(prep(robe));
+// knees and slippers, in front of the robe
+form(rr(228, 432, 62, 62, 26), RUST, RUST_D, 6);
+form(rr(312, 428, 62, 64, 26), RUST, RUST_D, 6);
+form(rr(226, 486, 66, 26, 10), CREAM, SAND_L, 6);
+form(rr(310, 484, 66, 26, 10), CREAM, SAND_L, 6);
+// head
+form(ell(300, 272, 54, 50), SKIN, SKIN_D, 7);
+// buns, then fringe
+for (const bx of [238, 362]) {
+  form(lumpy(bx, 234, 30, bx), TEAL_D, TEAL_DD, 6, 1.4);
+  line([[bx - 8, 224], [bx + 2, 240]], 3, TEAL_DD);
+  line([[bx + 8, 222], [bx - 1, 238]], 3, TEAL_DD);
+}
+form(ell(300, 250, 57, 38), TEAL_D, TEAL_DD, 6, 1.2);
+g.fillStyle = SKIN; g.fillRect(244, 258, 112, 26);          // forehead
+g.strokeStyle = INK; g.lineWidth = 5; g.stroke(prep(ell(300, 252, 56, 37), 1.2));
+// collar
+form(lumpy(300, 336, 58, 7.3, 4), CREAM, SAND_L, 6, 1.2);
+// eyes: huge, touching, tiny pupils
+for (const ex of [282, 322]) {
+  form(ell(ex, 268, 21, 25), EYE, null, 5, 0.9);
+}
+g.fillStyle = INK;
+g.beginPath(); g.arc(288, 264, 4.6, 0, TAU); g.fill();
+g.beginPath(); g.arc(328, 262, 4.6, 0, TAU); g.fill();
+// alarmed brows, sweat drop
+line([[261, 242], [274, 234], [288, 236]], 7);
+line([[316, 236], [330, 233], [343, 242]], 7);
+g.fillStyle = EYE; g.strokeStyle = INK; g.lineWidth = 4;
+g.beginPath();
+g.moveTo(246, 198); g.bezierCurveTo(254, 210, 258, 218, 246, 224);
+g.bezierCurveTo(234, 218, 238, 210, 246, 198); g.closePath(); g.fill(); g.stroke();
+// elastic mouth: dark interior, teeth strip, tongue
+form(ell(306, 320, 25, 27), RUST_DD, null, 6, 1.0);
+clipInside(ell(306, 320, 25, 27), () => {
+  g.fillStyle = CREAM; g.fillRect(279, 300, 54, 12);
+  g.strokeStyle = INK; g.lineWidth = 3; g.beginPath(); g.moveTo(279, 312); g.lineTo(333, 312); g.stroke();
+  g.fillStyle = RUST; g.beginPath(); g.ellipse(307, 340, 15, 8, 0, 0, TAU); g.fill();
+});
+// pointing arm (toward the machine) and hand at cheek
+form(rr(344, 340, 82, 26, 13), RUST, RUST_D, 6);
+form(ell(436, 326, 16, 17), SKIN, SKIN_D, 5);
+form([[447, 318], [478, 308], [480, 316], [448, 334]], SKIN, SKIN_D, 5);
+form(rr(228, 322, 24, 52, 11), RUST, RUST_D, 6);
+form(ell(238, 314, 16, 15), SKIN, SKIN_D, 5);
+line([[232, 306], [238, 298]], 4);
+line([[240, 305], [246, 298]], 4);
+
+// ===========================================================================
+// 3. Side crate and the creature that came back with the sock.
+// ===========================================================================
+form(rr(552, 448, 98, 74, 6), SAND_D, "#8E5F26", 6);
+line([[560, 474], [642, 474]], 4);
+line([[560, 498], [642, 498]], 4);
+form(lumpy(604, 414, 34, 3.9, 4), CREAM, SAND_L, 6, 1.4);
+clipInside(lumpy(604, 414, 34, 3.9, 4), () => {
+  g.fillStyle = RUST; g.beginPath(); g.arc(620, 402, 5, 0, TAU); g.arc(590, 424, 4, 0, TAU);
+  g.arc(612, 432, 3, 0, TAU); g.fill();
+});
+// one eye, lid, drool, tiny teeth
+form(ell(600, 407, 17, 17), EYE, null, 5, 0.8);
+g.fillStyle = INK; g.beginPath(); g.arc(595, 404, 4.4, 0, TAU); g.fill();
+line([[584, 398], [600, 392], [616, 398]], 4);
+g.fillStyle = CREAM; g.strokeStyle = INK; g.lineWidth = 4;
+g.beginPath(); g.moveTo(614, 430); g.bezierCurveTo(620, 440, 622, 448, 616, 452);
+g.bezierCurveTo(611, 448, 610, 439, 614, 430); g.closePath(); g.fill(); g.stroke();
+line([[592, 432], [600, 436], [608, 433], [616, 436]], 4);
+g.fillStyle = EYE;
+g.beginPath(); g.moveTo(592, 433); g.lineTo(596, 440); g.lineTo(598, 433); g.closePath(); g.fill();
+g.beginPath(); g.moveTo(610, 434); g.lineTo(614, 441); g.lineTo(615, 434); g.closePath(); g.fill();
+// hair curls
+for (const [hx, hy] of [[590, 382], [604, 379], [618, 383]]) {
+  g.beginPath(); g.moveTo(hx, hy); g.quadraticCurveTo(hx + 2, hy - 10, hx + 8, hy - 12); g.strokeStyle = INK; g.lineWidth = 3; g.stroke();
+}
+// tiny necktie + briefcase (the lawyer)
+g.fillStyle = TEAL_D; g.beginPath(); g.moveTo(602, 442); g.lineTo(610, 442); g.lineTo(606, 452); g.closePath(); g.fill();
+form(rr(548, 420, 36, 27, 3), RUST, RUST_D, 5);
+g.strokeStyle = INK; g.lineWidth = 3;
+g.beginPath(); g.arc(566, 418, 8, Math.PI, 0); g.stroke();
+g.fillStyle = CREAM; g.fillRect(562, 430, 8, 8);
+g.strokeRect(562, 430, 8, 8);
+line([[584, 424], [588, 432], [584, 440]], 4);
+
+// ===========================================================================
+// 4. Mox: tall, deadpan, absurd knit hat and puffer suit, holding a mug.
+// ===========================================================================
+g.save(); g.translate(14, 0);                              // Mox, nudged clear of the crate
+form(ell(720, 552, 64, 10), SAND_D, null, 0, 0.5);         // contact shadow
+form(rr(688, 466, 30, 72, 10), GOLD, GOLD_D, 7);           // legs
+form(rr(724, 466, 30, 72, 10), GOLD, GOLD_D, 7);
+form(rr(680, 532, 44, 24, 7), RUST, RUST_D, 7);            // boots
+form(rr(720, 532, 44, 24, 7), RUST, RUST_D, 7);
+const torso = rr(662, 322, 118, 176, 34);
+form(torso, GOLD, GOLD_D, 7);
+for (const y of [370, 414, 458]) {                          // quilting
+  line([[674, y], [706, y + 4], [742, y - 2], [768, y + 3]], 3);
+}
+line([[721, 342], [721, 486]], 3);
+g.fillStyle = CREAM; g.fillRect(716, 344, 10, 12); g.strokeRect(716, 344, 10, 12);
+// absurd scalloped collar, low enough to leave the mouth visible
+form(ell(721, 330, 56, 21), CREAM, SAND_L, 6, 1.6);
+// head, ears, long face
+form(rr(707, 288, 28, 34, 8), SKIN, SKIN_D, 5);            // neck
+form(ell(676, 254, 11, 14), SKIN, SKIN_D, 5);              // ears
+form(ell(766, 254, 11, 14), SKIN, SKIN_D, 5);
+form(ell(721, 248, 45, 53), SKIN, SKIN_D, 7);
+// knit hat: lumpy cap, cream brim, pompom (no earflaps: they read as sideburns)
+form(lumpy(721, 206, 50, 5.2, 4), RUST, RUST_D, 7);
+form(rr(672, 222, 98, 15, 6), CREAM, SAND_L, 6);
+form(ell(721, 176, 13, 12), CREAM, SAND_L, 5);
+line([[699, 198], [707, 212], [715, 199], [723, 213], [731, 199], [739, 212], [747, 199]], 3, RUST_D);
+// deadpan eyes: touching whites, flat heavy lids, shallow bags, tiny pupils
+for (const ex of [706, 736]) form(ell(ex, 250, 15, 21), EYE, null, 5, 0.8);
+clipInside(ell(706, 250, 15, 21), () => { g.fillStyle = SKIN; g.fillRect(688, 224, 36, 19); });
+clipInside(ell(736, 250, 15, 21), () => { g.fillStyle = SKIN; g.fillRect(718, 224, 36, 19); });
+line([[691, 243], [706, 243], [721, 244]], 5);
+line([[721, 243], [736, 243], [751, 244]], 5);
+g.fillStyle = INK;
+g.beginPath(); g.arc(704, 256, 4.4, 0, TAU); g.fill();
+g.beginPath(); g.arc(734, 256, 4.4, 0, TAU); g.fill();
+g.strokeStyle = INK; g.lineWidth = 2.5;
+g.beginPath(); g.arc(706, 265, 10, 0.2 * Math.PI, 0.8 * Math.PI); g.stroke();
+g.beginPath(); g.arc(736, 265, 10, 0.2 * Math.PI, 0.8 * Math.PI); g.stroke();
+// long nose, flat mouth, one mole
+line([[724, 252], [731, 269], [724, 271]], 5);
+line([[707, 286], [724, 285], [741, 288]], 5);
+g.fillStyle = INK; g.beginPath(); g.arc(748, 293, 2.6, 0, TAU); g.fill();
+// left arm bent across the chest, mug in front (clear of the creature)
+form(rr(646, 342, 50, 27, 13), GOLD, GOLD_D, 6);
+form(rr(648, 360, 24, 42, 10), GOLD, GOLD_D, 6);
+form(ell(662, 400, 15, 14), SKIN, SKIN_D, 5);
+form(rr(630, 372, 36, 34, 5), CREAM, SAND_L, 6);
+g.fillStyle = RUST; g.fillRect(632, 386, 32, 8);
+g.strokeStyle = INK; g.lineWidth = 4;
+g.beginPath(); g.arc(668, 388, 13, -Math.PI / 2, Math.PI / 2); g.stroke();
+line([[644, 366], [640, 352], [646, 342]], 3);
+line([[652, 366], [656, 352], [651, 344]], 3);
+// right arm pointing at the washer, one extended finger
+form(rr(760, 346, 52, 28, 13), GOLD, GOLD_D, 6);
+form(rr(796, 366, 24, 42, 10), GOLD, GOLD_D, 6);
+form(ell(810, 398, 16, 16), SKIN, SKIN_D, 5);
+form([[820, 391], [846, 383], [848, 391], [822, 402]], SKIN, SKIN_D, 5);
+g.restore();
+
+// ===========================================================================
+// 5. The portal: a domestic washer with a lumpy rim and a glowing core.
+// ===========================================================================
+// hose looping into the wall first
+g.strokeStyle = INK; g.lineWidth = 30;
+g.beginPath(); g.moveTo(1156, 250); g.bezierCurveTo(1130, 160, 1230, 150, 1210, 92); g.stroke();
+g.strokeStyle = TEAL_D; g.lineWidth = 19;
+g.beginPath(); g.moveTo(1156, 250); g.bezierCurveTo(1130, 160, 1230, 150, 1210, 92); g.stroke();
+form(rr(1194, 78, 34, 20, 6), CREAM, SAND_L, 5);
+// body
+form(rr(902, 232, 316, 290, 28), CREAM, SAND_L, 8);
+form(rr(920, 238, 280, 48, 12), RUST, RUST_D, 6);
+for (const [kx, ky] of [[950, 262], [990, 262]]) {
+  form(ell(kx, ky, 12, 12), CREAM, SAND_L, 5);
+  line([[kx, ky], [kx + 7, ky - 5]], 4);
+}
+g.fillStyle = TEAL_DD; g.fillRect(1026, 246, 74, 32);
+g.strokeStyle = INK; g.lineWidth = 5; g.strokeRect(1026, 246, 74, 32);
+g.fillStyle = GOLD; g.font = `700 23px ${MONO}`; g.textAlign = "center";
+g.fillText("13:00", 1063, 270);
+g.fillStyle = GOLD; g.font = `700 11px ${MONO}`; g.textAlign = "left";
+g.fillText("DELUXE", 1106, 265);
+form(ell(1186, 262, 10, 10), GOLD, GOLD_D, 4);
+// flat glow rings (no gradient, just 1-2 translucent rings)
+g.fillStyle = "rgba(111,231,242,0.10)";
+g.beginPath(); g.arc(1060, 404, 170, 0, TAU); g.fill();
+g.fillStyle = "rgba(111,231,242,0.16)";
+g.beginPath(); g.arc(1060, 404, 146, 0, TAU); g.fill();
+// lumpy rim
+form(lumpy(1060, 404, 118, 2.2, 5), RUST_D, RUST_DD, 8, 1.2);
+// portal disc
+const disc = lumpy(1060, 404, 98, 4.4, 3);
+const discPath = pathOf(wobble(resample(disc, 7), 1.2, 7.7));
+g.fillStyle = GLOW_PALE; g.fill(discPath);
+// rotating spiral arms
+for (let k = 0; k < 3; k++) {
+  const a0 = k / 3 * TAU + 0.45;
+  g.strokeStyle = GLOW; g.lineWidth = 11;
+  g.beginPath();
+  for (let i = 0; i <= 40; i++) {
+    const u = i / 40, ang = a0 + u * 2.5, rad = 18 + u * 76;
+    const x = 1060 + Math.cos(ang) * rad, y = 404 + Math.sin(ang) * rad * 0.98;
+    i ? g.lineTo(x, y) : g.moveTo(x, y);
+  }
+  g.stroke();
+  g.strokeStyle = GLOW_WHITE; g.lineWidth = 4;
+  g.beginPath();
+  for (let i = 0; i <= 40; i++) {
+    const u = i / 40, ang = a0 + 0.12 + u * 2.5, rad = 20 + u * 73;
+    const x = 1060 + Math.cos(ang) * rad, y = 404 + Math.sin(ang) * rad * 0.98;
+    i ? g.lineTo(x, y) : g.moveTo(x, y);
+  }
+  g.stroke();
+}
+// pale core, orbiting sparks
+g.fillStyle = GLOW_WHITE; g.beginPath(); g.arc(1060, 404, 25, 0, TAU); g.fill();
+for (let i = 0; i < 9; i++) {
+  const a = i / 9 * TAU + 0.3;
+  const rad = 132 + (i % 3) * 10;
+  star(1060 + Math.cos(a) * rad, 404 + Math.sin(a) * rad, 5 + (i % 3) * 2, i % 2 ? GLOW_WHITE : GLOW);
+}
+g.strokeStyle = INK; g.lineWidth = 8; g.stroke(discPath);
+// drips and floor puddle
+for (const [dx, dy, dr] of [[1004, 500, 9], [1092, 508, 7], [1120, 496, 5]]) {
+  g.fillStyle = GLOW; g.strokeStyle = INK; g.lineWidth = 4;
+  g.beginPath(); g.moveTo(dx - dr, dy - dr * 2);
+  g.bezierCurveTo(dx - dr, dy - dr, dx + dr, dy - dr, dx + dr, dy - dr * 2);
+  g.bezierCurveTo(dx + dr, dy + dr, dx - dr, dy + dr, dx - dr, dy - dr * 2);
+  g.fill(); g.stroke();
+}
+g.fillStyle = "rgba(111,231,242,0.22)";
+g.beginPath(); g.ellipse(1060, 534, 86, 13, 0, 0, TAU); g.fill();
+g.fillStyle = "rgba(111,231,242,0.10)";
+g.beginPath(); g.ellipse(1040, 552, 196, 30, 0, 0, TAU); g.fill();
+form(rr(930, 520, 34, 16, 3), SAND_D, "#8E5F26", 6);
+form(rr(1156, 520, 34, 16, 3), SAND_D, "#8E5F26", 6);
+
+// ===========================================================================
+// 6. Laundry: the sock is back, and it has representation.
+// ===========================================================================
+function sock(x, y, rot, sc) {
+  g.save(); g.translate(x, y); g.rotate(rot); g.scale(sc, sc);
+  const body = [[-13, -34], [11, -34], [13, 4], [22, 8], [31, 13], [31, 27], [8, 30], [-12, 27], [-14, 8]];
+  form(body, CREAM, SAND_L, 5);
+  clipInside(body, () => {
+    g.fillStyle = RUST;
+    g.fillRect(-16, -25, 30, 8);
+    g.fillRect(-16, -9, 30, 8);
+    g.fillRect(10, 12, 24, 7);
+  });
+  g.strokeStyle = INK; g.lineWidth = 5; g.stroke(prep(body));
+  g.restore();
+}
+// one flying out of the portal
+g.strokeStyle = "rgba(111,231,242,0.85)"; g.lineWidth = 3;
+g.setLineDash([6, 8]);
+g.beginPath(); g.moveTo(966, 336); g.quadraticCurveTo(906, 290, 854, 296); g.stroke();
+g.setLineDash([]);
+sock(850, 296, -0.5, 1.05);
+line([[838, 282], [824, 276]], 3); line([[846, 270], [838, 260]], 3);
+// a pair on the floor
+sock(852, 522, 0.35, 0.72);
+sock(880, 518, -0.25, 0.66);
+
+// ===========================================================================
+// 7. Portal wash over the scene (flat translucent, device colour only).
+// ===========================================================================
+g.fillStyle = "rgba(190,250,255,0.05)"; g.fillRect(0, 0, W, H);
+
+// ===========================================================================
+// 8. Screen graphics: world tag, then subtitles with speaker pills.
+// ===========================================================================
+g.fillStyle = TEAL_DD; g.strokeStyle = INK; g.lineWidth = 5;
+g.beginPath(); g.roundRect ? g.roundRect(452, 26, 306, 46, 7) : g.rect(452, 26, 306, 46);
+g.fill(); g.stroke();
+g.fillStyle = GOLD; g.font = `700 21px ${MONO}`; g.textAlign = "left";
+g.fillText("WORLD 06 // LAUNDRY-3", 466, 56);
+const tagW = g.measureText("WORLD 06 // LAUNDRY-3").width;
+g.fillRect(466 + tagW + 9, 40, 11, 20);
+
+function caption(label, color, text, baseY, alpha) {
+  g.save(); g.globalAlpha = alpha;
+  g.font = `900 50px ${SUB}`;
+  const tw = g.measureText(text).width;
+  g.font = `900 22px ${SUB}`;
+  const lw = g.measureText(label).width;
+  const pw = lw + 30;
+  const gap = 20, total = pw + gap + tw;
+  const x = W / 2 - total / 2;
+  const pillPts = rr(x, baseY - 42, pw, 46, 22);
+  g.fillStyle = color; g.fill(pathOf(pillPts));
+  g.strokeStyle = INK; g.lineWidth = 5; g.stroke(prep(pillPts, 1.1));
+  g.fillStyle = INK; g.font = `900 22px ${SUB}`; g.textAlign = "center";
+  g.fillText(label, x + pw / 2, baseY - 11);
+  g.textAlign = "left"; g.font = `900 50px ${SUB}`;
+  g.lineWidth = 11; g.strokeStyle = INK;
+  g.strokeText(text, x + pw + gap, baseY);
+  g.fillStyle = "#FFFFFF"; g.fillText(text, x + pw + gap, baseY);
+  g.restore();
+}
+caption("MOX", GOLD, "It came back.", 612, 0.72);
+caption("PEN", RUST, "WITH A LAWYER.", 682, 1.0);
+
+// ===========================================================================
+// 9. Export 1:1 and measure the pixels, not the opinion.
+// ===========================================================================
+const out = document.createElement("canvas");
+out.width = W; out.height = H;
+const og = out.getContext("2d", { willReadFrequently: true });
+og.drawImage(cv, 0, 0, W, H);
+const div = document.createElement("div");
+div.id = "frame";
+div.textContent = out.toDataURL("image/png");
+document.body.appendChild(div);
+const id = og.getImageData(0, 0, W, H).data;
+let sum = 0, clip = 0, dark = 0;
+for (let i = 0; i < id.length; i += 4) {
+  const lum = (0.2126 * id[i] + 0.7152 * id[i + 1] + 0.0722 * id[i + 2]) / 255;
+  sum += lum;
+  if (id[i] > 250 && id[i + 1] > 250 && id[i + 2] > 250) clip += 1;
+  if (lum < 8 / 255) dark += 1;
+}
+const npix = W * H;
+const t = Number(new URLSearchParams(location.search).get("t") || 0);
+document.title = `t=${t} mean:${(sum / npix).toFixed(4)} clip:${(clip / npix).toFixed(4)} dark:${(dark / npix).toFixed(4)}`;
+</script></body></html>

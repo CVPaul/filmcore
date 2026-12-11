@@ -1,0 +1,7 @@
+# Text Flash Cuts, frame 0. A flat red-black-white picture: giant Mincho glyph,
+# symbolic window architecture, a back-turned silhouette and a speaker rail.
+# Everything is painted 1:1 on Canvas2D in web/stage.html, so this file declares
+# only the picture-plane substrate and the two flat bars that back the rail edges.
+sheet = box(16, 0.06, 9) | mat("ink_field", color=(0.039, 0.039, 0.047), metallic=0.0, roughness=0.95)
+rail  = box(2.1, 0.09, 9) | move(6.95, -0.05, 0) | mat("crimson_rail", color=(0.831, 0.086, 0.169), metallic=0.0, roughness=0.9)
+door  = box(0.5, 0.08, 1.4) | move(4.3, -0.05, 0) | mat("paper_door", color=(0.949, 0.937, 0.910), metallic=0.0, roughness=0.9)

@@ -1,0 +1,505 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>html,body{margin:0;background:#000;overflow:hidden}canvas{display:block}</style>
+<script type="importmap">
+{ "imports": {
+  "three": "/three/build/three.module.js",
+  "three/addons/": "/three/examples/jsm/"
+} }
+</script>
+</head>
+<body><canvas id="c"></canvas>
+<script type="module">
+import * as THREE from "three";
+
+// ---------------------------------------------------------------------------
+// CRT ASCII terminal, frame 0. Every mark is a real character placed on a
+// monospace grid and chosen by ink density; the CRT is a shader over that grid.
+// The style is the screen itself, so this is painted 1:1 on a 2D canvas and
+// shown through an orthographic camera. The Sculta sheet is the glass.
+// ---------------------------------------------------------------------------
+const W = 1280, H = 720, S = 2;
+window.addEventListener("error", (e) => {
+  document.title = "JS ERROR: " + (e.message || e.error);
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${e.message}</pre>`);
+});
+const p = new URLSearchParams(location.search);
+const t = Number(p.get("t") || 0);
+
+const cv = document.createElement("canvas");
+cv.width = W * S; cv.height = H * S;
+const g = cv.getContext("2d");
+g.scale(S, S);
+g.fillStyle = "#000"; g.fillRect(0, 0, W, H);
+g.textAlign = "center"; g.textBaseline = "middle";
+
+const MONO = 'Consolas, "Courier New", monospace';
+const ink = (v) => `rgb(${Math.max(0, Math.min(255, Math.round(v)))},0,0)`;
+const blue = (v) => `rgb(0,0,${Math.max(0, Math.min(255, Math.round(v)))})`;
+function rnd(seed) { let s = seed >>> 0; return () => (s = (s * 1664525 + 1013904223) >>> 0) / 4294967296; }
+
+// ---------------------------------------------------------------------------
+// 1. The picture negative. A cold coast at night: headland, sea, a relay mast,
+//    a hut with one lit window, and one far signal. Painted in grayscale,
+//    aligned to the character grid; dark interiors stay empty (negative space).
+// ---------------------------------------------------------------------------
+const PX = 80, PY = 92, COLS = 160, ROWS = 32, CW = 7, CH = 14;
+const PW = COLS * CW, PH = ROWS * CH;          // 1120 x 448
+const NEG = 2;
+const nc = document.createElement("canvas");
+nc.width = PW * NEG; nc.height = PH * NEG;
+const n = nc.getContext("2d");
+n.scale(NEG, NEG);
+n.fillStyle = "#060606"; n.fillRect(0, 0, PW, PH);
+
+const HOR = 250, MASTX = 812;
+
+// sky: near-black, a dim haze band above the water
+let gr = n.createLinearGradient(0, 0, 0, HOR);
+gr.addColorStop(0, "#040404"); gr.addColorStop(0.55, "#0b0b0b"); gr.addColorStop(1, "#202020");
+n.fillStyle = gr; n.fillRect(0, 0, PW, HOR);
+let rg = n.createRadialGradient(770, HOR - 4, 8, 770, HOR - 4, 380);
+rg.addColorStop(0, "rgba(160,160,160,0.28)"); rg.addColorStop(0.55, "rgba(90,90,90,0.08)"); rg.addColorStop(1, "rgba(0,0,0,0)");
+n.fillStyle = rg; n.fillRect(0, 0, PW, HOR);
+
+// crescent moon: a big readable form, dark on one side. It also lays a road
+// on the water, which gives the empty middle of the frame a spine.
+rg = n.createRadialGradient(332, 104, 6, 332, 104, 110);
+rg.addColorStop(0, "rgba(210,210,210,0.30)"); rg.addColorStop(0.45, "rgba(120,120,120,0.08)"); rg.addColorStop(1, "rgba(0,0,0,0)");
+n.fillStyle = rg; n.fillRect(212, 0, 240, 220);
+n.beginPath(); n.arc(332, 104, 41, 0, 7); n.fillStyle = "rgb(238,238,238)"; n.fill();
+n.beginPath(); n.arc(347, 96, 37, 0, 7); n.fillStyle = "#050505"; n.fill();
+n.beginPath(); n.arc(332, 104, 41, 0, 7); n.strokeStyle = "rgba(255,255,255,0.55)"; n.lineWidth = 1.4; n.stroke();
+
+// stars: sparse, irregular, and bright enough to be glyphs rather than grain
+const r1 = rnd(7);
+for (let i = 0; i < 30; i++) {
+  const x = r1() * PW, y = 8 + r1() * (HOR - 34);
+  const v = 70 + r1() * 150, s = r1() < 0.2 ? 2 : 1;
+  n.fillStyle = `rgb(${v | 0},${v | 0},${v | 0})`;
+  n.fillRect(x, y, s, s);
+}
+
+// left headland: a dark mass, readable by its bright rim and by what is absent
+function headland(pts, rimV, fill = "#030303", rimW = 3.2) {
+  n.beginPath(); n.moveTo(pts[0][0], pts[0][1]);
+  for (const q of pts.slice(1)) n.lineTo(q[0], q[1]);
+  n.closePath(); n.fillStyle = fill; n.fill();
+  n.beginPath(); n.moveTo(pts[0][0], pts[0][1]);
+  for (const q of pts.slice(1)) n.lineTo(q[0], q[1]);
+  n.save();
+  n.shadowColor = "rgba(255,255,255,0.42)"; n.shadowBlur = 7;
+  n.strokeStyle = `rgb(${rimV},${rimV},${rimV})`; n.lineWidth = rimW;
+  n.lineJoin = "round"; n.stroke();
+  n.restore();
+}
+headland([[0, 286], [0, 186], [56, 178], [104, 194], [158, 186], [206, 206], [252, 212], [302, 236], [352, 244], [400, 250], [0, 250]], 250);
+// a second contour under the rim hints at the slope without filling the mass
+n.beginPath(); n.moveTo(0, 196); n.lineTo(58, 188); n.lineTo(104, 204); n.lineTo(160, 196); n.lineTo(206, 216); n.lineTo(252, 222); n.lineTo(304, 242); n.lineTo(360, 248);
+n.strokeStyle = "rgb(58,58,58)"; n.lineWidth = 1; n.stroke();
+// interior texture: a few dim marks, never enough to fill the silhouette
+const r2 = rnd(19);
+for (let i = 0; i < 44; i++) {
+  const x = r2() * 380, y = 200 + r2() * 48;
+  if (y > 248) continue;
+  const v = 14 + r2() * 26;
+  n.fillStyle = `rgb(${v | 0},${v | 0},${v | 0})`;
+  n.fillRect(x, y, 1, 1);
+}
+// right point, low but readable, carrying the hut and the mast
+headland([[700, 252], [726, 238], [756, 226], [790, 232], [820, 222], [856, 230], [900, 238], [960, 246], [1120, 250], [1120, 292], [700, 292]], 205);
+// one sea stack far out
+headland([[1028, 250], [1034, 230], [1042, 226], [1048, 234], [1052, 250]], 150);
+
+// sea: brighter near the viewer, with long horizontal glints
+gr = n.createLinearGradient(0, HOR, 0, PH);
+gr.addColorStop(0, "#101010"); gr.addColorStop(0.35, "#232323"); gr.addColorStop(0.7, "#383838"); gr.addColorStop(1, "#5c5c5c");
+n.fillStyle = gr; n.fillRect(0, HOR, PW, PH - HOR);
+n.fillStyle = "rgb(175,175,175)"; n.fillRect(0, HOR, PW, 1.3);      // the horizon seam
+n.fillStyle = "rgb(60,60,60)"; n.fillRect(0, HOR + 2, PW, 1);
+const r3 = rnd(31);
+for (let y = HOR + 9; y < PH - 5; y += 6) {
+  const dep = (y - HOR) / (PH - HOR);
+  if (dep < 0.16) continue;
+  const count = 2 + Math.floor(dep * 5);
+  for (let k = 0; k < count; k++) {
+    const x = r3() * PW;
+    const len = 6 + r3() * (12 + dep * 92);
+    const v = 45 + r3() * (55 + dep * 150);
+    n.fillStyle = `rgba(${v | 0},${v | 0},${v | 0},${0.5 + dep * 0.5})`;
+    n.fillRect(x, y + r3() * 2 - 1, len, 1 + (dep > 0.7 ? 1 : 0));
+  }
+}
+// moon road: a broken vertical lane of light under the crescent
+for (let y = HOR + 2; y < 420; y += 4) {
+  const d = 1 - (y - HOR) / 175;
+  const w = 30 + r3() * 70 * (1.2 - d);
+  n.fillStyle = `rgba(190,190,190,${0.10 + d * 0.26})`;
+  n.fillRect(306 - w / 2 + r3() * 20, y, w, 1 + (y > 340 ? 0.6 : 0));
+}
+// the station's spill on the water: a broken column, not a spotlight
+for (let y = HOR + 3; y < 360; y += 5) {
+  const d = 1 - (y - HOR) / 110;
+  const w = 34 + r3() * 46;
+  n.fillStyle = `rgba(170,170,170,${0.10 + d * 0.22})`;
+  n.fillRect(792 - w / 2 + r3() * 18, y, w, 1.4);
+}
+
+// foreground rocks: dark corners with a lit top edge
+headland([[0, PH], [0, 338], [30, 344], [62, 360], [92, 386], [118, 412], [146, PH]], 235);
+headland([[PW, PH], [PW, 352], [1070, 360], [1038, 378], [1012, 402], [990, PH]], 225);
+// faceted highlights inside the dark masses, so they read as rock
+line(22, 356, 70, 372, 78, 1.2); line(74, 390, 108, 404, 64, 1.0);
+line(1060, 382, 1022, 398, 66, 1.1); line(1092, 372, 1054, 386, 78, 1.0);
+const r4 = rnd(53);
+for (let i = 0; i < 60; i++) {
+  const left = i < 34;
+  const x = left ? r4() * 140 : PW - r4() * 130;
+  const y = 390 + r4() * 54;
+  const v = 22 + r4() * 38;
+  n.fillStyle = `rgb(${v | 0},${v | 0},${v | 0})`;
+  n.fillRect(x, y, 1, 1);
+}
+
+// hut on the point: black body, bright roof rim, one hot window
+n.fillStyle = "#020202"; n.fillRect(708, 206, 74, 46);
+n.beginPath(); n.moveTo(698, 214); n.lineTo(745, 190); n.lineTo(792, 214); n.closePath();
+n.fillStyle = "#020202"; n.fill();
+n.save();
+n.shadowColor = "rgba(255,255,255,0.45)"; n.shadowBlur = 7;
+n.strokeStyle = "rgb(235,235,235)"; n.lineWidth = 2.8; n.stroke();
+n.restore();
+n.strokeStyle = "rgb(165,165,165)"; n.lineWidth = 1.6; n.strokeRect(708, 206, 74, 46);
+let wr = n.createRadialGradient(748, 236, 1, 748, 236, 26);
+wr.addColorStop(0, "rgba(255,255,255,1)"); wr.addColorStop(0.35, "rgba(245,245,245,0.75)"); wr.addColorStop(1, "rgba(0,0,0,0)");
+n.fillStyle = wr; n.fillRect(714, 210, 70, 58);
+n.fillStyle = "rgb(255,255,255)"; n.fillRect(738, 230, 16, 10);
+n.fillStyle = "#020202"; n.fillRect(746, 230, 1.6, 10); n.fillRect(738, 234, 16, 1.2);
+
+// relay mast: two legs, rungs, yagi crosses, a beacon at the top
+function line(x0, y0, x1, y1, v, w) {
+  n.beginPath(); n.moveTo(x0, y0); n.lineTo(x1, y1);
+  n.strokeStyle = `rgb(${v},${v},${v})`; n.lineWidth = w; n.stroke();
+}
+const topY = 62, baseY = 252;
+line(796, baseY, 806, topY, 248, 2.6); line(830, baseY, 818, topY, 248, 2.6);
+for (let i = 0; i <= 12; i++) {
+  const y = topY + i * 15.8;
+  const sp = 6 + i * 1.0;
+  line(MASTX - sp, y, MASTX + sp, y, 196, 1.9);
+  if (i < 12) line(MASTX - sp, y, MASTX + sp, y + 15.8, 120, 1.1);
+}
+// yagi elements, the mast reads as a listener rather than a tower
+for (const [y, half] of [[112, 34], [130, 29], [148, 24]]) {
+  line(MASTX - half, y, MASTX + half, y, 226, 2.1);
+  line(MASTX - half, y - 6, MASTX - half, y + 6, 160, 1.4);
+  line(MASTX + half, y - 6, MASTX + half, y + 6, 160, 1.4);
+}
+line(MASTX, topY, MASTX, 30, 255, 2.0);
+line(MASTX - 5, topY - 2, MASTX + 5, topY - 2, 220, 1.4);
+// guy wires, barely there
+line(MASTX - 7, topY + 4, 646, 250, 54, 1.0);
+line(MASTX + 7, topY + 4, 966, 248, 54, 1.0);
+// beacon
+rg = n.createRadialGradient(MASTX, 29, 0.5, MASTX, 29, 18);
+rg.addColorStop(0, "rgba(255,255,255,1)"); rg.addColorStop(0.22, "rgba(240,240,240,0.6)"); rg.addColorStop(1, "rgba(0,0,0,0)");
+n.fillStyle = rg; n.fillRect(MASTX - 20, 9, 40, 40);
+n.fillStyle = "rgb(255,255,255)"; n.fillRect(MASTX - 2, 27, 5, 5);
+
+// the far signal: a tiny cold point. It is the only thing not of this phosphor.
+rg = n.createRadialGradient(1004, 74, 0.5, 1004, 74, 12);
+rg.addColorStop(0, "rgba(255,255,255,1)"); rg.addColorStop(1, "rgba(0,0,0,0)");
+n.fillStyle = rg; n.fillRect(990, 60, 28, 28);
+
+// ---------------------------------------------------------------------------
+// 2. Density. Average the negative per cell, keep local contrast, then pick a
+//    glyph by measured ink coverage. Below threshold the cell stays blank.
+// ---------------------------------------------------------------------------
+const pix = n.getImageData(0, 0, PW * NEG, PH * NEG).data;
+const val = new Float32Array(COLS * ROWS);
+for (let cy = 0; cy < ROWS; cy++) {
+  for (let cx = 0; cx < COLS; cx++) {
+    let sum = 0, cnt = 0;
+    for (let sy = 0; sy < CH * NEG; sy++) {
+      let idx = ((cy * CH * NEG + sy) * PW * NEG + cx * CW * NEG) * 4;
+      for (let sx = 0; sx < CW * NEG; sx++) { sum += pix[idx]; idx += 4; cnt++; }
+    }
+    val[cy * COLS + cx] = sum / cnt / 255;
+  }
+}
+// local mean over 7x7 cells (separable box blur)
+const mean = new Float32Array(val.length);
+const tmp = new Float32Array(val.length);
+for (let y = 0; y < ROWS; y++) {
+  for (let x = 0; x < COLS; x++) {
+    let s = 0, c = 0;
+    for (let k = -3; k <= 3; k++) { const xx = x + k; if (xx >= 0 && xx < COLS) { s += val[y * COLS + xx]; c++; } }
+    tmp[y * COLS + x] = s / c;
+  }
+}
+for (let x = 0; x < COLS; x++) {
+  for (let y = 0; y < ROWS; y++) {
+    let s = 0, c = 0;
+    for (let k = -3; k <= 3; k++) { const yy = y + k; if (yy >= 0 && yy < ROWS) { s += tmp[yy * COLS + x]; c++; } }
+    mean[y * COLS + x] = s / c;
+  }
+}
+
+// measure glyph coverage at the exact cell size, then dedupe near-equal inks
+const CAND = ".'`^\"~,:;!|/\\()[]{}?*+-=<>_0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ@#%&$";
+const myc = document.createElement("canvas"); myc.width = CW * S; myc.height = CH * S;
+const mg = myc.getContext("2d", { willReadFrequently: true });
+mg.setTransform(S, 0, 0, S, 0, 0);
+mg.textAlign = "center"; mg.textBaseline = "middle";
+mg.font = `bold 10.5px ${MONO}`;
+const glyphs = [];
+for (const ch of CAND) {
+  mg.clearRect(0, 0, CW, CH);
+  mg.fillStyle = "#fff"; mg.fillText(ch, CW / 2, CH / 2 + 0.5);
+  const d = mg.getImageData(0, 0, CW * S, CH * S).data;
+  let cov = 0;
+  for (let i = 3; i < d.length; i += 4) if (d[i] > 40) cov += d[i] / 255;
+  glyphs.push({ ch, cov: cov / (CW * CH) });
+}
+glyphs.sort((a, b) => a.cov - b.cov);
+const ramp = [];
+for (const q of glyphs) if (!ramp.length || q.cov - ramp[ramp.length - 1].cov > 0.009) ramp.push(q);
+
+const BAYER = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
+g.font = `bold 10.5px ${MONO}`;
+for (let cy = 0; cy < ROWS; cy++) {
+  for (let cx = 0; cx < COLS; cx++) {
+    const i = cy * COLS + cx;
+    let m = val[i] + 0.9 * (val[i] - mean[i]);
+    m += ((BAYER[cy & 3][cx & 3] + 0.5) / 16 - 0.5) * 0.05;
+    m = Math.max(0, Math.min(1, m));
+    if (m < 0.085) continue;
+    m = Math.min(1, Math.pow(m, 0.82) * 1.16);
+    const target = 0.030 + 0.54 * Math.pow(m, 0.92);
+    let best = ramp[0];
+    for (const q of ramp) if (Math.abs(q.cov - target) < Math.abs(best.cov - target)) best = q;
+    const bright = 0.46 + 0.54 * Math.pow(m, 0.62);
+    g.fillStyle = ink(255 * bright);
+    g.fillText(best.ch, PX + cx * CW + CW / 2, PY + cy * CH + CH / 2 + 0.5);
+  }
+}
+
+// the far signal, placed on the same grid: a small cold cluster
+{
+  const sx = (1004 - PX) / CW, sy = 74 / CH;
+  for (let cy = Math.floor(sy) - 2; cy <= Math.ceil(sy) + 2; cy++) {
+    for (let cx = Math.floor(sx) - 2; cx <= Math.ceil(sx) + 2; cx++) {
+      if (cx < 0 || cy < 0 || cx >= COLS || cy >= ROWS) continue;
+      const d = Math.hypot(cx + 0.5 - sx, cy + 0.5 - sy);
+      if (d > 2.15) continue;
+      const v = 255 * Math.pow(1 - d / 2.3, 2.1);
+      g.fillStyle = blue(v);
+      g.fillText(d < 0.8 ? "@" : d < 1.4 ? "*" : "+", PX + cx * CW + CW / 2, PY + cy * CH + CH / 2 + 0.5);
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 3. Terminal chrome, on the same grid logic but outside the zooming picture:
+//    status lines, command, a dim rule, and the LOG strip typed in uppercase.
+// ---------------------------------------------------------------------------
+function txt(s, x, y, v, size, weight = 400, align = "left") {
+  g.save();
+  g.font = `${weight} ${size}px ${MONO}`;
+  g.textAlign = align; g.textBaseline = "alphabetic";
+  if ("letterSpacing" in g) g.letterSpacing = "0.4px";
+  g.fillStyle = ink(v);
+  g.fillText(s, x, y);
+  g.restore();
+}
+txt("TLX-3  REMOTE LISTENING TERMINAL", 80, 37, 124, 12);
+txt("P3 AMBER  60 Hz   LINK 07", 1200, 37, 96, 12, 400, "right");
+txt(">", 80, 67, 190, 18, 700);
+txt("coast.scan", 95, 67, 255, 18, 700);
+txt(" --sector 07 --pass 0001", 196, 67, 146, 13.5);
+txt("TYPED", 1200, 64, 104, 11, 400, "right");
+
+// corner ticks frame the picture like a terminal map view
+g.fillStyle = ink(52);
+for (const [x, y] of [[PX - 8, PY - 6], [PX + PW + 1, PY - 6], [PX - 8, PY + PH + 2], [PX + PW + 1, PY + PH + 2]]) {
+  g.fillRect(x - 3, y, 7, 1); g.fillRect(x, y - 3, 1, 7);
+}
+
+// dim rule between picture and log
+g.fillStyle = ink(44); g.fillRect(80, 557, 1120, 1);
+g.fillStyle = ink(30); g.fillRect(80, 559, 1120, 1);
+
+// inverse-video LOG tag
+g.fillStyle = ink(225); g.fillRect(80, 576, 43, 23);
+g.save();
+g.font = `bold 13px ${MONO}`; g.textAlign = "center"; g.textBaseline = "middle";
+if ("letterSpacing" in g) g.letterSpacing = "1px";
+g.fillStyle = "#000"; g.fillText("LOG", 101.5, 588.5);
+g.restore();
+
+g.save();
+g.font = `400 22px ${MONO}`;
+g.textAlign = "left"; g.textBaseline = "alphabetic";
+if ("letterSpacing" in g) g.letterSpacing = "0.4px";
+g.fillStyle = ink(170); g.fillText(">", 136, 595);
+g.fillStyle = ink(245); g.fillText("AWAITING CARRIER", 151, 595);
+const logW = g.measureText("AWAITING CARRIER").width;
+g.fillStyle = ink(140); g.fillText("  SECTOR 07", 151 + logW, 595);
+const logW2 = g.measureText("  SECTOR 07").width;
+if ("letterSpacing" in g) g.letterSpacing = "0px";
+// cursor: a block, on at t=0, deterministic from the shot clock
+if (Math.floor(t * 2) % 2 === 0) {
+  g.fillStyle = ink(235);
+  g.fillRect(151 + logW + logW2 + 9, 576, 13, 22);
+}
+g.restore();
+txt("T+00:00:00", 1200, 592, 100, 13, 400, "right");
+
+txt("WAITING: CARRIER FLAG 0", 80, 634, 76, 11);
+txt("SECTOR 07   PASS 0001   BUFFER 0/8K", 1200, 634, 76, 11, 400, "right");
+txt("TLX-3  P3 PHOSPHOR  ROM 1.04", 80, 690, 58, 10);
+txt("SCAN 0001/0001", 1200, 690, 58, 10, 400, "right");
+
+// ---------------------------------------------------------------------------
+// 4. Phosphor glow layer: two levels of blur, opaque black so the RGB stays
+//    data (R = amber ink, B = the one cold object).
+// ---------------------------------------------------------------------------
+const gc = document.createElement("canvas");
+gc.width = cv.width; gc.height = cv.height;
+const gg = gc.getContext("2d");
+gg.fillStyle = "#000"; gg.fillRect(0, 0, gc.width, gc.height);
+gg.globalCompositeOperation = "lighter";
+gg.filter = "blur(9px)"; gg.globalAlpha = 0.75; gg.drawImage(cv, 0, 0);
+gg.filter = "blur(2.5px)"; gg.globalAlpha = 0.85; gg.drawImage(cv, 0, 0);
+
+// ---------------------------------------------------------------------------
+// 5. CRT pass. Curvature, rounded mask, scanlines, phosphor ramp, halation,
+//    fine noise and flicker. No RGB grille: a monochrome tube has none.
+// ---------------------------------------------------------------------------
+const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById("c"), antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1);
+renderer.setSize(W, H, false);
+renderer.toneMapping = THREE.NoToneMapping;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+const scene = new THREE.Scene();
+const tex = new THREE.CanvasTexture(cv);
+tex.colorSpace = THREE.NoColorSpace;
+tex.minFilter = tex.magFilter = THREE.LinearFilter;
+tex.generateMipmaps = false;
+const glowTex = new THREE.CanvasTexture(gc);
+glowTex.colorSpace = THREE.NoColorSpace;
+glowTex.minFilter = glowTex.magFilter = THREE.LinearFilter;
+glowTex.generateMipmaps = false;
+
+const material = new THREE.ShaderMaterial({
+  uniforms: {
+    tGlyph: { value: tex }, tGlow: { value: glowTex },
+    uT: { value: t }, uRes: { value: new THREE.Vector2(W, H) },
+  },
+  vertexShader: /* glsl */`
+    varying vec2 vUv;
+    void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }
+  `,
+  fragmentShader: /* glsl */`
+    precision highp float;
+    varying vec2 vUv;
+    uniform sampler2D tGlyph, tGlow;
+    uniform float uT;
+    uniform vec2 uRes;
+
+    float hash(vec2 p){
+      p = fract(p * vec2(123.34, 456.21));
+      p += dot(p, p + 45.32);
+      return fract(p.x * p.y);
+    }
+    void main(){
+      vec2 c = vUv - 0.5;
+      float r2 = dot(c, c);
+      // barrel: the glass bows toward the viewer at the edges
+      vec2 p = c * (1.0 + 0.040 * r2 + 0.070 * r2 * r2);
+      vec2 uv = p + 0.5;
+
+      float a  = texture2D(tGlyph, uv).r;
+      float b  = texture2D(tGlyph, uv).b;
+      float ga = texture2D(tGlow,  uv).r;
+      float gb = texture2D(tGlow,  uv).b;
+
+      // wide, faint halo around the phosphor
+      float h = 0.0, hb = 0.0;
+      h += texture2D(tGlow, uv + vec2( 0.0055, 0.0030)).r;
+      h += texture2D(tGlow, uv + vec2(-0.0048, 0.0044)).r;
+      h += texture2D(tGlow, uv + vec2( 0.0020,-0.0058)).r;
+      h += texture2D(tGlow, uv + vec2(-0.0052,-0.0024)).r;
+      hb += texture2D(tGlow, uv + vec2( 0.0055, 0.0030)).b;
+      hb += texture2D(tGlow, uv + vec2(-0.0048, 0.0044)).b;
+      hb += texture2D(tGlow, uv + vec2( 0.0020,-0.0058)).b;
+      hb += texture2D(tGlow, uv + vec2(-0.0052,-0.0024)).b;
+      h *= 0.25; hb *= 0.25;
+
+      // P3 amber ramp: deep orange, amber, then a near-white overexposure
+      vec3 phos = mix(vec3(0.26, 0.075, 0.010), vec3(1.00, 0.46, 0.075), smoothstep(0.03, 0.48, a));
+      phos = mix(phos, vec3(1.00, 0.78, 0.40), smoothstep(0.48, 0.86, a));
+      phos = mix(phos, vec3(1.00, 0.94, 0.78), smoothstep(0.86, 1.00, a));
+      vec3 col = vec3(0.088, 0.060, 0.042);          // warm, unlit glass
+      col += phos * a * 1.28;
+      col += vec3(1.00, 0.50, 0.12) * ga * 0.86;
+      col += vec3(1.00, 0.44, 0.09) * h  * 0.55;
+
+      // the one cold object, and only it
+      vec3 cold = mix(vec3(0.10, 0.24, 0.42), vec3(0.78, 0.90, 1.00), smoothstep(0.10, 0.85, b));
+      col += cold * b * 1.55;
+      col += vec3(0.38, 0.62, 1.00) * gb * 1.5;
+      col += vec3(0.30, 0.55, 1.00) * hb * 0.7;
+
+      // scanlines: narrower where the beam is bright
+      float sl = 0.5 + 0.5 * cos(gl_FragCoord.y * 3.14159265);
+      float depth = mix(0.30, 0.09, clamp(a + ga, 0.0, 1.0));
+      col *= 1.0 - depth * (1.0 - sl);
+
+      // tube breathing and fine grain, both deterministic
+      col *= 1.0 - 0.011 * (0.5 + 0.5 * sin(uT * 9.0 + 1.7));
+      float nz = hash(gl_FragCoord.xy * 0.8 + floor(uT * 24.0)) - 0.5;
+      col += nz * 0.011;
+
+      // vignette and a breath of reflection on the glass
+      col *= 1.0 - 0.30 * smoothstep(0.18, 0.95, length(p * vec2(1.0, 1.25)));
+      float sheen = 1.0 - smoothstep(0.0, 0.09, abs(p.x * 0.62 + p.y * 0.78 - 0.40));
+      col += vec3(0.95, 0.80, 0.60) * sheen * 0.018;
+
+      // rounded rectangular mask, with the corners falling to black glass
+      vec2 q = abs(p) * 2.0;
+      float edge = pow(q.x, 7.0) + pow(q.y, 7.0);
+      float inside = 1.0 - smoothstep(0.965, 1.005, edge);
+      col *= inside;
+      col += vec3(0.014, 0.010, 0.007) * (1.0 - inside);
+
+      gl_FragColor = vec4(col, 1.0);
+    }
+  `,
+});
+const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), material);
+quad.frustumCulled = false;
+scene.add(quad);
+const cam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+renderer.render(scene, cam);
+
+const url = renderer.domElement.toDataURL("image/png");
+const div = document.createElement("div");
+div.id = "frame";
+div.textContent = url;
+document.body.appendChild(div);
+
+const gl = renderer.getContext();
+const dw = gl.drawingBufferWidth, dh = gl.drawingBufferHeight;
+const buf = new Uint8Array(dw * dh * 4);
+gl.readPixels(0, 0, dw, dh, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+let sum = 0, clip = 0, dark = 0;
+for (let i = 0; i < buf.length; i += 4) {
+  const lum = (0.2126 * buf[i] + 0.7152 * buf[i + 1] + 0.0722 * buf[i + 2]) / 255;
+  sum += lum;
+  if (buf[i] > 250 && buf[i + 1] > 250 && buf[i + 2] > 250) clip += 1;
+  if (lum < 8 / 255) dark += 1;
+}
+const nn = dw * dh;
+document.title = `t=${t} mean:${(sum / nn).toFixed(4)} clip:${(clip / nn).toFixed(4)} dark:${(dark / nn).toFixed(4)}`;
+</script></body></html>

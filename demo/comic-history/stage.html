@@ -1,0 +1,648 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>html,body{margin:0;background:#000;overflow:hidden}canvas{display:block}</style>
+<script type="importmap">
+{ "imports": {
+  "three": "/three/build/three.module.js",
+  "three/addons/": "/three/examples/jsm/"
+} }
+</script>
+</head>
+<body><canvas id="c"></canvas>
+<script type="module">
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+
+const W = 1280, H = 720;
+const p = new URLSearchParams(location.search);
+const t = Number(p.get("t") || 0);
+const set = p.get("set") || "/film/sets/hall.glb";
+
+const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById("c"), antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1);
+renderer.setSize(W, H, false);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.05;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+const scene = new THREE.Scene();
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environmentIntensity = 0.35;
+
+function harvest(url, w, h, ctx2d) {
+  // Compose happens in a 2D canvas: the stage's own canvas is WebGL, and readPixels
+  // cannot see anything drawn with Canvas 2D. Both layers meet here.
+  const div = document.createElement("div");
+  div.id = "frame";
+  div.textContent = url;
+  document.body.appendChild(div);
+  const data = ctx2d.getImageData(0, 0, w, h).data;
+  let sum = 0, clip = 0, dark = 0;
+  for (let i = 0; i < data.length; i += 4) {
+    const lum = (0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2]) / 255;
+    sum += lum;
+    if (data[i] > 250 && data[i + 1] > 250 && data[i + 2] > 250) clip += 1;
+    if (lum < 8 / 255) dark += 1;
+  }
+  const n = w * h;
+  document.title = `t=${t} mean:${(sum / n).toFixed(4)} clip:${(clip / n).toFixed(4)} dark:${(dark / n).toFixed(4)}`;
+}
+
+// ---------------------------------------------------------------- comic page
+// The style is printed matter: one comic page on a table. Everything below is
+// Canvas 2D at 1:1 (panels stay sharp); the 3D set is only the table the page
+// lies on. The camera is orthographic and fills the frame.
+const PAPER = "#F1E8D2", INK = "#2B2219", EDGE = "#F7F0DC";
+const BLUE = "#6E93D6", BLUE_DEEP = "#4E70B6", GREY = "#5D6672";
+const SEA = "#A6CCD3", SAND = "#D8C8A0", RED = "#C8463A", BRASS = "#D9B158";
+
+let seed = 16480917;
+const rnd = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296);
+const rr = (a, b) => a + (b - a) * rnd();
+
+function poly(pts) {
+  ctx.beginPath();
+  ctx.moveTo(pts[0][0], pts[0][1]);
+  for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+  ctx.closePath();
+}
+function card(pts, fill, edge = 6) {
+  poly(pts);
+  ctx.lineJoin = "round";
+  ctx.strokeStyle = EDGE; ctx.lineWidth = edge * 2; ctx.stroke();
+  ctx.fillStyle = fill; ctx.fill();
+}
+function roundRect(x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+function capsule(a, b, w, color) {
+  ctx.lineCap = "round";
+  ctx.strokeStyle = EDGE; ctx.lineWidth = w + 8;
+  ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
+  ctx.strokeStyle = color; ctx.lineWidth = w;
+  ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
+}
+function pin(x, y, r = 6) {
+  ctx.save();
+  ctx.shadowColor = "rgba(35,26,16,.35)"; ctx.shadowBlur = 3; ctx.shadowOffsetX = 1.5; ctx.shadowOffsetY = 2;
+  ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2);
+  ctx.fillStyle = BRASS; ctx.fill();
+  ctx.restore();
+  ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2);
+  ctx.strokeStyle = "#8A6A2A"; ctx.lineWidth = 1.3; ctx.stroke();
+  ctx.beginPath(); ctx.arc(x - r * .3, y - r * .3, r * .32, 0, Math.PI * 2);
+  ctx.fillStyle = "#F2DEA9"; ctx.fill();
+  ctx.strokeStyle = "#6E5422"; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(x - r * .45, y); ctx.lineTo(x + r * .45, y); ctx.stroke();
+}
+
+let ctx;
+
+function drawComic() {
+  const cv = document.createElement("canvas");
+  cv.width = W; cv.height = H;
+  ctx = cv.getContext("2d");
+
+  const PX = 34, PY = 26, PW = 1212, PH = 668;
+  const MX = 60, MY = 54, MW = 816, MH = 588;
+  const RX = 900, RY = 54, RW = 316, RH = 588;
+
+  // --- the page: shadow on the table, then cream stock -------------------
+  ctx.save();
+  ctx.shadowColor = "rgba(28,20,12,.55)";
+  ctx.shadowBlur = 26; ctx.shadowOffsetX = 9; ctx.shadowOffsetY = 12;
+  ctx.fillStyle = PAPER;
+  ctx.fillRect(PX, PY, PW, PH);
+  ctx.restore();
+
+  ctx.save();
+  ctx.beginPath(); ctx.rect(PX, PY, PW, PH); ctx.clip();
+
+  // mottle and fibres of laid paper
+  for (let i = 0; i < 90; i++) {
+    const x = rr(PX, PX + PW), y = rr(PY, PY + PH), r = rr(20, 110);
+    const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+    const warm = rnd() > .5;
+    g.addColorStop(0, warm ? "rgba(160,128,80,.045)" : "rgba(120,120,100,.04)");
+    g.addColorStop(1, "rgba(0,0,0,0)");
+    ctx.fillStyle = g; ctx.fillRect(x - r, y - r, r * 2, r * 2);
+  }
+  ctx.lineCap = "round";
+  for (let i = 0; i < 700; i++) {
+    const x = rr(PX, PX + PW), y = rr(PY, PY + PH), l = rr(3, 16), a = rr(-0.4, 0.4);
+    ctx.strokeStyle = rnd() > .45 ? "rgba(120,95,60,.055)" : "rgba(255,252,238,.09)";
+    ctx.lineWidth = rr(.5, 1.1);
+    ctx.beginPath(); ctx.moveTo(x, y);
+    ctx.lineTo(x + Math.cos(a) * l, y + Math.sin(a) * l); ctx.stroke();
+  }
+
+  // --- main panel: the engraved map --------------------------------------
+  ctx.save();
+  ctx.beginPath(); ctx.rect(MX, MY, MW, MH); ctx.clip();
+  ctx.translate(MX, MY);
+
+  // sea, printed flat with a little plate mottle
+  ctx.fillStyle = SEA; ctx.fillRect(0, 0, MW, MH);
+  for (let i = 0; i < 26; i++) {
+    ctx.fillStyle = rnd() > .5 ? "rgba(255,255,255,.05)" : "rgba(60,90,95,.04)";
+    ctx.beginPath();
+    ctx.ellipse(rr(0, MW), rr(0, 260), rr(30, 120), rr(10, 40), rr(-.2, .2), 0, 7);
+    ctx.fill();
+  }
+
+  // dashed graticule
+  ctx.save();
+  ctx.setLineDash([2, 7]); ctx.strokeStyle = "rgba(43,34,25,.20)"; ctx.lineWidth = 1;
+  for (let x = 32; x < MW; x += 74) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, MH); ctx.stroke(); }
+  for (let y = 32; y < MH; y += 74) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(MW, y); ctx.stroke(); }
+  ctx.restore();
+
+  // coast: land is below, sea above
+  const coast = [[-40,246],[62,232],[132,258],[198,220],[256,262],[324,252],[368,300],[424,294],
+    [480,326],[542,306],[604,336],[670,326],[720,356],[784,348],[856,372]];
+  const land = coast.concat([[856, 650], [-40, 650]]);
+
+  const off = (pts, d) => pts.map((p, i) => {
+    const a = pts[Math.max(0, i - 1)], b = pts[Math.min(pts.length - 1, i + 1)];
+    let nx = -(b[1] - a[1]), ny = b[0] - a[0];
+    const L = Math.hypot(nx, ny) || 1; nx /= L; ny /= L;
+    if (ny > 0) { nx = -nx; ny = -ny; }
+    return [p[0] + nx * d, p[1] + ny * d];
+  });
+  // six engraved ripple lines outside the coast, the outer ones broken
+  for (let k = 1; k <= 6; k++) {
+    const o = off(coast, k * 9);
+    ctx.beginPath(); ctx.moveTo(o[0][0], o[0][1]);
+    for (let i = 1; i < o.length; i++) {
+      if (k > 3 && i % 3 === 0) ctx.moveTo(o[i][0], o[i][1]);
+      else ctx.lineTo(o[i][0], o[i][1]);
+    }
+    ctx.strokeStyle = `rgba(43,34,25,${0.42 - k * 0.045})`;
+    ctx.lineWidth = k < 3 ? 1.4 : 1; ctx.stroke();
+  }
+  // engraved hatches biting into the sea
+  for (let i = 2; i < coast.length - 1; i++) {
+    const [x, y] = coast[i];
+    for (let j = 1; j <= 4; j++) {
+      const len = 7 - j * .8;
+      ctx.strokeStyle = "rgba(43,34,25,.22)"; ctx.lineWidth = .9;
+      ctx.beginPath(); ctx.moveTo(x, y - j * 9); ctx.lineTo(x + rr(-3, 3), y - j * 9 - len); ctx.stroke();
+    }
+  }
+
+  // land: flat sand, a lighter rim printed just inside the coast
+  poly(land); ctx.fillStyle = SAND; ctx.fill();
+  ctx.save();
+  poly(land); ctx.clip();
+  for (let i = 0; i < 20; i++) {
+    ctx.fillStyle = "rgba(120,92,52,.045)";
+    ctx.beginPath();
+    ctx.ellipse(rr(0, MW), rr(280, MH), rr(20, 90), rr(10, 30), 0, 0, 7); ctx.fill();
+  }
+  ctx.beginPath(); ctx.moveTo(coast[0][0], coast[0][1]);
+  for (const c of coast) ctx.lineTo(c[0], c[1]);
+  ctx.strokeStyle = "#EDE0BC"; ctx.lineWidth = 34; ctx.lineJoin = "round"; ctx.stroke();
+  ctx.restore();
+  ctx.beginPath(); ctx.moveTo(coast[0][0], coast[0][1]);
+  for (const c of coast) ctx.lineTo(c[0], c[1]);
+  ctx.strokeStyle = "rgba(43,34,25,.75)"; ctx.lineWidth = 1.6; ctx.stroke();
+
+  // place names: engraved small caps, pure ink, tracked out
+  const place = (txt, x, y, size, rot = 0, alpha = .78) => {
+    ctx.save(); ctx.translate(x, y); ctx.rotate(rot);
+    try { ctx.letterSpacing = `${(size * .22).toFixed(1)}px`; } catch {}
+    ctx.fontVariantCaps = "small-caps";
+    ctx.font = `${size}px Georgia, 'Times New Roman', serif`;
+    ctx.fillStyle = `rgba(43,34,25,${alpha})`;
+    ctx.textAlign = "center"; ctx.fillText(txt, 0, 0);
+    ctx.restore();
+  };
+  place("THE NARROWS", 500, 96, 15, -0.03);
+  place("MARSHLAND", 736, 468, 13, 0.04);
+  place("Cape of Pins", 744, 508, 10, 0.02, .62);
+
+  // compass rose
+  ctx.save(); ctx.translate(750, 92);
+  ctx.strokeStyle = "rgba(43,34,25,.65)"; ctx.lineWidth = 1.1;
+  ctx.beginPath(); ctx.arc(0, 0, 25, 0, 7); ctx.stroke();
+  ctx.beginPath(); ctx.arc(0, 0, 19, 0, 7); ctx.stroke();
+  for (let i = 0; i < 8; i++) {
+    const a = i * Math.PI / 4, L = i % 2 === 0 ? 25 : 15;
+    ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(Math.sin(a) * L, -Math.cos(a) * L); ctx.stroke();
+    if (i % 2 === 0) {
+      ctx.beginPath(); ctx.moveTo(0, 0);
+      ctx.lineTo(Math.sin(a) * L, -Math.cos(a) * L);
+      ctx.lineTo(Math.sin(a + .35) * 5, -Math.cos(a + .35) * 5); ctx.closePath();
+      ctx.fillStyle = "rgba(43,34,25,.55)"; ctx.fill();
+    }
+  }
+  ctx.font = "9px Georgia, serif"; ctx.fillStyle = "rgba(43,34,25,.7)";
+  ctx.textAlign = "center"; ctx.fillText("N", 0, -30);
+  ctx.restore();
+
+  // scale bar
+  ctx.save(); ctx.translate(636, 548);
+  for (let i = 0; i < 4; i++) {
+    ctx.fillStyle = i % 2 ? PAPER : "rgba(43,34,25,.82)";
+    ctx.fillRect(i * 34, 0, 34, 7);
+    ctx.strokeStyle = "rgba(43,34,25,.7)"; ctx.lineWidth = .8; ctx.strokeRect(i * 34, 0, 34, 7);
+  }
+  ctx.font = "8px 'Times New Roman', serif"; ctx.fillStyle = "rgba(43,34,25,.8)";
+  ctx.textAlign = "center";
+  ctx.fillText("0", 0, 18); ctx.fillText("50", 68, 18); ctx.fillText("100", 136, 18);
+  try { ctx.letterSpacing = "1.4px"; } catch {}
+  ctx.font = "8px Georgia, serif"; ctx.fillText("LEAGUES", 102, 28);
+  ctx.restore();
+
+  // --- cast shadows on the map: height is shadow -------------------------
+  const puppetShadow = (x, headY, r, s) => {
+    ctx.save();
+    ctx.filter = "blur(9px)";
+    ctx.fillStyle = "rgba(43,34,25,.20)";
+    ctx.beginPath(); ctx.ellipse(x + 28, headY + 22, r * .95, r * .95, 0, 0, 7); ctx.fill();
+    ctx.beginPath(); ctx.ellipse(x + 30, headY + 128 * s, 46 * s, 82 * s, -.05, 0, 7); ctx.fill();
+    ctx.restore();
+  };
+  puppetShadow(300, 362, 46, 1);
+  puppetShadow(632, 374, 41, .9);
+
+  // --- grey puppet (right): cut card, brass pins, smug -------------------
+  const drawFaceGrey = (x, y, r) => {
+    ctx.strokeStyle = INK; ctx.lineWidth = 2.2; ctx.lineCap = "round";
+    // half-lidded eyes
+    ctx.beginPath(); ctx.moveTo(x - r * .42, y - r * .1); ctx.lineTo(x - r * .12, y - r * .14); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(x + r * .12, y - r * .14); ctx.lineTo(x + r * .42, y - r * .1); ctx.stroke();
+    ctx.fillStyle = INK;
+    ctx.beginPath(); ctx.arc(x - r * .27, y - r * .02, 2.4, 0, 7); ctx.fill();
+    ctx.beginPath(); ctx.arc(x + r * .27, y - r * .02, 2.4, 0, 7); ctx.fill();
+    // one raised brow
+    ctx.beginPath(); ctx.moveTo(x + r * .1, y - r * .38); ctx.lineTo(x + r * .44, y - r * .46); ctx.stroke();
+    // flat smirk
+    ctx.beginPath(); ctx.moveTo(x - r * .26, y + r * .34); ctx.quadraticCurveTo(x + r * .02, y + r * .44, x + r * .3, y + r * .28); ctx.stroke();
+  };
+  const drawGrey = () => {
+    const x = 632, foot = 552, s = .9, r = 41, hy = 374;
+    capsule([x - 30, foot - 52], [x - 26, foot - 8], 20, GREY);
+    capsule([x + 30, foot - 52], [x + 26, foot - 8], 20, GREY);
+    ctx.fillStyle = INK;
+    ctx.beginPath(); ctx.ellipse(x - 34, foot - 5, 22, 9, 0, 0, 7); ctx.fill();
+    ctx.beginPath(); ctx.ellipse(x + 34, foot - 5, 22, 9, 0, 0, 7); ctx.fill();
+    card([[x - 42, hy + 52], [x + 42, hy + 52], [x + 36, hy + 138], [x - 36, hy + 138]], GREY, 6);
+    ctx.strokeStyle = "rgba(35,30,32,.45)"; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(x - 26, hy + 70); ctx.lineTo(x + 26, hy + 70); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(x - 22, hy + 118); ctx.lineTo(x + 22, hy + 118); ctx.stroke();
+    // arms up in protest
+    capsule([x - 28, hy + 58], [x - 68, hy + 10], 15, GREY);
+    capsule([x - 68, hy + 10], [x - 88, hy - 34], 14, GREY);
+    capsule([x + 28, hy + 58], [x + 70, hy + 12], 15, GREY);
+    capsule([x + 70, hy + 12], [x + 84, hy - 32], 14, GREY);
+    ctx.beginPath(); ctx.arc(x, hy, r, 0, 7);
+    ctx.strokeStyle = EDGE; ctx.lineWidth = 13; ctx.stroke();
+    ctx.fillStyle = GREY; ctx.fill();
+    ctx.strokeStyle = "rgba(43,34,25,.35)"; ctx.lineWidth = 1.2; ctx.stroke();
+    drawFaceGrey(x, hy, r);
+    pin(x - 28, hy + 56, 5.5); pin(x + 28, hy + 56, 5.5);
+    pin(x - 68, hy + 10, 5); pin(x + 70, hy + 12, 5);
+    pin(x - 30, hy + 132, 5); pin(x + 30, hy + 132, 5);
+  };
+  drawGrey();
+
+  // --- paper patch held aloft: big offset shadow, dashed print, torn edge
+  const patchBase = [[-72,-58],[-24,-72],[28,-60],[74,-52],[62,-10],[80,32],[50,36],[54,72],[12,64],[-6,80],[-32,60],[-64,66],[-58,22],[-78,-8]];
+  ctx.save();
+  ctx.translate(455, 218); ctx.rotate(-0.12);
+  const P = (pts, dx = 0, dy = 0) => {
+    ctx.beginPath(); ctx.moveTo(pts[0][0] + dx, pts[0][1] + dy);
+    for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0] + dx, pts[i][1] + dy);
+    ctx.closePath();
+  };
+  // the height shadow: 38 px offset, soft
+  ctx.save(); ctx.filter = "blur(15px)";
+  P(patchBase, 38, 44); ctx.fillStyle = "rgba(35,26,16,.27)"; ctx.fill();
+  ctx.restore();
+  P(patchBase, 10, 12); ctx.fillStyle = "rgba(35,26,16,.14)"; ctx.fill();
+  // card
+  P(patchBase);
+  ctx.strokeStyle = EDGE; ctx.lineWidth = 13; ctx.lineJoin = "round"; ctx.stroke();
+  ctx.fillStyle = BLUE_DEEP; ctx.fill();
+  // dashed printed line inside the edge
+  P(patchBase.map(([x, y]) => [x * .84, y * .84]));
+  ctx.setLineDash([7, 6]); ctx.strokeStyle = "rgba(247,240,220,.75)"; ctx.lineWidth = 1.4; ctx.stroke();
+  ctx.setLineDash([]);
+  // peeled corner, paper back showing
+  ctx.beginPath(); ctx.moveTo(80, 32); ctx.lineTo(50, 36); ctx.lineTo(54, 72); ctx.closePath();
+  ctx.fillStyle = "#FBF3DE"; ctx.fill();
+  ctx.strokeStyle = "rgba(43,34,25,.35)"; ctx.lineWidth = 1; ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(80, 32); ctx.lineTo(54, 72);
+  ctx.strokeStyle = "rgba(43,34,25,.5)"; ctx.stroke();
+  // torn fibres along the bottom
+  ctx.strokeStyle = "rgba(255,250,238,.9)"; ctx.lineWidth = 1.2; ctx.lineCap = "round";
+  const fibreEdge = patchBase.slice(6, 12);
+  for (let i = 0; i < fibreEdge.length; i++) {
+    const [x, y] = fibreEdge[i];
+    for (let j = 0; j < 5; j++) {
+      const a = rr(-.4, .9);
+      ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + Math.cos(a) * rr(3, 9), y + Math.sin(a) * rr(3, 9)); ctx.stroke();
+    }
+  }
+  ctx.restore();
+
+  // --- blue puppet: the claimant, arm up to the patch --------------------
+  const drawFaceBlue = (x, y, r) => {
+    ctx.strokeStyle = INK; ctx.lineWidth = 2.6; ctx.lineCap = "round";
+    // angry brows
+    ctx.beginPath(); ctx.moveTo(x - r * .44, y - r * .34); ctx.lineTo(x - r * .12, y - r * .18); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(x + r * .44, y - r * .34); ctx.lineTo(x + r * .12, y - r * .18); ctx.stroke();
+    ctx.fillStyle = INK;
+    ctx.beginPath(); ctx.arc(x - r * .25, y - r * .02, 3.2, 0, 7); ctx.fill();
+    ctx.beginPath(); ctx.arc(x + r * .25, y - r * .02, 3.2, 0, 7); ctx.fill();
+    // open shout
+    ctx.beginPath(); ctx.ellipse(x, y + r * .34, r * .24, r * .2, 0, 0, 7); ctx.fill();
+    ctx.fillStyle = PAPER;
+    ctx.fillRect(x - r * .16, y + r * .2, r * .32, 2.5);
+  };
+  const blueX = 300, blueFoot = 560, blueR = 46, blueHy = 362;
+  const shouldR = [blueX + 30, blueHy + 52], elbowR = [blueX + 86, blueHy - 8], handR = [404, 282];
+  const shouldL = [blueX - 30, blueHy + 54], elbowL = [blueX - 62, blueHy + 112], handL = [blueX - 40, blueHy + 150];
+
+  capsule([blueX - 32, blueFoot - 60], [blueX - 28, blueFoot - 8], 21, BLUE);
+  capsule([blueX + 32, blueFoot - 60], [blueX + 28, blueFoot - 8], 21, BLUE);
+  ctx.fillStyle = INK;
+  ctx.beginPath(); ctx.ellipse(blueX - 36, blueFoot - 5, 24, 10, 0, 0, 7); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(blueX + 36, blueFoot - 5, 24, 10, 0, 0, 7); ctx.fill();
+  card([[blueX - 46, blueHy + 54], [blueX + 46, blueHy + 54], [blueX + 40, blueHy + 144], [blueX - 40, blueHy + 144]], BLUE, 6.5);
+  // printed plate lines on the coat
+  ctx.strokeStyle = "rgba(35,45,70,.4)"; ctx.lineWidth = 1.1;
+  ctx.beginPath(); ctx.moveTo(blueX - 28, blueHy + 74); ctx.lineTo(blueX + 28, blueHy + 74); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(blueX - 24, blueHy + 126); ctx.lineTo(blueX + 24, blueHy + 126); ctx.stroke();
+  // back arm rests on the hip
+  capsule(shouldL, elbowL, 15, BLUE);
+  capsule(elbowL, handL, 14, BLUE);
+  // front arm raised toward the patch
+  capsule(shouldR, elbowR, 16, BLUE);
+  capsule(elbowR, handR, 15, BLUE);
+  // head: oversized, round, cut from the same card
+  ctx.beginPath(); ctx.arc(blueX, blueHy, blueR, 0, 7);
+  ctx.strokeStyle = EDGE; ctx.lineWidth = 14; ctx.stroke();
+  ctx.fillStyle = BLUE; ctx.fill();
+  ctx.strokeStyle = "rgba(43,34,25,.32)"; ctx.lineWidth = 1.3; ctx.stroke();
+  drawFaceBlue(blueX, blueHy, blueR);
+  // brass split pins at every joint
+  pin(shouldR[0], shouldR[1]); pin(elbowR[0], elbowR[1], 5.5);
+  pin(shouldL[0], shouldL[1]); pin(elbowL[0], elbowL[1], 5);
+  pin(blueX - 32, blueHy + 138, 5.5); pin(blueX + 32, blueHy + 138, 5.5);
+  pin(blueX, blueHy + 51, 5.5);
+  // the hand pinning the scrap
+  pin(handR[0] + 6, handR[1] - 6, 6);
+
+  // --- speech bubble: opaque paper, one shout, one Chinese line ----------
+  const bx = 86, by = 152, bw = 214, bh = 104;
+  ctx.save();
+  // tail first, body over its root
+  ctx.beginPath(); ctx.moveTo(bx + 118, by + bh - 4); ctx.lineTo(bx + 156, by + bh - 4); ctx.lineTo(blueX - 34, blueHy - 38);
+  ctx.closePath();
+  ctx.fillStyle = "#FFFBF0"; ctx.fill();
+  ctx.strokeStyle = INK; ctx.lineWidth = 2.2; ctx.stroke();
+  ctx.shadowColor = "rgba(35,26,16,.22)"; ctx.shadowBlur = 7; ctx.shadowOffsetX = 3; ctx.shadowOffsetY = 4;
+  roundRect(bx, by, bw, bh, 9); ctx.fillStyle = "#FFFBF0"; ctx.fill();
+  ctx.restore();
+  roundRect(bx, by, bw, bh, 9); ctx.strokeStyle = INK; ctx.lineWidth = 2.6; ctx.stroke();
+  ctx.textAlign = "center";
+  ctx.fillStyle = INK;
+  ctx.font = "34px 'Arial Black', Impact, sans-serif";
+  ctx.fillText("MINE!", bx + bw / 2, by + 52);
+  try { ctx.letterSpacing = "0.5px"; } catch {}
+  ctx.font = "19px 'KaiTi', 'STKaiti', 'ZCOOL KuaiLe', cursive";
+  ctx.fillStyle = RED;
+  ctx.fillText("这块地，我的！", bx + bw / 2, by + 82);
+  try { ctx.letterSpacing = "0px"; } catch {}
+
+  // year tag: lining figures, thin printed rule
+  ctx.save(); ctx.translate(16, 16); ctx.rotate(-0.035);
+  ctx.shadowColor = "rgba(35,26,16,.28)"; ctx.shadowBlur = 5; ctx.shadowOffsetX = 2; ctx.shadowOffsetY = 3;
+  ctx.fillStyle = "#F5E9C4"; ctx.fillRect(0, 0, 112, 44);
+  ctx.restore();
+  ctx.strokeStyle = "rgba(43,34,25,.6)"; ctx.lineWidth = 1.2; ctx.strokeRect(16, 16, 112, 44);
+  ctx.fillStyle = INK; ctx.textAlign = "center";
+  ctx.font = "bold 25px 'Times New Roman', 'Liberation Serif', serif";
+  ctx.fillText("1648", 72, 44);
+  ctx.strokeStyle = "rgba(43,34,25,.7)"; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(30, 51); ctx.lineTo(114, 51); ctx.stroke();
+
+  // ink panel frame
+  ctx.strokeStyle = INK; ctx.lineWidth = 4.5; ctx.strokeRect(1.5, 1.5, MW - 3, MH - 3);
+  ctx.restore(); // main panel
+
+  // --- narrow panel: the serious register (darker, colder, no jokes) -----
+  ctx.save();
+  ctx.beginPath(); ctx.rect(RX, RY, RW, RH); ctx.clip();
+  ctx.translate(RX, RY);
+  const dg = ctx.createLinearGradient(0, 0, 0, RH);
+  dg.addColorStop(0, "#333F42"); dg.addColorStop(1, "#2A3538");
+  ctx.fillStyle = dg; ctx.fillRect(0, 0, RW, RH);
+  // faded graticule
+  ctx.save(); ctx.setLineDash([2, 8]); ctx.strokeStyle = "rgba(210,220,215,.08)"; ctx.lineWidth = 1;
+  for (let x = 26; x < RW; x += 52) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, RH); ctx.stroke(); }
+  for (let y = 26; y < RH; y += 52) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(RW, y); ctx.stroke(); }
+  ctx.restore();
+  // a cold coastline fragment, engraved
+  const c2 = [[-20,140],[40,150],[76,182],[130,172],[170,206],[230,196],[286,222],[340,214]];
+  const o2 = (d) => c2.map(([x, y]) => [x, y - d]);
+  ctx.beginPath(); ctx.moveTo(-20, RH); ctx.lineTo(-20, 140);
+  for (const q of c2) ctx.lineTo(q[0], q[1]);
+  ctx.lineTo(340, RH); ctx.closePath();
+  ctx.fillStyle = "#3C4A4A"; ctx.fill();
+  for (let k = 1; k <= 4; k++) {
+    ctx.beginPath();
+    o2(k * 11).forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y));
+    ctx.strokeStyle = `rgba(190,205,200,${.26 - k * .045})`; ctx.lineWidth = 1; ctx.stroke();
+  }
+  ctx.beginPath(); c2.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y));
+  ctx.strokeStyle = "rgba(205,215,208,.4)"; ctx.lineWidth = 1.3; ctx.stroke();
+  // torn blue scrap from the main argument, dropped here
+  ctx.save(); ctx.translate(196, 352); ctx.rotate(-0.22);
+  const scrap = [[-46,-30],[-6,-40],[34,-30],[50,-4],[38,26],[44,58],[-2,48],[-30,56],[-44,22]];
+  ctx.save(); ctx.filter = "blur(8px)"; ctx.translate(8, 12);
+  poly(scrap); ctx.fillStyle = "rgba(15,12,8,.35)"; ctx.fill(); ctx.restore();
+  ctx.beginPath(); scrap.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)); ctx.closePath();
+  ctx.strokeStyle = "#D9D2BE"; ctx.lineWidth = 10; ctx.lineJoin = "round"; ctx.stroke();
+  ctx.fillStyle = "#4A6591"; ctx.fill();
+  ctx.strokeStyle = "rgba(20,26,40,.5)"; ctx.lineWidth = 1; ctx.stroke();
+  ctx.restore();
+  pin(186, 366, 6.5);
+  // place name, barely printed
+  ctx.save(); try { ctx.letterSpacing = "3px"; } catch {}
+  ctx.fontVariantCaps = "small-caps";
+  ctx.font = "13px Georgia, serif"; ctx.fillStyle = "rgba(205,215,208,.38)";
+  ctx.textAlign = "center"; ctx.fillText("THE NARROWS", RW / 2, 84);
+  ctx.restore();
+  // caption slip
+  ctx.save(); ctx.shadowColor = "rgba(0,0,0,.35)"; ctx.shadowBlur = 6; ctx.shadowOffsetY = 3;
+  ctx.fillStyle = "#EDE2C4"; ctx.fillRect(16, 498, RW - 32, 64);
+  ctx.restore();
+  ctx.strokeStyle = "rgba(43,34,25,.55)"; ctx.lineWidth = 1.2; ctx.strokeRect(16, 498, RW - 32, 64);
+  ctx.fillStyle = INK;
+  ctx.font = "italic 14px Georgia, serif"; ctx.textAlign = "left";
+  ctx.fillText("Later, the paper tore.", 30, 523);
+  ctx.font = "13px Georgia, serif"; ctx.fillStyle = "rgba(43,34,25,.75)";
+  ctx.fillText("Nobody laughed.", 30, 543);
+  ctx.textAlign = "right";
+  ctx.font = "bold 17px 'Times New Roman', serif"; ctx.fillStyle = INK;
+  ctx.fillText("1659", RW - 30, 536);
+  ctx.strokeStyle = INK; ctx.lineWidth = 4.5; ctx.strokeRect(1.5, 1.5, RW - 3, RH - 3);
+  ctx.restore();
+
+  // --- caption slip on the bottom gutter --------------------------------
+  ctx.save();
+  ctx.shadowColor = "rgba(35,26,16,.25)"; ctx.shadowBlur = 5; ctx.shadowOffsetX = 2; ctx.shadowOffsetY = 3;
+  ctx.fillStyle = "#F5E9C4"; ctx.fillRect(60, 652, 700, 34);
+  ctx.restore();
+  ctx.strokeStyle = "rgba(43,34,25,.5)"; ctx.lineWidth = 1; ctx.strokeRect(60, 652, 700, 34);
+  ctx.fillStyle = INK;
+  ctx.font = "italic 15px Georgia, serif"; ctx.textAlign = "left";
+  ctx.fillText("PLATE II  —  In which a border is only a line until someone cuts it.", 76, 674);
+  ctx.textAlign = "right";
+  ctx.font = "11px Georgia, serif"; ctx.fillStyle = "rgba(43,34,25,.6)";
+  try { ctx.letterSpacing = "1.5px"; } catch {}
+  ctx.fillText("THE PAPER WARS", 1196, 674);
+  ctx.restore(); // page clip
+
+  // --- one grain pass over the whole page --------------------------------
+  const grain = document.createElement("canvas");
+  grain.width = grain.height = 220;
+  const gctx = grain.getContext("2d");
+  const img = gctx.createImageData(220, 220);
+  for (let i = 0; i < img.data.length; i += 4) {
+    const v = 112 + Math.floor(rnd() * 48);
+    img.data[i] = img.data[i + 1] = img.data[i + 2] = v;
+    img.data[i + 3] = 255;
+  }
+  gctx.putImageData(img, 0, 0);
+  ctx.save();
+  ctx.beginPath(); ctx.rect(PX, PY, PW, PH); ctx.clip();
+  ctx.globalCompositeOperation = "overlay";
+  ctx.globalAlpha = 0.5;
+  ctx.fillStyle = ctx.createPattern(grain, "repeat");
+  ctx.fillRect(PX, PY, PW, PH);
+  ctx.restore();
+
+  // page edge: a little wear and a soft inner shadow
+  ctx.save();
+  ctx.beginPath(); ctx.rect(PX, PY, PW, PH); ctx.clip();
+  const vg = ctx.createLinearGradient(PX, PY, PX + PW, PY + PH);
+  vg.addColorStop(0, "rgba(255,250,232,.18)");
+  vg.addColorStop(.5, "rgba(0,0,0,0)");
+  vg.addColorStop(1, "rgba(90,68,40,.12)");
+  ctx.fillStyle = vg; ctx.fillRect(PX, PY, PW, PH);
+  ctx.restore();
+  ctx.strokeStyle = "rgba(90,70,45,.35)"; ctx.lineWidth = 1;
+  ctx.strokeRect(PX + .5, PY + .5, PW - 1, PH - 1);
+
+  return cv;
+}
+
+// ---------------------------------------------------------------- stage modes
+async function comicMode() {
+  scene.background = new THREE.Color(0x3a2f25);
+  const cam = new THREE.OrthographicCamera(-8, 8, 4.5, -4.5, 0.1, 100);
+  cam.up.set(0, 0, -1);
+  cam.position.set(0, 20, 0);
+  cam.lookAt(0, 0, 0);
+
+  scene.add(new THREE.HemisphereLight(0xfff0d8, 0x3b2f22, 2.0));
+  const key = new THREE.PointLight(0xffe2b8, 120, 40, 2);
+  key.position.set(-7, 9, -6);
+  scene.add(key);
+  const fill = new THREE.PointLight(0xc8d8ff, 40, 30, 2);
+  fill.position.set(6, 7, 7);
+  scene.add(fill);
+
+  await new Promise((resolve) => new GLTFLoader().load(set, (gltf) => {
+    const stage = gltf.scene;
+    stage.traverse((o) => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+    scene.add(stage);
+    resolve();
+  }, undefined, () => resolve()));
+
+  renderer.render(scene, cam);
+
+  const overlay = drawComic();
+  const out = document.createElement("canvas");
+  out.width = W; out.height = H;
+  const octx = out.getContext("2d");
+  octx.drawImage(renderer.domElement, 0, 0, W, H);
+  octx.drawImage(overlay, 0, 0, W, H);
+  harvest(out.toDataURL("image/png"), W, H, octx);
+}
+
+async function objectMode() {
+  scene.background = new THREE.Color(0x05060a);
+  scene.fog = new THREE.FogExp2(0x05060a, 0.035);
+  const camera = new THREE.PerspectiveCamera(32, W / H, 0.1, 200);
+  const z = 13.0 - t * 0.55;
+  const y = 2.2 + t * 0.06;
+  camera.position.set(Math.sin(t * 0.05) * 0.6, y, z);
+  camera.lookAt(0, 2.9, 0);
+
+  scene.add(new THREE.HemisphereLight(0x3b4a63, 0x141018, 0.9));
+  const key = new THREE.DirectionalLight(0xffb070, 1.9);
+  key.position.set(2.5, 7.5, -5.5);
+  key.castShadow = true;
+  key.shadow.mapSize.set(1024, 1024);
+  key.shadow.camera.near = 1; key.shadow.camera.far = 40;
+  key.shadow.camera.left = -12; key.shadow.camera.right = 12;
+  key.shadow.camera.top = 12; key.shadow.camera.bottom = -12;
+  key.shadow.bias = -0.0012;
+  scene.add(key);
+  const rim = new THREE.DirectionalLight(0x6fa8ff, 1.1);
+  rim.position.set(-6, 4, 6);
+  scene.add(rim);
+  const bounce = new THREE.PointLight(0xff7a3c, 5, 18, 2);
+  bounce.position.set(0, 1.4, 3.2);
+  scene.add(bounce);
+
+  new GLTFLoader().load(set, (gltf) => {
+    const stage = gltf.scene;
+    stage.traverse((o) => {
+      if (!o.isMesh) return;
+      o.castShadow = true; o.receiveShadow = true;
+      o.material.envMapIntensity = 1.0;
+    });
+    scene.add(stage);
+    renderer.render(scene, camera);
+    const url = renderer.domElement.toDataURL("image/png");
+    const div = document.createElement("div");
+    div.id = "frame";
+    div.textContent = url;
+    document.body.appendChild(div);
+    const gl = renderer.getContext();
+    const bw = gl.drawingBufferWidth, bh = gl.drawingBufferHeight;
+    const buf = new Uint8Array(bw * bh * 4);
+    gl.readPixels(0, 0, bw, bh, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+    let sum = 0, clip = 0, dark = 0;
+    for (let i = 0; i < buf.length; i += 4) {
+      const lum = (0.2126 * buf[i] + 0.7152 * buf[i + 1] + 0.0722 * buf[i + 2]) / 255;
+      sum += lum;
+      if (buf[i] > 250 && buf[i + 1] > 250 && buf[i + 2] > 250) clip += 1;
+      if (lum < 8 / 255) dark += 1;
+    }
+    document.title = `t=${t} mean:${(sum / (bw * bh)).toFixed(4)} clip:${(clip / (bw * bh)).toFixed(4)} dark:${(dark / (bw * bh)).toFixed(4)}`;
+  }, undefined, (err) => {
+    document.title = "LOAD FAILED: " + err.message;
+    document.body.insertAdjacentHTML("beforeend", `<pre id="err">${err.message}</pre>`);
+  });
+}
+
+if (set.includes("comic-history")) await comicMode();
+else await objectMode();
+</script></body></html>

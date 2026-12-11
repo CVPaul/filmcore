@@ -1,0 +1,6 @@
+# Stick-figure Explainer, frame 0. Paper, ink figures, joined hands and the accent run
+# are flat material: they are drawn once on Canvas 2D in web/stage.html and carried by
+# an orthographic camera. Sculta supplies the sheet they sit on. This is a page facing
+# the camera, not a floor, so its thin axis is y in Sculta (Z-up); the exporter turns
+# that into the screen plane. A floor here would be edge-on and invisible.
+page = box(12.8, 0.03, 7.2) | mat("paper", color=(0.953, 0.941, 0.918), metallic=0, roughness=0.98)

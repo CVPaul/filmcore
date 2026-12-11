@@ -1,0 +1,813 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>html,body{margin:0;background:#000;overflow:hidden}canvas{display:block}</style>
+<script type="importmap">
+{ "imports": {
+  "three": "/three/build/three.module.js",
+  "three/addons/": "/three/examples/jsm/"
+} }
+</script>
+</head>
+<body><canvas id="c"></canvas>
+<script type="module">
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+
+// Copperplate engraving, frame 0.
+// The plate is a 2D print, so it is drawn in 2D: an intaglio line is ink held in a
+// groove, and tone is made of swelling lines - never of a grey fill. Wash is laid
+// under the ink, the plate mark and ruled border belong to the sheet. Sculta supplies
+// the sheet; the camera is orthographic and fills the frame with the proof.
+const W = 1280, H = 720, S = 2;
+window.addEventListener("error", (e) => {
+  document.title = "JS ERROR: " + (e.message || e.error);
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${e.message}</pre>`);
+});
+const p = new URLSearchParams(location.search);
+const t = Number(p.get("t") || 0);
+const set = p.get("set") || "/film/sets/demo-engraving.glb";
+
+const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById("c"), antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1);
+renderer.setSize(W, H, false);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.NoToneMapping;
+
+const scene = new THREE.Scene();
+const camera = new THREE.OrthographicCamera(-8, 8, 4.5, -4.5, 0.1, 50);
+camera.position.set(0, 0, 10);
+camera.lookAt(0, 0, 0);
+
+// ---------------------------------------------------------------- deterministic
+function mulberry32(a) {
+  return function () {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    let r = Math.imul(a ^ (a >>> 15), 1 | a);
+    r = (r + Math.imul(r ^ (r >>> 7), 61 | r)) ^ r;
+    return ((r ^ (r >>> 14)) >>> 0) / 4294967296;
+  };
+}
+const rnd = mulberry32(18370411);
+const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v));
+const smooth = (v) => v * v * (3 - 2 * v);
+const sstep = (a, b, x) => smooth(clamp((x - a) / (b - a)));
+const PAPER = "#f1e8d2";
+const ink = (a = 1) => `rgba(28,21,16,${a})`;
+const ROMAN = `'Bodoni MT','Bodoni 72',Didot,'Palatino Linotype',Georgia,serif`;
+const ITAL = `italic 'Bodoni MT','Bodoni 72',Didot,'Palatino Linotype',Georgia,serif`;
+const SCRIPT = `'Pinyon Script','Segoe Script','Ink Free',cursive`;
+
+// ---------------------------------------------------------------- curve helpers
+function bez(c, u) {
+  const [a, b, d, e] = c, v = 1 - u;
+  const k0 = v * v * v, k1 = 3 * v * v * u, k2 = 3 * v * u * u, k3 = u * u * u;
+  return { x: k0 * a[0] + k1 * b[0] + k2 * d[0] + k3 * e[0], y: k0 * a[1] + k1 * b[1] + k2 * d[1] + k3 * e[1] };
+}
+function bezTan(c, u) {
+  const [a, b, d, e] = c, v = 1 - u;
+  return {
+    x: 3 * v * v * (b[0] - a[0]) + 6 * v * u * (d[0] - b[0]) + 3 * u * u * (e[0] - d[0]),
+    y: 3 * v * v * (b[1] - a[1]) + 6 * v * u * (d[1] - b[1]) + 3 * u * u * (e[1] - d[1]),
+  };
+}
+function sampler(segs, n = 60) {
+  const per = Math.max(2, Math.ceil(n / segs.length));
+  const out = [];
+  for (const s of segs) for (let i = 0; i < per; i++) out.push(bez(s, i / per));
+  out.push(bez(segs[segs.length - 1], 1));
+  return (u) => {
+    const f = clamp(u) * (out.length - 1), i = Math.floor(f), k = f - i;
+    const a = out[i], b = out[Math.min(i + 1, out.length - 1)];
+    return { x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k };
+  };
+}
+function sampleSegs(segs, n = 24) {
+  const per = Math.max(2, Math.ceil(n / segs.length)), out = [];
+  for (const s of segs) for (let i = 0; i < per; i++) out.push(bez(s, i / per));
+  out.push(bez(segs[segs.length - 1], 1));
+  return out;
+}
+function pathOf(pts) {
+  const q = new Path2D();
+  q.moveTo(pts[0].x, pts[0].y);
+  for (let i = 1; i < pts.length; i++) q.lineTo(pts[i].x, pts[i].y);
+  q.closePath();
+  return q;
+}
+function mirror(pts) { return pts.map((q) => ({ x: 1280 - q.x, y: q.y })); }
+
+// Every line swells from a hair to its belly and lifts to a point.
+function strokePoly(g, pts, w, o = {}) {
+  if (pts.length < 2) return;
+  const alpha = o.alpha ?? 0.86, taper = o.taper ?? 0.22, N = pts.length - 1;
+  g.lineCap = "round";
+  g.strokeStyle = ink(alpha);
+  let prev = pts[0];
+  for (let i = 1; i <= N; i++) {
+    const u = i / N, pt = pts[i];
+    const mid = clamp(u - 0.5 / N, 0.001, 0.999);
+    let sw = 0.2 + 0.8 * Math.pow(Math.sin(Math.PI * mid), 0.7);
+    const tf = 0.12 + 0.88 * sstep(0, taper, Math.min(u, 1 - u));
+    let ww = w * sw * tf;
+    if (o.widthFn) ww *= o.widthFn(u, pt);
+    g.beginPath();
+    g.moveTo(prev.x, prev.y);
+    g.lineTo(pt.x, pt.y);
+    g.lineWidth = Math.max(0.035, ww);
+    g.stroke();
+    prev = pt;
+  }
+}
+function strokeCurve(g, seg, w, o = {}) {
+  const pts = [];
+  const N = o.N || 26;
+  for (let i = 0; i <= N; i++) pts.push(bez(seg, i / N));
+  strokePoly(g, pts, w, o);
+}
+function strokeQuad(g, p0, pc, p1, w, o = {}) {
+  const pts = [];
+  const N = o.N || 12;
+  for (let i = 0; i <= N; i++) {
+    const u = i / N, v = 1 - u;
+    pts.push({ x: v * v * p0.x + 2 * v * u * pc.x + u * u * p1.x, y: v * v * p0.y + 2 * v * u * pc.y + u * u * p1.y });
+  }
+  strokePoly(g, pts, w, o);
+}
+function circlePts(cx, cy, r, n = 48) {
+  const out = [];
+  for (let i = 0; i <= n; i++) {
+    const a = (i / n) * Math.PI * 2;
+    out.push({ x: cx + Math.cos(a) * r, y: cy + Math.sin(a) * r });
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------- the figure
+// A moth, drawn as a natural-history specimen. Right side authored, left mirrored.
+const FW_SEGS = [
+  [[646, 284], [744, 246], [852, 198], [926, 176]],   // leading edge
+  [[926, 176], [912, 238], [862, 300], [796, 337]],   // outer margin
+  [[796, 337], [744, 330], [678, 316], [645, 309]],   // trailing edge
+];
+const HW_SEGS = [
+  [[648, 332], [736, 334], [818, 352], [854, 401]],
+  [[854, 401], [860, 452], [806, 491], [728, 490]],
+  [[728, 490], [678, 488], [650, 462], [643, 418]],
+];
+const BODY_SEGS = [
+  [[640, 238], [654, 238], [662, 246], [662, 254]],
+  [[662, 254], [674, 258], [678, 268], [676, 282]],
+  [[676, 282], [676, 300], [670, 306], [666, 312]],
+  [[666, 312], [664, 350], [660, 400], [650, 442]],
+  [[650, 442], [646, 460], [643, 470], [640, 474]],
+  [[640, 474], [637, 470], [634, 460], [630, 442]],
+  [[630, 442], [620, 400], [616, 350], [614, 312]],
+  [[614, 312], [610, 306], [604, 300], [604, 282]],
+  [[604, 282], [602, 268], [606, 258], [618, 254]],
+  [[618, 254], [618, 246], [626, 238], [640, 238]],
+];
+const fwR = sampleSegs(FW_SEGS), fwL = mirror(fwR);
+const hwR = sampleSegs(HW_SEGS), hwL = mirror(hwR);
+const bodyPts = sampleSegs(BODY_SEGS);
+const fwPathR = pathOf(fwR), fwPathL = pathOf(fwL);
+const hwPathR = pathOf(hwR), hwPathL = pathOf(hwL);
+const bodyPath = pathOf(bodyPts);
+
+// Hatch boundaries: leading edge root->tip, and the trailing root->outer corner.
+const fwA = sampler([FW_SEGS[0]]), fwB = sampler([[[645, 309], [700, 323], [752, 332], [796, 337]]]);
+const hwA = sampler([HW_SEGS[0]]), hwB = sampler([[[643, 418], [672, 454], [700, 478], [728, 490]]]);
+const toneFW = (u, tt) => clamp(
+  0.95 * sstep(0.24, 0.90, tt) +
+  0.34 * sstep(0.55, 0.98, u) * sstep(0.15, 0.80, tt) +
+  0.16 * (1 - sstep(0.05, 0.30, u)) * sstep(0.30, 0.80, tt)
+);
+const toneHW = (u, tt) => clamp(
+  0.30 + 0.58 * sstep(0.15, 0.90, tt) + 0.24 * sstep(0.50, 0.95, u)
+);
+const atWing = (A, B, u, tt) => {
+  const a = A(u), b = B(u);
+  return { x: a.x + (b.x - a.x) * tt, y: a.y + (b.y - a.y) * tt };
+};
+
+// ---------------------------------------------------------------- paper
+const paperC = document.createElement("canvas");
+paperC.width = W * S; paperC.height = H * S;
+const pg = paperC.getContext("2d");
+pg.scale(S, S);
+
+const washC = document.createElement("canvas");
+washC.width = W * S; washC.height = H * S;
+const wg = washC.getContext("2d");
+wg.scale(S, S);
+
+const inkC = document.createElement("canvas");
+inkC.width = W * S; inkC.height = H * S;
+const ig = inkC.getContext("2d");
+ig.scale(S, S);
+
+function drawPaper(g) {
+  g.fillStyle = PAPER;
+  g.fillRect(0, 0, W, H);
+
+  // low-frequency mottle: a rag sheet is never one value
+  for (let i = 0; i < 460; i++) {
+    const x = rnd() * W, y = rnd() * H, r = 18 + rnd() * 150;
+    const gr = g.createRadialGradient(x, y, 0, x, y, r);
+    const warm = rnd() < 0.5;
+    gr.addColorStop(0, warm ? `rgba(196,164,116,${0.012 + rnd() * 0.022})` : `rgba(255,251,238,${0.014 + rnd() * 0.026})`);
+    gr.addColorStop(1, "rgba(0,0,0,0)");
+    g.fillStyle = gr;
+    g.beginPath(); g.arc(x, y, r, 0, 7); g.fill();
+  }
+
+  // laid lines and chain lines
+  g.strokeStyle = "rgba(120,96,64,0.040)";
+  g.lineWidth = 0.5;
+  for (let y = 0; y < H; y += 4.3) {
+    g.beginPath(); g.moveTo(0, y + (rnd() - 0.5) * 0.5); g.lineTo(W, y + (rnd() - 0.5) * 0.5); g.stroke();
+  }
+  g.strokeStyle = "rgba(120,96,64,0.050)";
+  g.lineWidth = 0.9;
+  for (let x = 64; x < W; x += 64) {
+    g.beginPath(); g.moveTo(x + (rnd() - 0.5) * 1.2, 0); g.lineTo(x + (rnd() - 0.5) * 1.2, H); g.stroke();
+  }
+
+  // fibres
+  for (let i = 0; i < 1500; i++) {
+    const x = rnd() * W, y = rnd() * H, len = 2 + rnd() * 13, a = (rnd() - 0.5) * 0.35;
+    g.strokeStyle = rnd() < 0.55 ? `rgba(120,96,64,${0.03 + rnd() * 0.05})` : `rgba(255,250,235,${0.06 + rnd() * 0.08})`;
+    g.lineWidth = 0.45 + rnd() * 0.5;
+    g.beginPath();
+    g.moveTo(x, y);
+    g.quadraticCurveTo(x + Math.cos(a) * len * 0.6, y + Math.sin(a) * len * 0.6 + (rnd() - 0.5) * 2, x + Math.cos(a) * len, y + Math.sin(a) * len);
+    g.stroke();
+  }
+
+  // sparse foxing
+  for (let i = 0; i < 14; i++) {
+    const x = rnd() * W, y = rnd() * H, r = 1.5 + rnd() * 7;
+    const gr = g.createRadialGradient(x, y, 0, x, y, r);
+    gr.addColorStop(0, `rgba(146,96,50,${0.05 + rnd() * 0.10})`);
+    gr.addColorStop(1, "rgba(146,96,50,0)");
+    g.fillStyle = gr;
+    g.beginPath(); g.arc(x, y, r, 0, 7); g.fill();
+  }
+
+  // grain
+  const img = g.getImageData(0, 0, W * S, H * S), d = img.data;
+  for (let i = 0; i < d.length; i += 4) {
+    const n = (rnd() - 0.5) * 9;
+    d[i] += n; d[i + 1] += n; d[i + 2] += n * 0.8;
+  }
+  g.putImageData(img, 0, 0);
+
+  // faint ink residue inside the plate mark
+  const veil = g.createRadialGradient(640, 330, 140, 640, 330, 780);
+  veil.addColorStop(0, "rgba(168,136,88,0)");
+  veil.addColorStop(1, "rgba(150,118,76,0.045)");
+  g.fillStyle = veil;
+  g.fillRect(30, 20, 1220, 680);
+
+  // pressed plate mark: dark bite outside, paper bevel catching the light
+  g.strokeStyle = "rgba(92,72,46,0.22)"; g.lineWidth = 1.4; g.strokeRect(35.5, 25.5, 1209, 669);
+  g.strokeStyle = "rgba(255,252,240,0.55)"; g.lineWidth = 1.0; g.strokeRect(37.5, 27.5, 1205, 665);
+  g.strokeStyle = "rgba(92,72,46,0.10)"; g.lineWidth = 2.2; g.strokeRect(34.0, 24.0, 1212, 672);
+
+  // ruled border: one rule and one hairline
+  g.strokeStyle = ink(0.60); g.lineWidth = 1.9; g.strokeRect(54, 44, 1172, 632);
+  g.strokeStyle = ink(0.42); g.lineWidth = 0.8; g.strokeRect(60.5, 50.5, 1159, 619);
+}
+
+// ---------------------------------------------------------------- hand colour
+// Wash is transparent, laid over the paper and under every ink line. It spills a few
+// pixels past the contour, pools at the edge, and carries granulation.
+function washShape(g, path, cx, cy, rgb, alpha, dots = 300) {
+  g.save();
+  g.globalCompositeOperation = "multiply";
+  g.filter = "blur(2.2px)";
+  const gr = g.createRadialGradient(cx, cy, 0, cx, cy, 260);
+  gr.addColorStop(0, `rgba(${rgb},${alpha})`);
+  gr.addColorStop(0.55, `rgba(${rgb},${alpha * 0.82})`);
+  gr.addColorStop(1, `rgba(${rgb},${alpha * 0.52})`);
+  g.fillStyle = gr;
+  g.fill(path);
+  g.restore();
+
+  // granulation, clipped to the region
+  g.save();
+  g.globalCompositeOperation = "multiply";
+  g.clip(path);
+  for (let i = 0; i < dots; i++) {
+    const u = rnd() * Math.PI * 2, rr = Math.sqrt(rnd());
+    let x, y;
+    if (rnd() < 0.5) {
+      x = cx + Math.cos(u) * rr * 205; y = cy + Math.sin(u) * rr * 190;
+    } else {
+      x = 320 + rnd() * 620; y = 150 + rnd() * 360;
+    }
+    g.fillStyle = `rgba(${rgb},${0.05 + rnd() * 0.10})`;
+    g.beginPath(); g.arc(x, y, 0.35 + rnd() * 1.2, 0, 7); g.fill();
+  }
+  g.restore();
+
+  // tide line at the wet edge
+  g.save();
+  g.globalCompositeOperation = "multiply";
+  g.filter = "blur(0.7px)";
+  g.strokeStyle = `rgba(${rgb},${alpha * 0.55})`;
+  g.lineWidth = 2.1;
+  g.stroke(path);
+  g.restore();
+}
+
+function drawWash(g) {
+  // blue-grey wings, amber body and hindwings; one stronger pigment (amber)
+  washShape(g, fwPathR, 700, 255, "96,124,131", 0.32);
+  washShape(g, fwPathL, 580, 255, "96,124,131", 0.30);
+  washShape(g, hwPathR, 760, 430, "181,122,46", 0.40);
+  washShape(g, hwPathL, 520, 430, "181,122,46", 0.38);
+  washShape(g, bodyPath, 640, 360, "170,108,40", 0.34, 160);
+}
+
+// ---------------------------------------------------------------- ink
+function drawShadow(g) {
+  g.save();
+  const sh = new Path2D();
+  sh.ellipse(720, 505, 218, 40, 0, 0, Math.PI * 2);
+  g.clip(sh);
+  for (let y = 468; y < 546; y += 5.0) {
+    const d = Math.abs(y - 505) / 40;
+    const a = 0.30 * (1 - d * 0.7);
+    const pts = [];
+    for (let i = 0; i <= 8; i++) {
+      const x = 500 + (440 * i) / 8;
+      pts.push({ x, y: y + Math.sin((i / 8) * Math.PI) * 3 + (rnd() - 0.5) * 0.5 });
+    }
+    strokePoly(g, pts, 0.75, { alpha: a, taper: 0.1 });
+  }
+  // the core of the shadow gets a second, crossing family
+  const core = new Path2D();
+  core.ellipse(720, 505, 100, 20, 0, 0, Math.PI * 2);
+  g.clip(core);
+  for (let i = 0; i < 34; i++) {
+    const x = 600 + (240 * i) / 33;
+    const pts = [];
+    for (let k = 0; k <= 5; k++) {
+      const u = k / 5;
+      pts.push({ x: x + (u - 0.5) * 26, y: 485 + u * 40 });
+    }
+    strokePoly(g, pts, 0.62, { alpha: 0.26, taper: 0.25 });
+  }
+  g.restore();
+}
+
+function hatchWing(g, path, clipExcl, A, B, toneFn, tint, edge, centre) {
+  g.save();
+  g.clip(clipExcl, "evenodd");
+
+  // first family: ribbons running root to margin, following the wing's length
+  const NT = 34;
+  for (let i = 1; i < NT; i++) {
+    const tt = i / NT;
+    const tone = clamp(Math.max(toneFn(0.35, tt), toneFn(0.62, tt)) * tint);
+    if (tone < 0.12) continue;
+    if (tone < 0.30 && i % 2 === 0) continue;
+    const pts = [];
+    for (let k = 0; k <= 24; k++) {
+      const u = 0.05 + (0.90 * k) / 24;
+      pts.push(atWing(A, B, u, tt));
+    }
+    strokePoly(g, pts, 0.42 + tone * 2.05, { alpha: 0.32 + 0.56 * tone, taper: 0.26 });
+  }
+
+  // second family: crossing only where the tone has passed the half-tone
+  for (let i = 2; i < 46; i++) {
+    const u = 0.06 + (0.90 * i) / 46;
+    const tone = clamp(toneFn(u, 0.82) * tint);
+    if (tone < 0.48) continue;
+    const p0 = atWing(A, B, u, 0.36);
+    const p1 = atWing(A, B, u, 1.0);
+    const pc = { x: (p0.x + p1.x) / 2 + (p1.y - p0.y) * 0.055, y: (p0.y + p1.y) / 2 - (p1.x - p0.x) * 0.055 };
+    strokeQuad(g, p0, pc, p1, 0.36 + tone * 0.95, { alpha: 0.30 + 0.42 * tone, taper: 0.22, N: 10 });
+  }
+
+  // third family: short diagonals in the deepest darks, making lozenges
+  for (let u = 0.42; u < 0.99; u += 0.045) {
+    for (let tt = 0.52; tt < 0.99; tt += 0.055) {
+      if (toneFn(u, tt) * tint < 0.72) continue;
+      const p0 = atWing(A, B, u, tt);
+      const p1 = atWing(A, B, u + 0.032, tt + 0.045);
+      const pc = { x: (p0.x + p1.x) / 2 + 1.4, y: (p0.y + p1.y) / 2 - 0.8 };
+      strokeQuad(g, p0, pc, p1, 0.34 + (toneFn(u, tt) * tint) * 0.5, { alpha: 0.5, taper: 0.3, N: 6 });
+    }
+  }
+
+  // velvety margin: dense short strokes cut inward from the outer edge
+  for (let i = 1; i < edge.length - 1; i += 0.5) {
+    const k = Math.round(i);
+    const q = edge[k];
+    if (!q) continue;
+    const dx = centre.x - q.x, dy = centre.y - q.y, d = Math.hypot(dx, dy) || 1;
+    const len = 3.4 + 6.4 * rnd();
+    const tip = { x: q.x + (dx / d) * len, y: q.y + (dy / d) * len };
+    const mid = { x: q.x + (dx / d) * len * 0.45 + (rnd() - 0.5) * 2, y: q.y + (dy / d) * len * 0.45 + (rnd() - 0.5) * 2 };
+    strokeQuad(g, { x: q.x, y: q.y }, mid, tip, 0.7 + rnd() * 0.7, { alpha: 0.62, taper: 0.35, N: 5 });
+  }
+  g.restore();
+}
+
+function drawWings(g) {
+  const tintR = 1.08, tintL = 0.90;
+
+  // far wings first, with forewing and body cut out of them
+  const hwClipR = new Path2D(); hwClipR.addPath(hwPathR); hwClipR.addPath(fwPathR); hwClipR.addPath(bodyPath);
+  const hwClipL = new Path2D(); hwClipL.addPath(hwPathL); hwClipL.addPath(fwPathL); hwClipL.addPath(bodyPath);
+  const hwEdge = sampleSegs([HW_SEGS[1]], 26);
+  hatchWing(g, hwPathR, hwClipR, hwA, hwB, toneHW, tintR, hwEdge, { x: 750, y: 400 });
+  hatchWing(g, hwPathL, hwClipL, mirrorPtsSampler(hwA), mirrorPtsSampler(hwB), toneHW, tintL, mirror(hwEdge), { x: 530, y: 400 });
+
+  // forewings
+  const fwClipR = new Path2D(); fwClipR.addPath(fwPathR); fwClipR.addPath(bodyPath);
+  const fwClipL = new Path2D(); fwClipL.addPath(fwPathL); fwClipL.addPath(bodyPath);
+  const fwEdge = sampleSegs([FW_SEGS[1]], 26);
+  hatchWing(g, fwPathR, fwClipR, fwA, fwB, toneFW, tintR, fwEdge, { x: 780, y: 260 });
+  hatchWing(g, fwPathL, fwClipL, mirrorPtsSampler(fwA), mirrorPtsSampler(fwB), toneFW, tintL, mirror(fwEdge), { x: 500, y: 260 });
+
+  // veins on the forewings, fine but unbroken
+  for (const side of [0, 1]) {
+    const A = side ? mirrorPtsSampler(fwA) : fwA, B = side ? mirrorPtsSampler(fwB) : fwB;
+    const clipPath = side ? fwPathL : fwPathR;
+    g.save(); g.clip(clipPath);
+    for (const tt of [0.18, 0.33, 0.48, 0.63, 0.78]) {
+      const p0 = atWing(A, B, 0.13, tt), p2 = atWing(A, B, 0.93, tt);
+      const c = { x: (p0.x + p2.x) / 2 + (p2.y - p0.y) * 0.035, y: (p0.y + p2.y) / 2 - (p2.x - p0.x) * 0.035 };
+      strokeQuad(g, p0, c, p2, 0.72, { alpha: 0.66, taper: 0.20, N: 22 });
+    }
+    g.restore();
+  }
+
+  // eye-spots: concentric burin rings over a dense stipple
+  for (const ex of [824, 456]) {
+    const ey = 252;
+    for (const [r, w] of [[27, 1.5], [18, 1.1], [9, 0.9]]) {
+      strokePoly(g, circlePts(ex, ey, r, 40), w, { alpha: 0.85, taper: 0.02 });
+    }
+    g.save();
+    const spot = new Path2D(); spot.arc(ex, ey, 26, 0, 7);
+    g.clip(spot);
+    for (let i = 0; i < 150; i++) {
+      const a = rnd() * Math.PI * 2, r = 2 + Math.sqrt(rnd()) * 23;
+      g.fillStyle = ink(0.35 + rnd() * 0.5);
+      g.beginPath(); g.arc(ex + Math.cos(a) * r, ey + Math.sin(a) * r, 0.35 + rnd() * 0.65, 0, 7); g.fill();
+    }
+    for (let i = 0; i < 46; i++) {
+      const a = rnd() * Math.PI * 2, r = Math.sqrt(rnd()) * 10;
+      g.fillStyle = ink(0.7 + rnd() * 0.25);
+      g.beginPath(); g.arc(ex + Math.cos(a) * r, ey + Math.sin(a) * r, 0.4 + rnd() * 0.6, 0, 7); g.fill();
+    }
+    g.restore();
+  }
+
+  // contours: one continuous swelling cut per wing, clipped where the body lies in front
+  drawOutline(g, fwR, bodyPath, 1.0);
+  drawOutline(g, fwL, bodyPath, 1.0);
+  drawOutline(g, hwR, bodyPath, 0.92);
+  drawOutline(g, hwL, bodyPath, 0.92);
+}
+
+// mirror a sampler about the moth's axis
+function mirrorPtsSampler(fn) {
+  return (u) => { const q = fn(u); return { x: 1280 - q.x, y: q.y }; };
+}
+
+function drawOutline(g, pts, excl, weight) {
+  const clipP = new Path2D();
+  clipP.addPath(pathOf(pts)); clipP.addPath(excl);
+  g.save();
+  g.clip(clipP, "evenodd");
+  const light = (q) => clamp(0.35 + 0.62 * ((q.x - 360) / 600) + 0.38 * ((q.y - 120) / 300));
+  strokePoly(g, [...pts, pts[0]], 2.1 * weight, {
+    alpha: 0.92, taper: 0.02,
+    widthFn: (u, q) => 0.66 + 0.9 * light(q),
+  });
+  g.restore();
+}
+
+function drawBody(g) {
+  g.save();
+  g.clip(bodyPath);
+
+  // abdomen: segment rings, heavier on the side turned from the light
+  for (let y = 312; y < 462; y += 5.4) {
+    const u = (y - 312) / 150;
+    const w = 24 - 13 * u;
+    const a = 0.32 + 0.58 * sstep(0.05, 0.95, (640 + w - 604) / 74);
+    const pts = [];
+    for (let i = 0; i <= 12; i++) {
+      const k = i / 12;
+      const x = 640 - w + 2 * w * k;
+      const yy = y + Math.sin(k * Math.PI) * (2.4 - 1.2 * u);
+      pts.push({ x, y: yy });
+    }
+    strokePoly(g, pts, 0.55 + 0.75 * a, { alpha: 0.36 + 0.42 * a, taper: 0.14, widthFn: (uu, q) => 0.55 + 1.0 * sstep(600, 676, q.x) });
+  }
+  // longitudinal cross-lines on the shaded right flank
+  for (let i = 0; i < 7; i++) {
+    const x0 = 646 + i * 3.6;
+    const pts = [];
+    for (let k = 0; k <= 12; k++) {
+      const y = 320 + (k / 12) * 136;
+      pts.push({ x: x0 + Math.sin((k / 12) * Math.PI) * 1.2, y });
+    }
+    strokePoly(g, pts, 0.7, { alpha: 0.6, taper: 0.2 });
+  }
+  // tapering end
+  for (let i = 0; i < 9; i++) {
+    const yy = 446 + i * 2.6;
+    const w = 9 - i * 0.9;
+    strokePoly(g, [{ x: 640 - w, y: yy }, { x: 640, y: yy + 2.5 }, { x: 640 + w, y: yy }], 0.7, { alpha: 0.7, taper: 0.2 });
+  }
+
+  // thorax: concentric form-following cuts, then fur
+  for (let i = 0; i < 13; i++) {
+    const yy = 258 + i * 4.2;
+    const rx = 31 - Math.abs(i - 6) * 1.5;
+    const pts = [];
+    for (let k = 0; k <= 10; k++) {
+      const x = 640 - rx + (2 * rx * k) / 10;
+      pts.push({ x, y: yy + Math.sin((k / 10) * Math.PI) * 2 });
+    }
+    strokePoly(g, pts, 0.65, { alpha: 0.52 + 0.18 * sstep(600, 676, 640), taper: 0.25, widthFn: (u, q) => 0.55 + 1.0 * sstep(614, 676, q.x) });
+  }
+  g.restore();
+
+  // fur: short tapered hairs standing off the thorax silhouette
+  for (let i = 0; i < 250; i++) {
+    const a = rnd() * Math.PI * 2;
+    const rx = 36, ry = 31, cx = 640, cy = 286;
+    const x = cx + Math.cos(a) * rx * (0.75 + rnd() * 0.35);
+    const y = cy + Math.sin(a) * ry * (0.75 + rnd() * 0.35);
+    const len = 2.5 + rnd() * 8;
+    const dx = Math.cos(a), dy = Math.sin(a);
+    const dark = sstep(600, 690, x) * 0.5 + sstep(250, 330, y) * 0.5;
+    strokeQuad(g, { x, y }, { x: x + dx * len * 0.5, y: y + dy * len * 0.5 }, { x: x + dx * len, y: y + dy * len }, 0.34 + 0.3 * dark, { alpha: 0.3 + 0.45 * dark, taper: 0.4, N: 4 });
+  }
+
+  // body contour
+  strokePoly(g, [...bodyPts, bodyPts[0]], 2.2, {
+    alpha: 0.93, taper: 0.015,
+    widthFn: (u, q) => 0.62 + 0.95 * clamp(0.35 + 0.6 * ((q.x - 590) / 100) + 0.4 * ((q.y - 240) / 240)),
+  });
+
+  // head: eyes are stippled, never filled
+  for (const ex of [626.5, 653.5]) {
+    const ey = 251;
+    strokePoly(g, circlePts(ex, ey, 5.6, 18), 0.8, { alpha: 0.85, taper: 0.05 });
+    g.save();
+    const eye = new Path2D(); eye.ellipse(ex, ey, 5.2, 7.2, 0, 0, 7); g.clip(eye);
+    for (let i = 0; i < 30; i++) {
+      const a = rnd() * Math.PI * 2, r = Math.sqrt(rnd()) * 6;
+      g.fillStyle = ink(0.55 + rnd() * 0.4);
+      g.beginPath(); g.arc(ex + Math.cos(a) * r, ey + Math.sin(a) * r * 1.3, 0.4 + rnd() * 0.55, 0, 7); g.fill();
+    }
+    g.restore();
+  }
+  // mouthparts / palps
+  strokeCurve(g, [[634, 262], [633, 270], [636, 277], [638, 279]], 0.8, { alpha: 0.8, taper: 0.3 });
+  strokeCurve(g, [[646, 262], [647, 270], [644, 277], [642, 279]], 0.8, { alpha: 0.8, taper: 0.3 });
+}
+
+function drawLegs(g) {
+  const legs = [
+    [[664, 300], [696, 318], [706, 344], [718, 358], [732, 366]],
+    [[666, 312], [700, 338], [704, 374], [714, 404], [730, 417]],
+    [[664, 324], [692, 352], [690, 392], [700, 430], [716, 446]],
+  ];
+  for (const side of [0, 1]) {
+    for (const lg of legs) {
+      const pts = lg.map(([x, y]) => ({ x: side ? 1280 - x : x, y }));
+      // femur, tibia, tarsus: the width swells at each joint
+      strokePoly(g, pts, 1.65, { alpha: 0.9, taper: 0.16 });
+      g.save();
+      for (const q of pts) {
+        g.fillStyle = ink(0.9);
+        g.beginPath(); g.arc(q.x, q.y, 1.05, 0, 7); g.fill();
+      }
+      g.restore();
+      const tip = pts[pts.length - 1];
+      for (let i = 0; i < 3; i++) {
+        strokeQuad(g, tip, { x: tip.x + 4 + i * 2, y: tip.y + 2 }, { x: tip.x + 6 + i * 3, y: tip.y + 7 + i * 2 }, 0.5, { alpha: 0.75, taper: 0.4, N: 4 });
+      }
+      // a spine or two on the tibia
+      for (const k of [1, 2]) {
+        const q = pts[k];
+        strokeQuad(g, q, { x: q.x + 3, y: q.y - 2 }, { x: q.x + 5, y: q.y - 6 }, 0.42, { alpha: 0.7, taper: 0.4, N: 4 });
+      }
+    }
+  }
+}
+
+// A feathery antenna: shaft with barbs on both sides, swept toward the tip.
+function feather(g, c, scale = 1, alpha = 1) {
+  strokeCurve(g, c, 1.5 * scale, { alpha: 0.92 * alpha, taper: 0.08 });
+  const N = 38;
+  for (let i = 1; i < N; i++) {
+    const u = i / N;
+    const q = bez(c, u), tan = bezTan(c, u);
+    const tl = Math.hypot(tan.x, tan.y) || 1;
+    const nx = -tan.y / tl, ny = tan.x / tl;
+    const len = (5.4 + 15.5 * Math.pow(Math.sin(Math.PI * u), 0.75)) * scale;
+    for (const sgn of [-1, 1]) {
+      const tip = {
+        x: q.x + nx * len * sgn + (tan.x / tl) * len * 0.55,
+        y: q.y + ny * len * sgn + (tan.y / tl) * len * 0.55,
+      };
+      const mid = {
+        x: q.x + nx * len * 0.55 * sgn + (tan.x / tl) * len * 0.26,
+        y: q.y + ny * len * 0.55 * sgn + (tan.y / tl) * len * 0.26,
+      };
+      strokeQuad(g, q, mid, tip, (0.30 + 0.30 * Math.sin(Math.PI * u)) * scale, {
+        alpha: (0.5 + 0.32 * Math.sin(Math.PI * u)) * alpha, taper: 0.38, N: 4,
+      });
+    }
+  }
+}
+
+function drawAntennae(g) {
+  const right = [[650, 244], [682, 208], [718, 148], [742, 96]];
+  const left = right.map(([x, y]) => [1280 - x, y]);
+  feather(g, right, 1.0);
+  feather(g, left, 1.0);
+}
+
+// ---------------------------------------------------------------- roundel
+function drawRoundel(g) {
+  const cx = 1083, cy = 160, R = 78;
+  g.save();
+  const disc = new Path2D(); disc.arc(cx, cy, R - 3, 0, 7);
+  g.clip(disc);
+  g.fillStyle = PAPER; g.fillRect(cx - R, cy - R, R * 2, R * 2);
+  // paper grain survives inside the cut-out ring
+  for (let i = 0; i < 160; i++) {
+    const x = cx - R + rnd() * R * 2, y = cy - R + rnd() * R * 2;
+    g.strokeStyle = rnd() < 0.5 ? `rgba(120,96,64,${0.03 + rnd() * 0.04})` : "rgba(255,250,235,0.10)";
+    g.lineWidth = 0.5;
+    g.beginPath(); g.moveTo(x, y); g.lineTo(x + (rnd() - 0.5) * 8, y + (rnd() - 0.5) * 3); g.stroke();
+  }
+  // ruled-machine ground
+  g.strokeStyle = ink(0.26); g.lineWidth = 0.55;
+  for (let y = cy - R; y < cy + R; y += 2.7) {
+    g.beginPath(); g.moveTo(cx - R, y); g.lineTo(cx + R, y); g.stroke();
+  }
+  // white halo round the subject
+  const halo = g.createRadialGradient(cx, cy, 8, cx, cy, 58);
+  halo.addColorStop(0, "rgba(241,232,210,0.98)");
+  halo.addColorStop(0.62, "rgba(241,232,210,0.92)");
+  halo.addColorStop(1, "rgba(241,232,210,0)");
+  g.fillStyle = halo; g.fillRect(cx - R, cy - R, R * 2, R * 2);
+
+  // the magnified antenna, authored large and set into the circle
+  const c = [[1032, 208], [1066, 176], [1100, 138], [1132, 114]];
+  feather(g, c, 1.55, 0.95);
+  g.restore();
+
+  // double-ruled circle
+  strokePoly(g, circlePts(cx, cy, R, 96), 1.4, { alpha: 0.82, taper: 0.01 });
+  strokePoly(g, circlePts(cx, cy, R - 6, 96), 0.72, { alpha: 0.7, taper: 0.01 });
+  strokePoly(g, circlePts(cx, cy, R + 4, 96), 0.45, { alpha: 0.35, taper: 0.01 });
+
+  tracked(g, "ANTENNA · ×10", cx, 256, 10, ROMAN, 2.4, "center", 0.66);
+
+  // leader: hairline from the part to the rim, clear of the wing tip
+  const root = bez([[650, 244], [682, 208], [718, 148], [742, 96]], 0.72);
+  const dx = root.x - cx, dy = root.y - cy, dl = Math.hypot(dx, dy);
+  const rim = { x: cx + (dx / dl) * R, y: cy + (dy / dl) * R };
+  strokeQuad(g, root, { x: 850, y: 142 }, rim, 0.55, { alpha: 0.7, taper: 0.18, N: 20 });
+  g.fillStyle = ink(0.9);
+  g.beginPath(); g.arc(root.x, root.y, 2.2, 0, 7); g.fill();
+  g.fillStyle = PAPER;
+  g.beginPath(); g.arc(root.x - 0.5, root.y - 0.6, 0.7, 0, 7); g.fill();
+  tracked(g, "fig. 1.", root.x + 8, root.y + 18, 12.5, ITAL, 0.4, "left", 0.72);
+}
+
+// ---------------------------------------------------------------- lettering
+function tracked(g, text, x, y, size, font, tracking, align = "center", alpha = 0.92, rot = 0) {
+  g.save();
+  g.translate(x, y);
+  if (rot) g.rotate(rot);
+  g.font = `${size}px ${font}`;
+  g.textBaseline = "alphabetic";
+  const chars = [...text];
+  const widths = chars.map((c) => g.measureText(c).width);
+  const total = widths.reduce((a, b) => a + b, 0) + tracking * (chars.length - 1);
+  let cx = align === "center" ? -total / 2 : align === "right" ? -total : 0;
+  g.fillStyle = ink(alpha);
+  chars.forEach((c, i) => {
+    // each roman glyph is cut, not typed: a little lift and twist per character
+    g.save();
+    g.translate(cx + widths[i] / 2, (rnd() - 0.5) * 0.5);
+    g.rotate((rnd() - 0.5) * 0.012);
+    g.fillText(c, -widths[i] / 2, 0);
+    g.restore();
+    cx += widths[i] + tracking;
+  });
+  g.restore();
+}
+
+function drawType(g) {
+  // top ornament
+  g.strokeStyle = ink(0.5); g.lineWidth = 0.85;
+  g.beginPath(); g.moveTo(470, 63); g.lineTo(622, 63); g.stroke();
+  g.beginPath(); g.moveTo(658, 63); g.lineTo(810, 63); g.stroke();
+  const dia = new Path2D();
+  dia.moveTo(640, 57.5); dia.lineTo(646, 63); dia.lineTo(640, 68.5); dia.lineTo(634, 63); dia.closePath();
+  g.stroke(dia);
+
+  tracked(g, "THE DUSK MOTH", 640, 611, 46, ROMAN, 11.5, "center", 0.95);
+  tracked(g, "Hesperia crepuscula", 640, 639, 23, ITAL, 0.6, "center", 0.9);
+
+  tracked(g, "DEL. ET SCULP.", 96, 606, 11.5, ROMAN, 2.3, "left", 0.66);
+  tracked(g, "PLATE XI.", 1184, 606, 11.5, ROMAN, 2.3, "right", 0.66);
+
+  // a rule between the figure and its title
+  g.strokeStyle = ink(0.42); g.lineWidth = 0.9;
+  g.beginPath(); g.moveTo(500, 657); g.lineTo(780, 657); g.stroke();
+  g.strokeStyle = ink(0.3); g.lineWidth = 0.6;
+  g.beginPath(); g.moveTo(640, 653.5); g.lineTo(642.5, 657); g.lineTo(640, 660.5); g.lineTo(637.5, 657); g.closePath(); g.stroke();
+
+  // collector's note, written left to right in one stroke
+  g.save();
+  g.translate(110, 452);
+  g.rotate(-0.035);
+  g.fillStyle = ink(0.8);
+  g.font = `17px ${SCRIPT}`;
+  g.fillText("from the cabinet of", 0, 0);
+  g.font = `20px ${SCRIPT}`;
+  g.fillText("Dr. E. Harrow, Bath", 10, 26);
+  g.strokeStyle = ink(0.5); g.lineWidth = 0.7;
+  g.beginPath();
+  g.moveTo(4, 36); g.quadraticCurveTo(70, 42, 148, 34);
+  g.stroke();
+  g.restore();
+}
+
+// ---------------------------------------------------------------- compose
+drawPaper(pg);
+drawWash(wg);
+pg.save();
+pg.globalCompositeOperation = "multiply";
+pg.drawImage(washC, 0, 0, W, H);
+pg.restore();
+drawWings(ig);
+drawBody(ig);
+drawLegs(ig);
+drawAntennae(ig);
+drawRoundel(ig);
+drawType(ig);
+pg.drawImage(inkC, 0, 0, W, H);
+
+const tex = new THREE.CanvasTexture(paperC);
+tex.colorSpace = THREE.SRGBColorSpace;
+tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+tex.minFilter = THREE.LinearMipmapLinearFilter;
+tex.magFilter = THREE.LinearFilter;
+const proof = new THREE.Mesh(
+  new THREE.PlaneGeometry(16, 9),
+  new THREE.MeshBasicMaterial({ map: tex, toneMapped: false })
+);
+proof.position.z = 0.5;
+scene.add(proof);
+
+function report() {
+  const url = renderer.domElement.toDataURL("image/png");
+  const div = document.createElement("div");
+  div.id = "frame";
+  div.textContent = url;
+  document.body.appendChild(div);
+  const gl = renderer.getContext();
+  const bw = gl.drawingBufferWidth, bh = gl.drawingBufferHeight;
+  const buf = new Uint8Array(bw * bh * 4);
+  gl.readPixels(0, 0, bw, bh, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+  let sum = 0, clip = 0, dark = 0;
+  for (let i = 0; i < buf.length; i += 4) {
+    const lum = (0.2126 * buf[i] + 0.7152 * buf[i + 1] + 0.0722 * buf[i + 2]) / 255;
+    sum += lum;
+    if (buf[i] > 250 && buf[i + 1] > 250 && buf[i + 2] > 250) clip += 1;
+    if (lum < 8 / 255) dark += 1;
+  }
+  const n = bw * bh;
+  document.title = `t=${t} mean:${(sum / n).toFixed(4)} clip:${(clip / n).toFixed(4)} dark:${(dark / n).toFixed(4)}`;
+}
+
+new GLTFLoader().load(set, (gltf) => {
+  // The sheet exists as real Sculta geometry, but the proof is the print: the sheet
+  // itself must not render edge-on over it. Loading it keeps the set honest.
+  gltf.scene.visible = false;
+  scene.add(gltf.scene);
+  renderer.render(scene, camera);
+  report();
+}, undefined, (err) => {
+  document.title = "LOAD FAILED: " + err.message;
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${err.message}</pre>`);
+});
+</script></body></html>

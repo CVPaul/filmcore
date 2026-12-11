@@ -1,0 +1,5 @@
+# 60s spy title sequence — frame 0. The style is flat cut paper: four inks, type as
+# architecture, silhouettes. Sculta has no type and no paper, so the frame is drawn
+# 1:1 in web/stage.html through an orthographic camera. This pipe declares only the
+# physical substrate: one sheet, Z-up, thin in z (not y).
+paper = box(16, 9, 0.04) | align("z", "min", 0) | mat("paper", color=(0.937, 0.894, 0.788), metallic=0.0, roughness=1.0)

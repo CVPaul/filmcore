@@ -1,0 +1,565 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>html,body{margin:0;background:#000;overflow:hidden}canvas{display:block}</style>
+<script type="importmap">
+{ "imports": {
+  "three": "/three/build/three.module.js",
+  "three/addons/": "/three/examples/jsm/"
+} }
+</script>
+</head>
+<body><canvas id="c"></canvas>
+<script type="module">
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
+import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
+import { BokehPass } from "three/addons/postprocessing/BokehPass.js";
+import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
+import { ShaderPass } from "three/addons/postprocessing/ShaderPass.js";
+
+const W = 1280, H = 720;
+const p = new URLSearchParams(location.search);
+const t = Number(p.get("t") || 0);        // seconds into the shot
+const set = p.get("set") || "/film/sets/hall.glb";
+
+const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById("c"), antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1);
+renderer.setSize(W, H, false);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.05;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x05060a);
+scene.fog = new THREE.FogExp2(0x05060a, 0.035);
+
+// A metal with no environment reflects nothing and renders black. This one line is
+// the difference between "brass ring" and "black ring".
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environmentIntensity = 0.35;
+
+if (set.includes("paper-popup")) {
+  // A pop-up book open on a real desk, shot with a macro lens. The paper world is
+  // flat cut-paper art drawn here on Canvas2D and mapped onto thin cards that stand
+  // up from the page; the real world is the wood desk, a mug and a pencil, lit warm.
+  scene.background = new THREE.Color(0x241710);
+  scene.fog = null;
+  renderer.toneMapping = THREE.NeutralToneMapping;
+  renderer.toneMappingExposure = 1.02;
+
+  const cam = new THREE.PerspectiveCamera(32, W / H, 0.01, 3);
+  cam.position.set(-0.075, 0.250, 0.478);
+  cam.lookAt(0.010, 0.086, 0.000);
+
+  const key = new THREE.SpotLight(0xffd7a6, 2.9, 4.0, 0.60, 0.9, 2);
+  key.position.set(-0.38, 0.60, 0.30);
+  key.target.position.set(0.02, 0.06, 0.0);
+  key.castShadow = true;
+  key.shadow.mapSize.set(2048, 2048);
+  key.shadow.camera.near = 0.15;
+  key.shadow.camera.far = 2.0;
+  key.shadow.bias = -0.00025;
+  key.shadow.normalBias = 0.0018;
+  key.shadow.radius = 3;
+  scene.add(key, key.target);
+  scene.add(new THREE.HemisphereLight(0xc8dcee, 0x6b5138, 0.38));
+  const fill = new THREE.DirectionalLight(0xa8c8e6, 0.55);
+  fill.position.set(0.55, 0.35, 0.50);
+  scene.add(fill);
+  scene.environmentIntensity = 0.45;
+
+  // ---- canvas machinery -----------------------------------------------------
+  const cv = (w, h) => { const c = document.createElement("canvas"); c.width = w; c.height = h; return c; };
+  const texOf = (c) => { const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8; return t; };
+  let seed = 0x243f6a88;
+  const rnd = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 2 ** 32);
+  const R = (a, b) => a + (b - a) * rnd();
+
+  const INK = "#3a2317", PAPER = "#f3ead6", EDGE = "#b3a68c";
+  const sf = (g, fill, lw = 8) => {
+    g.fillStyle = fill; g.fill();
+    if (lw) { g.strokeStyle = INK; g.lineWidth = lw; g.lineJoin = "round"; g.lineCap = "round"; g.stroke(); }
+  };
+  const circ = (g, x, y, r) => { g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); };
+  const rr = (g, x, y, w, h, r) => { g.beginPath(); g.roundRect(x, y, w, h, r); };
+  function blob(g, cx, cy, rx, ry, lobes, phase = 0, amp = 0.10) {
+    g.beginPath();
+    for (let i = 0; i <= 80; i++) {
+      const a = (i / 80) * Math.PI * 2, k = 1 + amp * Math.cos(a * lobes + phase);
+      const x = cx + Math.cos(a) * rx * k, y = cy + Math.sin(a) * ry * k;
+      i ? g.lineTo(x, y) : g.moveTo(x, y);
+    }
+    g.closePath();
+  }
+  // paper finish: pulp mottle and fibre, clipped to whatever the cut left behind
+  function grain(g, w, h) {
+    g.save(); g.globalCompositeOperation = "source-atop";
+    for (let i = 0; i < Math.round(w * h / 4000); i++) {
+      const x = R(0, w), y = R(0, h), r = R(6, 40);
+      const q = g.createRadialGradient(x, y, 0, x, y, r);
+      q.addColorStop(0, rnd() > 0.5 ? "rgba(255,248,232,0.10)" : "rgba(70,46,28,0.075)");
+      q.addColorStop(1, "rgba(0,0,0,0)");
+      g.fillStyle = q; g.fillRect(x - r, y - r, r * 2, r * 2);
+    }
+    g.strokeStyle = "rgba(90,66,44,0.055)"; g.lineWidth = 1;
+    for (let i = 0; i < Math.round(w * h / 900); i++) {
+      const x = R(0, w), y = R(0, h), l = R(3, 14);
+      g.beginPath(); g.moveTo(x, y); g.lineTo(x + l, y + R(-1.2, 1.2)); g.stroke();
+    }
+    g.restore();
+  }
+  const RING = (r) => {
+    const a = [];
+    for (let i = 0; i < 36; i++) { const t = (i / 36) * Math.PI * 2; a.push([Math.cos(t) * r, Math.sin(t) * r]); }
+    return a;
+  };
+  function silhouette(w, h, draw, r, color, dy) {
+    const c = cv(w, h), g = c.getContext("2d");
+    for (const [dx, oy] of RING(r)) { g.save(); g.translate(dx, oy + dy); draw(g, w, h); g.restore(); }
+    g.globalCompositeOperation = "source-in";
+    g.fillStyle = color; g.fillRect(0, 0, w, h);
+    return c;
+  }
+  // every card: grey cardboard edge peeking down, wide off-white border, art, grain
+  function cardCanvas(w, h, draw, border = 10, edge = 3) {
+    const c = cv(w, h), g = c.getContext("2d");
+    g.drawImage(silhouette(w, h, draw, border + edge, EDGE, edge), 0, 0);
+    g.drawImage(silhouette(w, h, draw, border, PAPER, 0), 0, 0);
+    draw(g, w, h);
+    grain(g, w, h);
+    return c;
+  }
+
+  // ---- the backdrop: sky paper, die-cut cloud top, hills, sun ------------------
+  function backdropArt(g, w, h) {
+    const m = 14;
+    g.beginPath();
+    g.moveTo(m, h - m); g.lineTo(m, h * 0.30);
+    g.quadraticCurveTo(w * 0.10, h * 0.21, w * 0.21, h * 0.27);
+    g.quadraticCurveTo(w * 0.29, h * 0.06, w * 0.41, h * 0.17);
+    g.quadraticCurveTo(w * 0.51, h * 0.26, w * 0.62, h * 0.13);
+    g.quadraticCurveTo(w * 0.72, h * 0.015, w * 0.83, h * 0.18);
+    g.quadraticCurveTo(w * 0.92, h * 0.29, w - m, h * 0.23);
+    g.lineTo(w - m, h - m); g.closePath();
+    sf(g, "#8ec8e2", 9);
+    // paper hills at the foot of the sky
+    g.save(); g.beginPath(); g.rect(m, m, w - 2 * m, h - 2 * m); g.clip();
+    g.beginPath(); g.moveTo(m, h); g.lineTo(m, h * 0.70);
+    g.quadraticCurveTo(w * 0.18, h * 0.52, w * 0.36, h * 0.70);
+    g.quadraticCurveTo(w * 0.50, h * 0.83, w * 0.68, h * 0.66);
+    g.quadraticCurveTo(w * 0.84, h * 0.52, w, h * 0.68);
+    g.lineTo(w, h); g.closePath(); sf(g, "#a9cd8c", 8);
+    g.beginPath(); g.moveTo(m, h); g.lineTo(m, h * 0.86);
+    g.quadraticCurveTo(w * 0.25, h * 0.74, w * 0.48, h * 0.88);
+    g.quadraticCurveTo(w * 0.72, h * 1.00, w, h * 0.80);
+    g.lineTo(w, h); g.closePath(); sf(g, "#7fb262", 8);
+    // sun, a cut disc with a pale rim
+    circ(g, w * 0.245, h * 0.36, 56); sf(g, "#f5cd55", 8);
+    circ(g, w * 0.245, h * 0.36, 41); g.strokeStyle = "rgba(255,247,214,0.55)"; g.lineWidth = 3; g.stroke();
+    // three paper clouds
+    for (const [x, y, s] of [[w * 0.24, h * 0.20, 1.0], [w * 0.47, h * 0.33, 0.72], [w * 0.64, h * 0.12, 0.55]]) {
+      g.beginPath(); g.moveTo(x - 74 * s, y + 16 * s);
+      g.quadraticCurveTo(x - 82 * s, y - 20 * s, x - 40 * s, y - 26 * s);
+      g.quadraticCurveTo(x - 30 * s, y - 54 * s, x + 4 * s, y - 44 * s);
+      g.quadraticCurveTo(x + 40 * s, y - 56 * s, x + 52 * s, y - 26 * s);
+      g.quadraticCurveTo(x + 86 * s, y - 22 * s, x + 76 * s, y + 16 * s);
+      g.closePath(); sf(g, "#fbf5e7", 7);
+    }
+    // two ink birds
+    g.strokeStyle = INK; g.lineWidth = 5; g.lineCap = "round";
+    for (const [x, y, s] of [[w * 0.36, h * 0.40, 1], [w * 0.43, h * 0.45, 0.7]]) {
+      g.beginPath(); g.moveTo(x - 20 * s, y); g.quadraticCurveTo(x - 9 * s, y - 11 * s, x, y);
+      g.quadraticCurveTo(x + 9 * s, y - 11 * s, x + 20 * s, y); g.stroke();
+    }
+    g.restore();
+  }
+
+  // ---- the lower page: cream paper, meadow patch, a path walking to the hills ---
+  function groundArt(g, w, h) {
+    g.fillStyle = "#efe5cc"; g.fillRect(0, 0, w, h);
+    g.beginPath(); g.moveTo(0, 0); g.lineTo(w, 0); g.lineTo(w, h * 0.47);
+    g.quadraticCurveTo(w * 0.80, h * 0.54, w * 0.63, h * 0.48);
+    g.quadraticCurveTo(w * 0.43, h * 0.42, w * 0.30, h * 0.53);
+    g.quadraticCurveTo(w * 0.13, h * 0.63, 0, h * 0.56);
+    g.closePath(); sf(g, "#79b04a", 9);
+    g.beginPath(); g.moveTo(0, h * 0.10); g.lineTo(w, h * 0.05); g.lineTo(w, h * 0.24);
+    g.quadraticCurveTo(w * 0.55, h * 0.33, 0, h * 0.30); g.closePath(); sf(g, "#8fc25a", 7);
+    // the path: widens toward the lens
+    g.beginPath(); g.moveTo(w * 0.47, h * 0.20); g.quadraticCurveTo(w * 0.56, h * 0.34, w * 0.50, h * 0.55);
+    g.quadraticCurveTo(w * 0.42, h * 0.76, w * 0.34, h);
+    g.lineTo(w * 0.60, h); g.quadraticCurveTo(w * 0.64, h * 0.74, w * 0.585, h * 0.54);
+    g.quadraticCurveTo(w * 0.60, h * 0.34, w * 0.535, h * 0.20); g.closePath();
+    sf(g, "#e3cd93", 8);
+    // tufts and flowers, fixed places so the silhouette ring stays identical
+    const tufts = [[0.10, 0.40], [0.18, 0.52], [0.30, 0.36], [0.40, 0.44], [0.66, 0.35],
+      [0.74, 0.50], [0.88, 0.42], [0.94, 0.58], [0.22, 0.62], [0.86, 0.66]];
+    g.strokeStyle = "#3f6f2c"; g.lineWidth = 4; g.lineCap = "round";
+    for (const [x, y] of tufts) {
+      const px = x * w, py = y * h;
+      for (let k = -2; k <= 2; k++) {
+        g.beginPath(); g.moveTo(px + k * 7, py); g.quadraticCurveTo(px + k * 10, py - 16, px + k * 16, py - 26 + Math.abs(k) * 5); g.stroke();
+      }
+    }
+    const flowers = [[0.14, 0.47, "#d6402f"], [0.35, 0.40, "#f2c14e"], [0.70, 0.42, "#d6402f"],
+      [0.90, 0.52, "#f2c14e"], [0.25, 0.57, "#f2c14e"], [0.80, 0.60, "#d6402f"]];
+    for (const [x, y, col] of flowers) {
+      const px = x * w, py = y * h;
+      g.strokeStyle = "#3f6f2c"; g.lineWidth = 3;
+      g.beginPath(); g.moveTo(px, py + 16); g.lineTo(px, py); g.stroke();
+      for (let k = 0; k < 5; k++) {
+        const a = (k / 5) * Math.PI * 2;
+        circ(g, px + Math.cos(a) * 6, py + Math.sin(a) * 6, 5);
+        g.fillStyle = col; g.fill(); g.strokeStyle = INK; g.lineWidth = 1.6; g.stroke();
+      }
+      circ(g, px, py, 3.2); g.fillStyle = "#6b4a1e"; g.fill();
+    }
+    // page crease down the gutter side
+    g.strokeStyle = "rgba(120,96,64,0.22)"; g.lineWidth = 6;
+    g.beginPath(); g.moveTo(16, 0); g.lineTo(16, h); g.stroke();
+    grain(g, w, h);
+  }
+
+  // ---- pop-up pieces ---------------------------------------------------------
+  function trunkArt(g, w, h) {
+    g.beginPath(); g.moveTo(w * 0.33, h - 10);
+    g.quadraticCurveTo(w * 0.40, h * 0.55, w * 0.42, h * 0.30);
+    g.lineTo(w * 0.40, h * 0.06); g.lineTo(w * 0.56, h * 0.05);
+    g.lineTo(w * 0.57, h * 0.30); g.quadraticCurveTo(w * 0.60, h * 0.58, w * 0.68, h - 10);
+    g.closePath(); sf(g, "#9a6636", 8);
+    g.strokeStyle = "#6d4624"; g.lineWidth = 5; g.lineCap = "round";
+    g.beginPath(); g.moveTo(w * 0.48, h * 0.42); g.lineTo(w * 0.30, h * 0.26); g.stroke();
+    g.beginPath(); g.moveTo(w * 0.50, h * 0.30); g.lineTo(w * 0.66, h * 0.16); g.stroke();
+    g.strokeStyle = "rgba(90,56,28,0.35)"; g.lineWidth = 3;
+    for (let i = 0; i < 4; i++) {
+      const x = w * (0.44 + i * 0.035);
+      g.beginPath(); g.moveTo(x, h * 0.35); g.quadraticCurveTo(x + 6, h * 0.6, x - 2, h * 0.86); g.stroke();
+    }
+  }
+  function canopyArt(g, w, h) {
+    blob(g, w * 0.50, h * 0.53, w * 0.42, h * 0.40, 7, 0.4); sf(g, "#4f963c", 9);
+    blob(g, w * 0.42, h * 0.46, w * 0.24, h * 0.22, 5, 1.1); sf(g, "#6fb84e", 7);
+    g.strokeStyle = "rgba(38,84,30,0.45)"; g.lineWidth = 4; g.lineCap = "round";
+    for (let i = 0; i < 7; i++) {
+      const a = i * 0.9, x = w * (0.5 + 0.28 * Math.cos(a)), y = h * (0.53 + 0.24 * Math.sin(a));
+      g.beginPath(); g.moveTo(x, y); g.lineTo(x + 16, y + 8); g.stroke();
+    }
+  }
+  function canopyFrontArt(g, w, h) {
+    blob(g, w * 0.50, h * 0.55, w * 0.44, h * 0.40, 6, 1.9); sf(g, "#7cbe51", 9);
+    g.strokeStyle = "rgba(46,96,34,0.5)"; g.lineWidth = 4; g.lineCap = "round";
+    for (const [x, y] of [[0.30, 0.42], [0.44, 0.60], [0.62, 0.44], [0.52, 0.34]]) {
+      g.beginPath(); g.moveTo(w * x, h * y); g.lineTo(w * x + 14, h * y + 8); g.stroke();
+    }
+  }
+  function bushArt(g, w, h, hue, light) {
+    blob(g, w * 0.36, h * 0.58, w * 0.30, h * 0.34, 5, 0.0); sf(g, hue, 8);
+    blob(g, w * 0.64, h * 0.56, w * 0.28, h * 0.35, 5, 1.4); sf(g, hue, 8);
+    blob(g, w * 0.50, h * 0.40, w * 0.24, h * 0.26, 4, 0.8); sf(g, light, 6);
+  }
+  function actorA(g, w, h) {
+    // shoes, legs, body, one arm up: a flat paper kid with a big head
+    rr(g, w * 0.30, h * 0.855, w * 0.18, h * 0.075, 12); sf(g, "#c9462f", 8);
+    rr(g, w * 0.52, h * 0.855, w * 0.18, h * 0.075, 12); sf(g, "#c9462f", 8);
+    rr(g, w * 0.34, h * 0.66, w * 0.13, h * 0.21, 14); sf(g, "#3f6fa8", 8);
+    rr(g, w * 0.53, h * 0.66, w * 0.13, h * 0.21, 14); sf(g, "#3f6fa8", 8);
+    // raised arm behind the torso
+    g.beginPath(); g.moveTo(w * 0.68, h * 0.50); g.quadraticCurveTo(w * 0.82, h * 0.44, w * 0.84, h * 0.30);
+    g.lineWidth = 30; g.strokeStyle = INK; g.lineCap = "round"; g.stroke();
+    g.lineWidth = 16; g.strokeStyle = "#e0602e"; g.stroke();
+    circ(g, w * 0.845, h * 0.285, w * 0.055); sf(g, "#f6caa0", 7);
+    rr(g, w * 0.29, h * 0.44, w * 0.44, h * 0.27, 22); sf(g, "#e0602e", 9);
+    // overall bib + straps
+    rr(g, w * 0.38, h * 0.52, w * 0.26, h * 0.19, 10); sf(g, "#3f6fa8", 7);
+    g.strokeStyle = "#f2c14e"; g.lineWidth = 5;
+    g.beginPath(); g.moveTo(w * 0.41, h * 0.52); g.lineTo(w * 0.44, h * 0.45); g.stroke();
+    g.beginPath(); g.moveTo(w * 0.61, h * 0.52); g.lineTo(w * 0.58, h * 0.45); g.stroke();
+    // head
+    circ(g, w * 0.50, h * 0.285, w * 0.185); sf(g, "#f6caa0", 9);
+    g.beginPath(); g.arc(w * 0.50, h * 0.275, w * 0.195, Math.PI * 1.03, Math.PI * 1.97);
+    g.quadraticCurveTo(w * 0.58, h * 0.23, w * 0.61, h * 0.30);
+    g.closePath(); sf(g, "#5a3a22", 7);
+    // eyes, cheeks, smile
+    circ(g, w * 0.435, h * 0.29, w * 0.032); g.fillStyle = INK; g.fill();
+    circ(g, w * 0.565, h * 0.29, w * 0.032); g.fill();
+    circ(g, w * 0.428, h * 0.278, w * 0.011); g.fillStyle = "#fff"; g.fill();
+    circ(g, w * 0.558, h * 0.278, w * 0.011); g.fill();
+    circ(g, w * 0.36, h * 0.335, w * 0.045); g.fillStyle = "rgba(224,96,62,0.30)"; g.fill();
+    circ(g, w * 0.64, h * 0.335, w * 0.045); g.fill();
+    g.strokeStyle = INK; g.lineWidth = 5; g.lineCap = "round";
+    g.beginPath(); g.moveTo(w * 0.455, h * 0.355); g.quadraticCurveTo(w * 0.50, h * 0.385, w * 0.545, h * 0.355); g.stroke();
+  }
+  function actorB(g, w, h) {
+    rr(g, w * 0.32, h * 0.865, w * 0.16, h * 0.065, 10); sf(g, "#5b3a22", 7);
+    rr(g, w * 0.53, h * 0.865, w * 0.16, h * 0.065, 10); sf(g, "#5b3a22", 7);
+    rr(g, w * 0.35, h * 0.72, w * 0.115, h * 0.16, 10); sf(g, "#f6caa0", 7);
+    rr(g, w * 0.545, h * 0.72, w * 0.115, h * 0.16, 10); sf(g, "#f6caa0", 7);
+    // dress
+    g.beginPath(); g.moveTo(w * 0.40, h * 0.45); g.lineTo(w * 0.60, h * 0.45);
+    g.quadraticCurveTo(w * 0.72, h * 0.66, w * 0.75, h * 0.76);
+    g.quadraticCurveTo(w * 0.50, h * 0.82, w * 0.25, h * 0.76);
+    g.quadraticCurveTo(w * 0.28, h * 0.66, w * 0.40, h * 0.45);
+    g.closePath(); sf(g, "#c9462f", 9);
+    // apron
+    g.beginPath(); g.moveTo(w * 0.44, h * 0.52); g.lineTo(w * 0.56, h * 0.52);
+    g.lineTo(w * 0.63, h * 0.75); g.quadraticCurveTo(w * 0.50, h * 0.79, w * 0.37, h * 0.75);
+    g.closePath(); sf(g, "#f2c14e", 6);
+    // arms
+    g.strokeStyle = INK; g.lineWidth = 17; g.lineCap = "round";
+    g.beginPath(); g.moveTo(w * 0.32, h * 0.50); g.lineTo(w * 0.22, h * 0.60); g.stroke();
+    g.strokeStyle = "#f6caa0"; g.lineWidth = 9; g.stroke();
+    g.strokeStyle = INK; g.lineWidth = 17;
+    g.beginPath(); g.moveTo(w * 0.68, h * 0.50); g.lineTo(w * 0.78, h * 0.60); g.stroke();
+    g.strokeStyle = "#f6caa0"; g.lineWidth = 9; g.stroke();
+    // head + bun
+    circ(g, w * 0.50, h * 0.29, w * 0.175); sf(g, "#f6caa0", 9);
+    g.beginPath(); g.arc(w * 0.50, h * 0.28, w * 0.185, Math.PI * 1.04, Math.PI * 1.96);
+    g.closePath(); sf(g, "#4a2c1a", 7);
+    circ(g, w * 0.70, h * 0.235, w * 0.075); sf(g, "#4a2c1a", 7);
+    circ(g, w * 0.44, h * 0.295, w * 0.028); g.fillStyle = INK; g.fill();
+    circ(g, w * 0.56, h * 0.295, w * 0.028); g.fill();
+    g.strokeStyle = INK; g.lineWidth = 4.5;
+    g.beginPath(); g.moveTo(w * 0.47, h * 0.35); g.quadraticCurveTo(w * 0.50, h * 0.37, w * 0.53, h * 0.35); g.stroke();
+  }
+  function wingArt(g, w, h) {
+    rr(g, 16, 16, w - 32, h - 32, 20); sf(g, "#a6d3e6", 8);
+    g.save(); g.beginPath(); g.roundRect(16, 16, w - 32, h - 32, 20); g.clip();
+    g.beginPath(); g.moveTo(16, h * 0.72);
+    g.quadraticCurveTo(w * 0.34, h * 0.48, w * 0.62, h * 0.68);
+    g.quadraticCurveTo(w * 0.82, h * 0.82, w - 16, h * 0.62);
+    g.lineTo(w - 16, h); g.lineTo(16, h); g.closePath(); sf(g, "#9cc47a", 7);
+    g.strokeStyle = "rgba(70,110,60,0.5)"; g.lineWidth = 3;
+    for (let i = 0; i < 3; i++) {
+      const x = w * (0.22 + i * 0.26);
+      g.beginPath(); g.moveTo(x, h * 0.80); g.lineTo(x + 8, h * 0.72); g.stroke();
+    }
+    g.restore();
+  }
+  function signArt(g, w, h) {
+    rr(g, 16, 18, w - 32, h - 36, 18); sf(g, "#e9d9b0", 8);
+    rr(g, 32, 34, w - 64, h - 68, 10);
+    g.strokeStyle = "#8a6a3c"; g.lineWidth = 3; g.stroke();
+    g.fillStyle = "#4a2f18";
+    g.textAlign = "center"; g.textBaseline = "middle";
+    g.font = '700 76px Georgia, "Times New Roman", serif';
+    g.fillText("THE MEADOW", w / 2, h * 0.47);
+    g.font = 'italic 26px Georgia, "Times New Roman", serif';
+    g.fillStyle = "#7a5a30";
+    g.fillText("a pop-up tale", w / 2, h * 0.72);
+    // two punched holes for the strings
+    for (const x of [w * 0.42, w * 0.58]) { circ(g, x, h * 0.10, 6); g.fillStyle = "#8a6a3c"; g.fill(); }
+  }
+  function woodArt(g, w, h) {
+    g.fillStyle = "#4a2f1d"; g.fillRect(0, 0, w, h);
+    for (let p = 0; p < 6; p++) {
+      const y = (p / 6) * h + 10;
+      g.fillStyle = p % 2 ? "#523420" : "#452a19"; g.fillRect(0, y, w, h / 6 - 6);
+      g.strokeStyle = "rgba(20,10,5,0.65)"; g.lineWidth = 3;
+      g.beginPath(); g.moveTo(0, y); g.lineTo(w, y + 8); g.stroke();
+    }
+    for (let i = 0; i < 240; i++) {
+      const y = R(0, h), a = R(0.02, 0.09);
+      g.strokeStyle = `rgba(${rnd() > 0.5 ? "20,10,4" : "130,88,52"},${a})`;
+      g.lineWidth = R(0.7, 2.6);
+      g.beginPath(); g.moveTo(0, y);
+      for (let x = 0; x <= w; x += 40) g.lineTo(x, y + Math.sin(x * 0.01 + y) * 5 + R(-1.5, 1.5));
+      g.stroke();
+    }
+    grain(g, w, h);
+  }
+
+  // ---- map the art onto the physical cards -----------------------------------
+  function planarUV(mesh, ax, ay) {
+    const g = mesh.geometry; g.computeBoundingBox();
+    const bb = g.boundingBox, pos = g.attributes.position, uv = new Float32Array(pos.count * 2);
+    const lo = [bb.min.x, bb.min.y, bb.min.z], hi = [bb.max.x, bb.max.y, bb.max.z];
+    const ia = "xyz".indexOf(ax), ib = "xyz".indexOf(ay);
+    const at = (i, k) => (k === 0 ? pos.getX(i) : k === 1 ? pos.getY(i) : pos.getZ(i));
+    for (let i = 0; i < pos.count; i++) {
+      uv[i * 2] = (at(i, ia) - lo[ia]) / Math.max(1e-6, hi[ia] - lo[ia]);
+      uv[i * 2 + 1] = (at(i, ib) - lo[ib]) / Math.max(1e-6, hi[ib] - lo[ib]);
+    }
+    g.setAttribute("uv", new THREE.BufferAttribute(uv, 2));
+  }
+  const ART = {
+    backdrop: [1024, 576, backdropArt, 12],
+    fg: [260, 230, (g, w, h) => bushArt(g, w, h, "#4e8a3a", "#79b94e"), 11],
+    trunk: [210, 330, trunkArt, 11],
+    canopy_back: [470, 360, canopyArt, 12],
+    canopy_front: [350, 270, canopyFrontArt, 11],
+    bush_a: [250, 160, (g, w, h) => bushArt(g, w, h, "#548f3c", "#79b94e"), 10],
+    bush_b: [220, 145, (g, w, h) => bushArt(g, w, h, "#5f9a43", "#86c258"), 10],
+    actor_a: [310, 440, actorA, 16],
+    actor_b: [290, 410, actorB, 16],
+    sign: [640, 230, signArt, 11],
+  };
+  const CUT = new Set(["backdrop", "trunk", "canopy_back", "canopy_front", "bush_a", "bush_b",
+    "actor_a", "actor_b", "sign", "fg"]);
+
+  new GLTFLoader().load(set, (gltf) => {
+    const stage = gltf.scene;
+    // Sculta's GLB has no UVs, so the art cannot live on the box itself: a textured
+    // plane sits just in front of each card and casts the cut-out shadow. The box
+    // behind it keeps its 3 mm edge so the cardboard reads from the side.
+    const boxOf = (mesh) => {
+      const b = new THREE.Box3().setFromBufferAttribute(mesh.geometry.attributes.position);
+      return b;
+    };
+    const paperBack = new THREE.MeshStandardMaterial({ color: 0xefe4cc, roughness: 0.95, metalness: 0 });
+    const hideMat = new THREE.MeshBasicMaterial({ visible: false });
+    for (const [name, [cw, ch, draw, border]] of Object.entries(ART)) {
+      const mesh = stage.getObjectByName(name);
+      if (!mesh) continue;
+      const b = boxOf(mesh);
+      const w = b.max.x - b.min.x, h = b.max.y - b.min.y;
+      const t = texOf(cardCanvas(cw, ch, draw, border, 4));
+      const face = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshStandardMaterial({
+        map: t, alphaTest: 0.5, alphaToCoverage: true, side: THREE.DoubleSide,
+        roughness: 0.93, metalness: 0.0, color: 0xffffff,
+      }));
+      face.material.envMapIntensity = 0.4;
+      face.position.set((b.min.x + b.max.x) / 2, (b.min.y + b.max.y) / 2, b.max.z + 0.0005);
+      face.castShadow = true; face.receiveShadow = true;
+      face.customDepthMaterial = new THREE.MeshDepthMaterial({
+        depthPacking: THREE.RGBADepthPacking, map: t, alphaTest: 0.5,
+      });
+      mesh.add(face);
+      mesh.material = hideMat;   // the box would show a rectangle behind a cut-out
+      mesh.castShadow = false; mesh.receiveShadow = true;
+    }
+    const flatArt = (name, cw, ch, draw) => {
+      const mesh = stage.getObjectByName(name);
+      if (!mesh) return;
+      const b = boxOf(mesh);
+      const t = texOf((() => { const c = cv(cw, ch), g = c.getContext("2d"); draw(g, cw, ch); return c; })());
+      const face = new THREE.Mesh(new THREE.PlaneGeometry(b.max.x - b.min.x, b.max.z - b.min.z),
+        new THREE.MeshStandardMaterial({ map: t, roughness: 0.95, metalness: 0 }));
+      face.material.envMapIntensity = 0.35;
+      face.rotation.x = -Math.PI / 2;
+      face.position.set((b.min.x + b.max.x) / 2, b.max.y + 0.0004, (b.min.z + b.max.z) / 2);
+      face.receiveShadow = true;
+      mesh.add(face);
+      mesh.material = hideMat;   // the box would show a rectangle behind a cut-out
+      mesh.castShadow = false; mesh.receiveShadow = true;
+    };
+    flatArt("ground", 1000, 714, groundArt);
+    flatArt("desk", 1024, 768, woodArt);
+    stage.traverse((o) => { if (o.isMesh) o.receiveShadow = true; });
+    scene.add(stage);
+
+    const composer = new EffectComposer(renderer);
+    composer.addPass(new RenderPass(scene, cam));
+    // macro depth of field: focus lands on the two actors, the mug goes soft
+    composer.addPass(new BokehPass(scene, cam, { focus: 0.492, aperture: 0.0015, maxblur: 0.0105 }));
+    composer.addPass(new OutputPass());
+    const vig = new ShaderPass({
+      uniforms: { tDiffuse: { value: null }, amt: { value: 0.52 } },
+      vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`,
+      fragmentShader: `uniform sampler2D tDiffuse; uniform float amt; varying vec2 vUv;
+        void main(){ vec4 c = texture2D(tDiffuse, vUv);
+          float d = distance(vUv, vec2(0.5, 0.47));
+          float v = smoothstep(0.82, 0.20, d);
+          c.rgb *= mix(1.0 - amt, 1.0, v);
+          c.rgb = c.rgb * vec3(1.035, 1.0, 0.965);
+          gl_FragColor = c; }`,
+    });
+    composer.addPass(vig);
+    composer.render();
+
+    const url = renderer.domElement.toDataURL("image/png");
+    const div = document.createElement("div"); div.id = "frame"; div.textContent = url;
+    document.body.appendChild(div);
+    const gl = renderer.getContext();
+    const bw = gl.drawingBufferWidth, bh = gl.drawingBufferHeight;
+    const buf = new Uint8Array(bw * bh * 4);
+    gl.readPixels(0, 0, bw, bh, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+    let sum = 0, clip = 0, dark = 0;
+    for (let i = 0; i < buf.length; i += 4) {
+      const lum = (0.2126 * buf[i] + 0.7152 * buf[i + 1] + 0.0722 * buf[i + 2]) / 255;
+      sum += lum;
+      if (buf[i] > 250 && buf[i + 1] > 250 && buf[i + 2] > 250) clip += 1;
+      if (lum < 8 / 255) dark += 1;
+    }
+    const n = bw * bh;
+    document.title = `t=${t} mean:${(sum / n).toFixed(4)} clip:${(clip / n).toFixed(4)} dark:${(dark / n).toFixed(4)}`;
+  }, undefined, (err) => {
+    document.title = "LOAD FAILED: " + err.message;
+    document.body.insertAdjacentHTML("beforeend", `<pre id="err">${err.message}</pre>`);
+  });
+} else {
+
+const camera = new THREE.PerspectiveCamera(32, W / H, 0.1, 200);
+
+// A slow dolly: the shot is the move, not the object.
+const z = 13.0 - t * 0.55;
+const y = 2.2 + t * 0.06;
+camera.position.set(Math.sin(t * 0.05) * 0.6, y, z);
+camera.lookAt(0, 2.9, 0);
+
+// Cold ambient fill, one warm key from behind the monolith, one cool rim from camera-left.
+scene.add(new THREE.HemisphereLight(0x3b4a63, 0x141018, 0.9));
+
+const key = new THREE.DirectionalLight(0xffb070, 1.9);
+key.position.set(2.5, 7.5, -5.5);
+key.castShadow = true;
+key.shadow.mapSize.set(1024, 1024);
+key.shadow.camera.near = 1;
+key.shadow.camera.far = 40;
+key.shadow.camera.left = -12; key.shadow.camera.right = 12;
+key.shadow.camera.top = 12; key.shadow.camera.bottom = -12;
+key.shadow.bias = -0.0012;
+scene.add(key);
+
+const rim = new THREE.DirectionalLight(0x6fa8ff, 1.1);
+rim.position.set(-6, 4, 6);
+scene.add(rim);
+
+const bounce = new THREE.PointLight(0xff7a3c, 5, 18, 2);
+bounce.position.set(0, 1.4, 3.2);
+scene.add(bounce);
+
+new GLTFLoader().load(set, (gltf) => {
+  const stage = gltf.scene;
+  // Sculta exports Z-up, three.js is Y-up. Without this the floor stands up as a wall
+  // and fills the frame with one flat surface - a bug no error message reports.
+  stage.rotation.x = 0; // Sculta exports glTF Y-up: the set is already oriented.
+  stage.traverse((o) => {
+    if (!o.isMesh) return;
+    o.castShadow = true;
+    o.receiveShadow = true;
+    o.material.envMapIntensity = 1.0;
+  });
+  scene.add(stage);
+  renderer.render(scene, camera);
+  // Harvest the frame as a data URL: screenshots race the compositor, the canvas does not.
+  const url = renderer.domElement.toDataURL("image/png");
+  const div = document.createElement("div");
+  div.id = "frame";
+  div.textContent = url;
+  document.body.appendChild(div);
+  // Measure the frame from the drawing buffer, not from opinion: exposure errors are
+  // invisible in code and obvious in pixels. Reported through the title because a
+  // headless Chrome with --dump-dom has no other channel back.
+  const gl = renderer.getContext();
+  const bw = gl.drawingBufferWidth, bh = gl.drawingBufferHeight;
+  const buf = new Uint8Array(bw * bh * 4);
+  gl.readPixels(0, 0, bw, bh, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+  let sum = 0, clip = 0, dark = 0;
+  for (let i = 0; i < buf.length; i += 4) {
+    const lum = (0.2126 * buf[i] + 0.7152 * buf[i + 1] + 0.0722 * buf[i + 2]) / 255;
+    sum += lum;
+    if (buf[i] > 250 && buf[i + 1] > 250 && buf[i + 2] > 250) clip += 1;
+    if (lum < 8 / 255) dark += 1;
+  }
+  const n = bw * bh;
+  document.title = `t=${t} mean:${(sum / n).toFixed(4)} clip:${(clip / n).toFixed(4)} dark:${(dark / n).toFixed(4)}`;
+}, undefined, (err) => {
+  document.title = "LOAD FAILED: " + err.message;
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${err.message}</pre>`);
+});
+}
+</script></body></html>

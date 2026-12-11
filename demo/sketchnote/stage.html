@@ -1,0 +1,627 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>html,body{margin:0;background:#000;overflow:hidden}canvas{display:block}</style>
+<script type="importmap">
+{ "imports": {
+  "three": "/three/build/three.module.js",
+  "three/addons/": "/three/examples/jsm/"
+} }
+</script>
+</head>
+<body><canvas id="c"></canvas>
+<script type="module">
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+
+const W = 1280, H = 720;
+const p = new URLSearchParams(location.search);
+const t = Number(p.get("t") || 0);        // seconds into the shot
+const set = p.get("set") || "/film/sets/hall.glb";
+
+window.addEventListener("error", (e) => {
+  document.title = "JS ERROR: " + (e.message || e.error);
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${e.message}</pre>`);
+});
+
+if (set.includes("sketchnote")) {
+  // =========================================================================
+  // Sketchnote, frame 0: the finished page. The page is the frame, so the whole
+  // thing is a 2D surface — dot-grid paper, fineliner, grey marker, one yellow.
+  // Sculta holds only the sheet the page is made of; no 3D prop appears.
+  // =========================================================================
+  const S = 2;
+  const cv = document.getElementById("c");
+  cv.width = W * S; cv.height = H * S;
+  const g = cv.getContext("2d");
+  g.scale(S, S);
+
+  const PAPER = "#FBFAF6";
+  const INK = "#1E1E22";
+  const NOTE = "#5B5852";
+  const GREY1 = "rgba(100,100,110,0.16)";
+  const GREY2 = "rgba(80,80,92,0.28)";
+  const GREY3 = "rgba(52,52,64,0.45)";
+  const YELLOW = "rgba(255,205,40,0.80)";
+  const DARKY = "#F5AA00";
+  const HAND = '"Segoe Print","Ink Free","Bradley Hand","Comic Sans MS",cursive';
+
+  function mulberry32(a) {
+    return function () {
+      a |= 0; a = (a + 0x6D2B79F5) | 0;
+      let r = Math.imul(a ^ (a >>> 15), 1 | a);
+      r = (r + Math.imul(r ^ (r >>> 7), 61 | r)) ^ r;
+      return ((r ^ (r >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  // --- paper: warm white, faint grain anchored to the page, 26 px dot grid --
+  function paper() {
+    g.fillStyle = PAPER; g.fillRect(0, 0, W, H);
+    const tile = document.createElement("canvas"); tile.width = tile.height = 160;
+    const tc = tile.getContext("2d");
+    const r = mulberry32(41);
+    for (let i = 0; i < 2400; i++) {
+      tc.fillStyle = `rgba(122,108,86,${0.012 + r() * 0.028})`;
+      tc.fillRect(r() * 160, r() * 160, 0.6 + r() * 1.5, 0.6 + r() * 1.5);
+    }
+    for (let i = 0; i < 26; i++) {
+      tc.strokeStyle = `rgba(255,250,238,${0.10 + r() * 0.14})`;
+      tc.lineWidth = 0.5 + r() * 0.8;
+      const x = r() * 160, y = r() * 160, L = 8 + r() * 30, a = r() * 6.28;
+      tc.beginPath(); tc.moveTo(x, y); tc.lineTo(x + Math.cos(a) * L, y + Math.sin(a) * L); tc.stroke();
+    }
+    g.save(); g.globalAlpha = 0.85;
+    g.fillStyle = g.createPattern(tile, "repeat"); g.fillRect(0, 0, W, H);
+    g.restore();
+    // dots are world-space: they scale with the page, not with anything else
+    g.fillStyle = "rgba(146,138,124,0.34)";
+    for (let y = 13; y < H; y += 26) {
+      for (let x = 13; x < W; x += 26) {
+        g.beginPath(); g.arc(x, y, 0.65, 0, 6.2832); g.fill();
+      }
+    }
+  }
+
+  // --- fineliner -----------------------------------------------------------
+  // Resample every 3 px; slide each point along the normal by a slow wobble, a
+  // medium one and a fine tremor. Draw twice: the second pass thinner, lighter
+  // and wobblier. Line weight varies in short segments.
+  function resample(pts, step) {
+    const out = [];
+    for (let i = 0; i < pts.length - 1; i++) {
+      const [x0, y0] = pts[i], [x1, y1] = pts[i + 1];
+      const d = Math.hypot(x1 - x0, y1 - y0), n = Math.max(1, Math.ceil(d / step));
+      for (let k = 0; k < n; k++) {
+        const u = k / n; out.push([x0 + (x1 - x0) * u, y0 + (y1 - y0) * u]);
+      }
+    }
+    out.push(pts[pts.length - 1]);
+    return out;
+  }
+
+  function inkStroke(pts, width, color, seed, opt = {}) {
+    if (pts.length < 2) return;
+    const dense = resample(pts, 3);
+    const r = mulberry32(seed);
+    const ph = [r() * 6.283, r() * 6.283, r() * 6.283];
+    const passes = opt.double === false ? 1 : 2;
+    for (let pass = 0; pass < passes; pass++) {
+      const w = pass ? width * 0.6 : width;
+      const alpha = pass ? (opt.alpha2 ?? 0.30) : (opt.alpha ?? 0.94);
+      const amp = pass ? width * 0.62 : width * 0.30;
+      // A filled ribbon of varying half-width: continuous like a pen, and the
+      // weight can change in short segments without beading at round joints.
+      const mid = [], half = [], nor = [];
+      for (let i = 0; i < dense.length; i++) {
+        const [x, y] = dense[i];
+        const a = dense[Math.max(0, i - 1)], b = dense[Math.min(dense.length - 1, i + 1)];
+        let nx = -(b[1] - a[1]), ny = b[0] - a[0];
+        const nl = Math.hypot(nx, ny) || 1; nx /= nl; ny /= nl;
+        const s = i * 3 + pass * 1.7;
+        const wob = Math.sin(s * 0.013 + ph[0]) * amp
+                  + Math.sin(s * 0.051 + ph[1]) * amp * 0.34
+                  + Math.sin(s * 0.19 + ph[2]) * amp * 0.12
+                  + (pass ? (r() - 0.5) * width * 0.55 : 0);
+        const u = i / (dense.length - 1);
+        const taper = Math.min(1, u / 0.04) * (1 - 0.45 * Math.max(0, (u - 0.9) / 0.1));
+        const seg = 0.86 + 0.18 * Math.sin(s * 0.12 + ph[1]);
+        mid.push([x + nx * wob, y + ny * wob]);
+        nor.push([nx, ny]);
+        half.push(Math.max(0.45, w * 0.5 * taper * seg));
+      }
+      g.save();
+      g.fillStyle = color; g.globalAlpha = alpha;
+      g.beginPath();
+      for (let i = 0; i < mid.length; i++) {
+        const [x, y] = mid[i], [nx, ny] = nor[i];
+        g.lineTo(x + nx * half[i], y + ny * half[i]);
+      }
+      for (let i = mid.length - 1; i >= 0; i--) {
+        const [x, y] = mid[i], [nx, ny] = nor[i];
+        g.lineTo(x - nx * half[i], y - ny * half[i]);
+      }
+      g.closePath(); g.fill();
+      for (const i of [0, mid.length - 1]) {
+        g.beginPath(); g.arc(mid[i][0], mid[i][1], half[i], 0, 6.2832); g.fill();
+      }
+      g.restore();
+    }
+  }
+
+  function inkLine(x0, y0, x1, y1, w, color, seed, opt) {
+    inkStroke([[x0, y0], [x1, y1]], w, color, seed, opt);
+  }
+
+  // closed shape: start somewhere else, overshoot the start a little
+  function inkLoop(pts, w, color, seed, opt = {}) {
+    const r = mulberry32(seed + 7);
+    const start = Math.floor(r() * pts.length);
+    const rot = pts.slice(start).concat(pts.slice(0, start));
+    const over = Math.max(2, Math.round(pts.length * (opt.over ?? 0.05)));
+    const run = rot.concat(rot.slice(0, over));
+    inkStroke(run, w, color, seed, opt);
+  }
+
+  function linePts(x0, y0, x1, y1, step = 6) {
+    const d = Math.hypot(x1 - x0, y1 - y0), n = Math.max(1, Math.round(d / step));
+    const out = [];
+    for (let i = 0; i <= n; i++) out.push([x0 + (x1 - x0) * i / n, y0 + (y1 - y0) * i / n]);
+    return out;
+  }
+
+  function ellipsePts(cx, cy, rx, ry, n = 110) {
+    const out = [];
+    for (let i = 0; i < n; i++) {
+      const a = i / n * 6.2832;
+      out.push([cx + Math.cos(a) * rx * (1 + 0.012 * Math.sin(a * 3 + 1)), cy + Math.sin(a) * ry * (1 + 0.012 * Math.cos(a * 2))]);
+    }
+    return out;
+  }
+
+  function rrPts(x, y, w, h, rad) {
+    const pts = [], step = 6;
+    const addLine = (x0, y0, x1, y1) => {
+      const d = Math.hypot(x1 - x0, y1 - y0), n = Math.max(1, Math.round(d / step));
+      for (let i = 0; i < n; i++) pts.push([x0 + (x1 - x0) * i / n, y0 + (y1 - y0) * i / n]);
+    };
+    const addArc = (cx, cy, a0, a1) => {
+      const n = Math.max(3, Math.round(Math.abs(a1 - a0) * rad / step));
+      for (let i = 0; i < n; i++) {
+        const a = a0 + (a1 - a0) * i / n;
+        pts.push([cx + Math.cos(a) * rad, cy + Math.sin(a) * rad]);
+      }
+    };
+    addLine(x + rad, y, x + w - rad, y);
+    addArc(x + w - rad, y + rad, -Math.PI / 2, 0);
+    addLine(x + w, y + rad, x + w, y + h - rad);
+    addArc(x + w - rad, y + h - rad, 0, Math.PI / 2);
+    addLine(x + w - rad, y + h, x + rad, y + h);
+    addArc(x + rad, y + h - rad, Math.PI / 2, Math.PI);
+    addLine(x, y + h - rad, x, y + rad);
+    addArc(x + rad, y + rad, Math.PI, Math.PI * 1.5);
+    return pts;
+  }
+
+  // banner with pointed ends
+  function bannerPts(x, y, w, h, notch = 22) {
+    return [
+      ...linePts(x + notch, y, x + w - notch, y, 7),
+      [x + w, y + h / 2],
+      ...linePts(x + w - notch, y + h, x + notch, y + h, 7),
+      [x, y + h / 2],
+    ];
+  }
+
+  // --- marker --------------------------------------------------------------
+  // Clipped to a jittered outline; rows of slightly bowed broad strokes at one
+  // angle in multiply, so overlaps darken into streaks; a thin pooled ink line
+  // along the clip edge.
+  function markerFill(pts, color, seed, opt = {}) {
+    const r = mulberry32(seed);
+    const path = new Path2D();
+    const jit = opt.jitter ?? 3.2;
+    pts.forEach(([x, y], i) => {
+      const jx = x + (r() - 0.5) * jit, jy = y + (r() - 0.5) * jit;
+      if (i === 0) path.moveTo(jx, jy); else path.lineTo(jx, jy);
+    });
+    path.closePath();
+    let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+    for (const [x, y] of pts) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); }
+    const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+    const diag = Math.hypot(x1 - x0, y1 - y0) * 0.62 + 18;
+    const ang = opt.angle ?? -0.42;
+    const row = opt.row ?? 15;
+    g.save();
+    g.clip(path);
+    g.globalCompositeOperation = "multiply";
+    g.translate(cx, cy); g.rotate(ang);
+    g.strokeStyle = color; g.lineCap = "round";
+    for (let yy = -diag; yy <= diag + row; yy += row * 0.62) {
+      g.globalAlpha = (opt.alpha ?? 0.66) * (0.9 + r() * 0.2);
+      g.lineWidth = row * (0.9 + r() * 0.25);
+      g.beginPath();
+      g.moveTo(-diag, yy + (r() - 0.5) * 1.6);
+      g.quadraticCurveTo(0, yy + (r() - 0.5) * 5, diag, yy + (r() - 0.5) * 1.6);
+      g.stroke();
+    }
+    g.restore();
+    g.save();
+    g.strokeStyle = color; g.globalAlpha = 0.72; g.lineWidth = 1.5;
+    g.stroke(path);
+    g.restore();
+  }
+
+  function paperFill(pts) {
+    g.save(); g.fillStyle = PAPER; g.beginPath();
+    pts.forEach(([x, y], i) => i ? g.lineTo(x, y) : g.moveTo(x, y));
+    g.closePath(); g.fill(); g.restore();
+  }
+
+  function dropShadow(pts, dx = 10, dy = 10, color = GREY2, seed = 3) {
+    markerFill(pts.map(([x, y]) => [x + dx, y + dy]), color, seed, { angle: -0.30 });
+  }
+
+  // --- hand lettering ------------------------------------------------------
+  function textRun(str, x, y, size, color, opt = {}) {
+    const weight = opt.weight ?? 400;
+    g.save();
+    g.font = `${weight} ${size}px ${HAND}`;
+    g.textBaseline = "alphabetic";
+    const r = mulberry32(opt.seed ?? 5);
+    const chars = [...str];
+    const widths = chars.map((ch) => g.measureText(ch).width);
+    const total = widths.reduce((a, b) => a + b, 0) + Math.max(0, chars.length - 1) * (opt.track ?? 0);
+    let cx = opt.align === "center" ? x - total / 2 : opt.align === "right" ? x - total : x;
+    chars.forEach((ch, i) => {
+      if (ch !== " ") {
+        g.save();
+        g.translate(cx + widths[i] / 2, y + (r() - 0.5) * size * (opt.dy ?? 0.02));
+        g.rotate((r() - 0.5) * (opt.rot ?? 0.028));
+        g.scale(1, 0.985 + r() * 0.03);
+        g.fillStyle = color; g.globalAlpha = opt.alpha ?? 0.97;
+        g.fillText(ch, -widths[i] / 2, 0);
+        g.restore();
+      }
+      cx += widths[i] + (opt.track ?? 0) * (i < chars.length - 1 ? 1 : 0);
+    });
+    g.restore();
+    return total;
+  }
+
+  function textWidth(str, size, weight = 400, track = 0) {
+    g.save(); g.font = `${weight} ${size}px ${HAND}`;
+    const chars = [...str];
+    const w = chars.reduce((a, ch) => a + g.measureText(ch).width, 0) + Math.max(0, chars.length - 1) * track;
+    g.restore(); return w;
+  }
+
+  // --- drawing -------------------------------------------------------------
+  paper();
+
+  // 1. title banner ---------------------------------------------------------
+  const BX = 64, BY = 50, BW = 566, BH = 84;
+  const banner = bannerPts(BX, BY, BW, BH);
+  dropShadow(banner, 10, 10, GREY2, 11);
+  paperFill(banner);
+  // yellow swash under the word that matters
+  const title = "HOW A FRAME IS MADE";
+  const titleSize = 37;
+  const titleW = textWidth(title, titleSize, 700, 1.2);
+  const titleX = BX + 32;
+  const frameAt = title.indexOf("FRAME");
+  const preW = textWidth(title.slice(0, frameAt), titleSize, 700, 1.2);
+  const frameW = textWidth("FRAME", titleSize, 700, 1.2);
+  const swashY = BY + BH - 18;
+  markerFill(
+    [...linePts(titleX + preW + 2, swashY, titleX + preW + frameW - 2, swashY - 1, 5),
+     [titleX + preW + frameW - 2, swashY + 8],
+     ...linePts(titleX + preW + frameW - 4, swashY + 7, titleX + preW + 1, swashY + 8, 5)],
+    YELLOW, 21, { angle: -0.05, row: 10, alpha: 0.8 }
+  );
+  inkLoop(banner, 2.6, INK, 12, { over: 0.035 });
+  textRun(title, titleX, BY + 55, titleSize, INK, { weight: 700, seed: 13, track: 1.2, rot: 0.018, dy: 0.012 });
+  // a short grey marker dash and the one-line brief
+  markerFill(linePts(BX + 8, BY + BH + 32, BX + 40, BY + BH + 31, 5), GREY3, 22, { row: 9, angle: -0.1 });
+  textRun("notes from a talk about pictures made of code", BX + 54, BY + BH + 39, 18, NOTE, { seed: 23, rot: 0.03 });
+
+  // 2. three-tools legend, top right ---------------------------------------
+  const LX = 868, LY = 62;
+  textRun("THREE TOOLS", LX, LY, 13, NOTE, { seed: 31, track: 2.4, rot: 0.012 });
+  inkLine(LX, LY + 10, LX + 150, LY + 8, 1.5, "rgba(91,88,82,0.55)", 32, { double: false });
+  const tool = (yy, swatch, label) => {
+    if (swatch === "line") {
+      inkLine(LX + 3, yy - 4, LX + 29, yy - 4, 3.2, INK, 33 + yy);
+    } else {
+      const pts = rrPts(LX + 6, yy - 13, 20, 16, 3);
+      markerFill(pts, swatch === "grey" ? GREY3 : YELLOW, 40 + yy, { row: 12, angle: -0.4 });
+      inkLoop(pts, 1.5, "rgba(30,30,34,0.75)", 44 + yy, { double: false, over: 0.04 });
+    }
+    textRun(label, LX + 42, yy, 18, swatch === "grey" ? NOTE : INK, { seed: 50 + yy, rot: 0.026 });
+  };
+  tool(LY + 42, "line", "one black fineliner");
+  tool(LY + 72, "grey", "one grey marker");
+  tool(LY + 102, "yellow", "one yellow, for one thing");
+
+  // 3. three numbered steps -------------------------------------------------
+  const stepY = 238, stepH = 202, stepW = 300;
+  const stepX = [76, 490, 904];
+  const steps = [
+    { n: "1", key: "SET", icon: "cube", note: ["declare the shapes;", "axes are Z-up."] },
+    { n: "2", key: "LIGHT", icon: "sun", note: ["one key, one fill;", "metal needs a room."] },
+    { n: "3", key: "FRAME", icon: "film", note: ["pixels, then a look —", "2–4 seconds."] },
+  ];
+
+  function cubeIcon(cx, cy) {
+    const top = [[cx, cy - 27], [cx + 24, cy - 14], [cx, cy - 1], [cx - 24, cy - 14]];
+    const left = [[cx - 24, cy - 14], [cx, cy - 1], [cx, cy + 24], [cx - 24, cy + 11]];
+    const right = [[cx + 24, cy - 14], [cx, cy - 1], [cx, cy + 24], [cx + 24, cy + 11]];
+    markerFill(top, GREY1, 61, { row: 12, angle: -0.3 });
+    markerFill(right, GREY2, 62, { row: 12, angle: -0.5 });
+    paperFill(left);
+    inkLoop(top, 2.2, INK, 63, { over: 0.03 });
+    inkLoop(left, 2.2, INK, 64, { over: 0.03 });
+    inkLoop(right, 2.2, INK, 65, { over: 0.03 });
+  }
+
+  function sunIcon(cx, cy) {
+    // crescent volume: the disc minus itself shifted away from the light
+    g.save();
+    g.beginPath(); g.arc(cx, cy, 19, 0, 6.2832); g.clip();
+    markerFill(ellipsePts(cx + 7, cy + 7, 20, 20, 70), GREY2, 71, { row: 12, angle: -0.35, jitter: 1 });
+    g.restore();
+    inkLoop(ellipsePts(cx, cy, 18, 18, 80), 2.3, INK, 72, { over: 0.05 });
+    for (let i = 0; i < 8; i++) {
+      const a = i / 8 * 6.2832 + 0.18;
+      inkLine(cx + Math.cos(a) * 24, cy + Math.sin(a) * 24,
+              cx + Math.cos(a) * 33, cy + Math.sin(a) * 33, 1.9, INK, 73 + i, { double: false });
+    }
+  }
+
+  function filmIcon(cx, cy) {
+    const outer = rrPts(cx - 33, cy - 22, 66, 44, 5);
+    paperFill(outer);
+    const inner = rrPts(cx - 19, cy - 10, 38, 20, 2);
+    markerFill(inner, YELLOW, 81, { row: 15, angle: -0.03, alpha: 0.75 });
+    inkLoop(outer, 2.3, INK, 82, { over: 0.03 });
+    inkLoop(inner, 1.6, INK, 83, { over: 0.02, double: false });
+    for (let i = 0; i < 4; i++) {
+      const xx = cx - 24 + i * 16;
+      g.fillStyle = INK;
+      g.fillRect(xx, cy - 19, 7, 5);
+      g.fillRect(xx, cy + 14, 7, 5);
+    }
+  }
+
+  const icons = { cube: cubeIcon, sun: sunIcon, film: filmIcon };
+  steps.forEach((s, i) => {
+    const x = stepX[i], y = stepY;
+    const box = rrPts(x, y, stepW, stepH, 16);
+    dropShadow(box, 10, 10, GREY2, 90 + i);
+    paperFill(box);
+    inkLoop(box, 2.4, INK, 91 + i, { over: 0.02 });
+    icons[s.icon](x + stepW - 58, y + 62);
+    // numbered badge on the corner (structural yellow)
+    const bx = x + 16, by = y + 14;
+    const badge = ellipsePts(bx, by, 21, 21, 70);
+    dropShadow(badge, 4, 4, GREY1, 93 + i);
+    markerFill(badge, YELLOW, 94 + i, { row: 14, angle: -0.4, alpha: 0.8 });
+    inkLoop(badge, 2.2, INK, 95 + i, { over: 0.06 });
+    textRun(s.n, bx, by + 8, 22, INK, { align: "center", weight: 700, seed: 96 + i, rot: 0.02 });
+    textRun(s.key, x + 24, y + 118, 30, INK, { weight: 700, seed: 97 + i, track: 1.4, rot: 0.02 });
+    textRun(s.note[0], x + 25, y + 154, 18, NOTE, { seed: 98 + i, rot: 0.03 });
+    textRun(s.note[1], x + 25, y + 178, 18, NOTE, { seed: 99 + i, rot: 0.03 });
+  });
+
+  // 4. fat arrows between the steps (structural yellow) ---------------------
+  function fatArrow(x0, x1, y) {
+    const head = 26, shaft = 11;
+    const pts = [
+      [x0, y - shaft], [x1 - head, y - shaft], [x1 - head, y - 24], [x1, y],
+      [x1 - head, y + 24], [x1 - head, y + shaft], [x0, y + shaft],
+    ];
+    markerFill(pts, YELLOW, 110 + x0, { row: 16, angle: -0.28, alpha: 0.8 });
+    inkLoop(pts, 2.3, INK, 111 + x0, { over: 0.03 });
+  }
+  fatArrow(398, 468, 346);
+  fatArrow(812, 882, 346);
+
+  // 5. the takeaway note, bottom left --------------------------------------
+  const NX = 76, NY = 512, NW = 664, NH = 152;
+  const noteBox = rrPts(NX, NY, NW, NH, 12);
+  dropShadow(noteBox, 10, 10, GREY2, 120);
+  paperFill(noteBox);
+  inkLoop(noteBox, 2.4, INK, 121, { over: 0.02 });
+  // taped corner: a little grey marker wedge
+  markerFill([[NX + 8, NY + 2], [NX + 92, NY + 2], [NX + 66, NY + 26], [NX + 4, NY + 26]],
+             GREY1, 122, { row: 12, angle: -0.5 });
+  textRun("THE POINT", NX + 26, NY + 36, 13, NOTE, { seed: 123, track: 2.6, rot: 0.01 });
+  inkLine(NX + 26, NY + 44, NX + 152, NY + 43, 1.5, "rgba(91,88,82,0.55)", 124, { double: false });
+  const l1 = "A frame is a decision,";
+  const l2 = "not a download.";
+  textRun(l1, NX + 26, NY + 82, 26, INK, { weight: 700, seed: 125, rot: 0.02 });
+  textRun(l2, NX + 26, NY + 120, 26, INK, { weight: 700, seed: 126, rot: 0.02 });
+  const decW = textWidth("decision", 26, 700);
+  const decX = NX + 26 + textWidth("A frame is a ", 26, 700);
+  markerFill(linePts(decX, NY + 127, decX + decW, NY + 126, 5), GREY3, 127, { row: 8, angle: -0.06, alpha: 0.5 });
+
+  // the look that makes the decision: one small eye, black line + grey iris
+  const EX = 648, EY = 574;
+  const eyePts = [];
+  for (let i = 0; i <= 24; i++) {
+    const u = i / 24;
+    eyePts.push([EX - 38 + 76 * u, EY - Math.sin(Math.PI * u) * 25]);
+  }
+  for (let i = 23; i >= 0; i--) {
+    const u = i / 24;
+    eyePts.push([EX - 38 + 76 * u, EY + Math.sin(Math.PI * u) * 17]);
+  }
+  g.save();
+  g.beginPath();
+  eyePts.forEach(([x, y], i) => i ? g.lineTo(x, y) : g.moveTo(x, y));
+  g.closePath(); g.clip();
+  markerFill(ellipsePts(EX + 7, EY - 1, 13, 13, 40), GREY2, 128, { row: 10, angle: -0.4, jitter: 1 });
+  g.restore();
+  inkLoop(eyePts, 2.1, INK, 129, { over: 0.04 });
+  inkLoop(ellipsePts(EX + 7, EY - 1, 12, 12, 50), 1.9, INK, 130, { over: 0.05, double: false });
+  g.fillStyle = INK; g.beginPath(); g.arc(EX + 8, EY - 1, 4.6, 0, 6.2832); g.fill();
+  g.fillStyle = PAPER; g.beginPath(); g.arc(EX + 10.5, EY - 4, 1.7, 0, 6.2832); g.fill();
+  for (let i = 0; i < 3; i++) {
+    const lx = EX - 6 + i * 12;
+    inkLine(lx, EY - 22, lx - 3, EY - 30, 1.5, INK, 131 + i, { double: false });
+  }
+  textRun("the look", EX - 28, EY + 46, 13, NOTE, { seed: 136, track: 1.6, rot: 0.02 });
+
+  // 6. one frame, bottom right ---------------------------------------------
+  const RX = 844, RY = 524;
+  textRun("ONE FRAME", RX, RY, 13, NOTE, { seed: 130, track: 2.6, rot: 0.01 });
+  inkLine(RX, RY + 10, RX + 148, RY + 9, 1.5, "rgba(91,88,82,0.55)", 131, { double: false });
+  textRun("2–4 s", RX + 2, RY + 62, 44, INK, { weight: 700, seed: 132, rot: 0.018 });
+  // closing loop in darker yellow, overshooting its start
+  inkLoop(ellipsePts(RX + 78, RY + 48, 92, 30, 100), 2.6, DARKY, 133, { over: 0.07, alpha: 0.95, alpha2: 0.3 });
+  textRun("on a laptop, no GPU.", RX + 2, RY + 94, 18, NOTE, { seed: 134, rot: 0.03 });
+  // hand-drawn time bar
+  inkLine(RX + 2, RY + 118, RX + 326, RY + 117, 1.9, INK, 135, { double: false });
+  for (let i = 0; i <= 4; i++) {
+    const xx = RX + 2 + i * 81;
+    inkLine(xx, RY + 112, xx, RY + 124, 1.5, INK, 136 + i, { double: false });
+  }
+
+  // 7. a thin arrow carrying the thought down to the takeaway ---------------
+  const curve = [];
+  for (let i = 0; i <= 40; i++) {
+    const u = i / 40;
+    const x = 1050 - 290 * u;
+    const y = 450 + 96 * u * u - 22 * Math.sin(u * Math.PI);
+    curve.push([x, y]);
+  }
+  inkStroke(curve, 2.1, INK, 140, { double: false });
+  const tip = curve[curve.length - 1], prev = curve[curve.length - 3];
+  const ang = Math.atan2(tip[1] - prev[1], tip[0] - prev[0]);
+  inkLine(tip[0], tip[1], tip[0] - Math.cos(ang - 0.42) * 14, tip[1] - Math.sin(ang - 0.42) * 14, 2.1, INK, 141, { double: false });
+  inkLine(tip[0], tip[1], tip[0] - Math.cos(ang + 0.42) * 14, tip[1] - Math.sin(ang + 0.42) * 14, 2.1, INK, 142, { double: false });
+  textRun("so this is the work", 884, 488, 18, NOTE, { seed: 143, rot: 0.035 });
+
+  // 8. sparks in darker yellow (allowed accent, closing beat) --------------
+  function spark(cx, cy, s, seed) {
+    for (let i = 0; i < 3; i++) {
+      const a = -0.8 + i * 1.05;
+      inkLine(cx - Math.cos(a) * s, cy - Math.sin(a) * s, cx + Math.cos(a) * s, cy + Math.sin(a) * s, 1.8, DARKY, seed + i, { double: false, alpha: 0.9 });
+    }
+  }
+  spark(652, 96, 9, 150);
+  spark(748, 520, 7, 154);
+  spark(1192, 606, 6, 158);
+
+  // --- harvest the frame and measure it -----------------------------------
+  const url = cv.toDataURL("image/png");
+  const div = document.createElement("div");
+  div.id = "frame";
+  div.textContent = url;
+  document.body.appendChild(div);
+  const bw = cv.width, bh = cv.height;
+  const buf = g.getImageData(0, 0, bw, bh).data;
+  let sum = 0, clip = 0, dark = 0;
+  for (let i = 0; i < buf.length; i += 4) {
+    const lum = (0.2126 * buf[i] + 0.7152 * buf[i + 1] + 0.0722 * buf[i + 2]) / 255;
+    sum += lum;
+    if (buf[i] > 250 && buf[i + 1] > 250 && buf[i + 2] > 250) clip += 1;
+    if (lum < 8 / 255) dark += 1;
+  }
+  const n = bw * bh;
+  document.title = `t=${t} mean:${(sum / n).toFixed(4)} clip:${(clip / n).toFixed(4)} dark:${(dark / n).toFixed(4)}`;
+
+} else {
+  // =========================================================================
+  // Default stage: perspective room for the 3D sets.
+  // =========================================================================
+  const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById("c"), antialias: true, preserveDrawingBuffer: true });
+  renderer.setPixelRatio(1);
+  renderer.setSize(W, H, false);
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.05;
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x05060a);
+  scene.fog = new THREE.FogExp2(0x05060a, 0.035);
+
+  // A metal with no environment reflects nothing and renders black. This one line is
+  // the difference between "brass ring" and "black ring".
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+  scene.environmentIntensity = 0.35;
+
+  const camera = new THREE.PerspectiveCamera(32, W / H, 0.1, 200);
+
+  // A slow dolly: the shot is the move, not the object.
+  const z = 13.0 - t * 0.55;
+  const y = 2.2 + t * 0.06;
+  camera.position.set(Math.sin(t * 0.05) * 0.6, y, z);
+  camera.lookAt(0, 2.9, 0);
+
+  // Cold ambient fill, one warm key from behind the monolith, one cool rim from camera-left.
+  scene.add(new THREE.HemisphereLight(0x3b4a63, 0x141018, 0.9));
+
+  const key = new THREE.DirectionalLight(0xffb070, 1.9);
+  key.position.set(2.5, 7.5, -5.5);
+  key.castShadow = true;
+  key.shadow.mapSize.set(1024, 1024);
+  key.shadow.camera.near = 1;
+  key.shadow.camera.far = 40;
+  key.shadow.camera.left = -12; key.shadow.camera.right = 12;
+  key.shadow.camera.top = 12; key.shadow.camera.bottom = -12;
+  key.shadow.bias = -0.0012;
+  scene.add(key);
+
+  const rim = new THREE.DirectionalLight(0x6fa8ff, 1.1);
+  rim.position.set(-6, 4, 6);
+  scene.add(rim);
+
+  const bounce = new THREE.PointLight(0xff7a3c, 5, 18, 2);
+  bounce.position.set(0, 1.4, 3.2);
+  scene.add(bounce);
+
+  new GLTFLoader().load(set, (gltf) => {
+    const stage = gltf.scene;
+    // Sculta exports Z-up, three.js is Y-up. Without this the floor stands up as a wall
+    // and fills the frame with one flat surface - a bug no error message reports.
+    stage.rotation.x = 0; // Sculta exports glTF Y-up: the set is already oriented.
+    stage.traverse((o) => {
+      if (!o.isMesh) return;
+      o.castShadow = true;
+      o.receiveShadow = true;
+      o.material.envMapIntensity = 1.0;
+    });
+    scene.add(stage);
+    renderer.render(scene, camera);
+    // Harvest the frame as a data URL: screenshots race the compositor, the canvas does not.
+    const url = renderer.domElement.toDataURL("image/png");
+    const div = document.createElement("div");
+    div.id = "frame";
+    div.textContent = url;
+    document.body.appendChild(div);
+    // Measure the frame from the drawing buffer, not from opinion: exposure errors are
+    // invisible in code and obvious in pixels. Reported through the title because a
+    // headless Chrome with --dump-dom has no other channel back.
+    const gl = renderer.getContext();
+    const bw = gl.drawingBufferWidth, bh = gl.drawingBufferHeight;
+    const buf = new Uint8Array(bw * bh * 4);
+    gl.readPixels(0, 0, bw, bh, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+    let sum = 0, clip = 0, dark = 0;
+    for (let i = 0; i < buf.length; i += 4) {
+      const lum = (0.2126 * buf[i] + 0.7152 * buf[i + 1] + 0.0722 * buf[i + 2]) / 255;
+      sum += lum;
+      if (buf[i] > 250 && buf[i + 1] > 250 && buf[i + 2] > 250) clip += 1;
+      if (lum < 8 / 255) dark += 1;
+    }
+    const n = bw * bh;
+    document.title = `t=${t} mean:${(sum / n).toFixed(4)} clip:${(clip / n).toFixed(4)} dark:${(dark / n).toFixed(4)}`;
+  }, undefined, (err) => {
+    document.title = "LOAD FAILED: " + err.message;
+    document.body.insertAdjacentHTML("beforeend", `<pre id="err">${err.message}</pre>`);
+  });
+}
+</script></body></html>

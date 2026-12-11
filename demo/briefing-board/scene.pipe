@@ -1,0 +1,22 @@
+# Engineering briefing board, frame 0. The enamel, ink, ghosts and prints are a 2D
+# surface, so they are painted in web/stage.html. This file is only what has real
+# thickness: frame, tray, markers, magnets. Sculta is Z-up: the board face is X-Z,
+# the camera sits toward -Y (exported +Z).
+frame_t = box(22.9, 0.44, 0.44) | mat("frame", color=(0.115, 0.118, 0.115), metallic=0.55, roughness=0.42) | move(0, 0, 6.41)
+frame_b = box(22.9, 0.44, 0.44) | mat("frame", color=(0.115, 0.118, 0.115), metallic=0.55, roughness=0.42) | move(0, 0, -6.41)
+frame_l = box(0.44, 0.44, 12.38) | mat("frame", color=(0.115, 0.118, 0.115), metallic=0.55, roughness=0.42) | move(-11.23, 0, 0)
+frame_r = box(0.44, 0.44, 12.38) | mat("frame", color=(0.115, 0.118, 0.115), metallic=0.55, roughness=0.42) | move(11.23, 0, 0)
+
+# A shallow steel tray, nearest the lens, with the three markers resting in it.
+tray = box(16.4, 1.5, 0.14) | mat("tray_steel", color=(0.50, 0.51, 0.50), metallic=0.72, roughness=0.34) | move(0, -0.74, -6.86)
+lip = box(16.4, 0.10, 0.36) | mat("tray_steel", color=(0.50, 0.51, 0.50), metallic=0.72, roughness=0.34) | move(0, -1.47, -6.70)
+pen_k = cyl(0.105, 1.35, axis=x) | mat("pen_graphite", color=(0.10, 0.105, 0.11), metallic=0.0, roughness=0.38) | move(-2.3, -0.86, -6.68)
+pen_b = cyl(0.105, 1.35, axis=x) | mat("pen_blue", color=(0.09, 0.19, 0.38), metallic=0.0, roughness=0.38) | move(0.3, -0.86, -6.68)
+pen_r = cyl(0.105, 1.35, axis=x) | mat("pen_red", color=(0.55, 0.09, 0.07), metallic=0.0, roughness=0.38) | move(2.9, -0.86, -6.68)
+
+# Magnets: the red one is the verdict on the pier tag, the rest are neutral.
+mag_red = cyl(0.21, 0.16, axis=y) | mat("mag_red", color=(0.62, 0.085, 0.06), metallic=0.25, roughness=0.36) | move(5.5, -0.24, 1.10)
+mag_steel = cyl(0.20, 0.15, axis=y) | mat("mag_steel", color=(0.70, 0.69, 0.64), metallic=0.62, roughness=0.30) | move(5.5, -0.24, 4.55)
+mag_cream = cyl(0.18, 0.14, axis=y) | mat("mag_cream", color=(0.88, 0.85, 0.76), metallic=0.05, roughness=0.52) | move(8.4, -0.23, -2.85)
+mag_note = cyl(0.17, 0.13, axis=y) | mat("mag_cream", color=(0.88, 0.85, 0.76), metallic=0.05, roughness=0.52) | move(0.6, -0.22, -3.50)
+mag_card = cyl(0.17, 0.13, axis=y) | mat("mag_steel", color=(0.70, 0.69, 0.64), metallic=0.62, roughness=0.30) | move(9.6, -0.23, 4.95)

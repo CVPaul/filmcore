@@ -1,0 +1,7 @@
+# Art Deco, frame 0. The style is graphic: gold keylines on warm black, a stepped
+# arch, a sunburst and airbrushed lacquer volumes. The picture is painted at 1:1 in
+# web/stage.html (orthographic camera). This file declares the substrate: one
+# lacquer sheet thin in y (the picture plane), and a gold inlay rail across it.
+sheet = box(16, 0.06, 9) | mat("lacquer_black", color=(0.070, 0.047, 0.028), metallic=0.0, roughness=0.42)
+rail  = box(15.4, 0.09, 0.07) | move(0, -0.02, 4.1) | mat("gold_inlay", color=(0.82, 0.58, 0.24), metallic=0.92, roughness=0.22)
+rail2 = box(15.4, 0.09, 0.07) | move(0, -0.02, -4.1) | mat("gold_inlay", color=(0.82, 0.58, 0.24), metallic=0.92, roughness=0.22)

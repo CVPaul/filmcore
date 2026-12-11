@@ -1,0 +1,396 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>html,body{margin:0;background:#05080a;overflow:hidden}canvas{display:block}</style>
+<script type="importmap">
+{ "imports": {
+  "three": "/three/build/three.module.js",
+  "three/addons/": "/three/examples/jsm/"
+} }
+</script>
+</head>
+<body><canvas id="c"></canvas>
+<script type="module">
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+
+// LiDAR survey, frame 0. Everything here is measured data rendered as data:
+// points keep their returns, the surface is the ground model, the front is one
+// world-space plane shared by the point shader and the surface clip.
+const W = 1280, H = 720;
+window.addEventListener("error", (e) => {
+  document.title = "JS ERROR: " + (e.message || e.error);
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${e.message}</pre>`);
+});
+const p = new URLSearchParams(location.search);
+const t = Number(p.get("t") || 0);
+const set = p.get("set") || "/film/sets/demo-lidar-survey.glb";
+
+const BG = 0x05080a;
+const FRONT_Z = 1.2;                    // the scan front, world z
+const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById("c"), antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1);
+renderer.setSize(W, H, false);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 0.94;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.localClippingEnabled = true;
+// The surface only exists behind the front; points manage the front in their shader
+// because a clipped point would pop, and measured points do not pop.
+const frontPlane = new THREE.Plane(new THREE.Vector3(0, 0, -1), FRONT_Z);
+renderer.clippingPlanes = [frontPlane];
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(BG);
+scene.fog = new THREE.FogExp2(BG, 0.013);
+
+const camera = new THREE.PerspectiveCamera(40, W / H, 0.1, 240);
+camera.position.set(11.5, 5.6, 14.5);
+camera.lookAt(-2.4, 0.75, -5.8);
+
+// --- the place: a levelled terrace, a parapet, hills the survey runs out into -----
+const lerp = (a, b, k) => a + (b - a) * k;
+function terraceMask(x, z) {
+  const dx = Math.max(Math.abs(x) - 11.5, 0);
+  const dz = Math.max(Math.abs(z + 1.0) - 8.5, 0);
+  const d = Math.hypot(dx, dz);
+  return Math.min(1, Math.max(0, (d - 0.6) / 6.5));
+}
+function groundH(x, z) {
+  const f = terraceMask(x, z);
+  if (f <= 0) return 0.045;
+  const hills = 0.85 * Math.sin(0.19 * x + 0.6) * Math.cos(0.17 * z - 0.4)
+              + 0.42 * Math.sin(0.55 * x - 1.1) * Math.cos(0.47 * z + 0.9)
+              + 0.9 * Math.exp(-(((x - 17) ** 2 + (z - 8) ** 2) / 120))
+              + 0.7 * Math.exp(-(((x + 16) ** 2 + (z + 14) ** 2) / 90));
+  return 0.045 + f * Math.max(hills, -0.08);
+}
+
+// --- point cloud: ground returns + canopy returns, at their real positions --------
+function mulberry32(a) {
+  return function () {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    let r = Math.imul(a ^ (a >>> 15), 1 | a);
+    r = (r + Math.imul(r ^ (r >>> 7), 61 | r)) ^ r;
+    return ((r ^ (r >>> 14)) >>> 0) / 4294967296;
+  };
+}
+const rnd = mulberry32(20261212);
+const P = [], C = [], S = [];
+const sand = new THREE.Color("#C8B38C").convertSRGBToLinear();
+const c0 = new THREE.Color("#2E5A48").convertSRGBToLinear();
+const c1 = new THREE.Color("#5C9A7A").convertSRGBToLinear();
+const c2 = new THREE.Color("#E2F3DC").convertSRGBToLinear();
+const tmp = new THREE.Color();
+
+function pushPoint(x, y, z, col, size, inten) {
+  P.push(x, y, z);
+  C.push(col.r * inten, col.g * inten, col.b * inten);
+  S.push(size);
+}
+function canopyColor(above) {
+  const k = Math.min(1, Math.max(0, (above - 2.5) / 10));
+  if (k < 0.5) tmp.copy(c0).lerp(c1, k * 2); else tmp.copy(c1).lerp(c2, (k - 0.5) * 2);
+  return tmp;
+}
+
+// Ground: denser near the terrace, thinning into the survey window.
+for (let i = 0; i < 68000; i++) {
+  const a = rnd() * Math.PI * 2, r = 36 * Math.sqrt(rnd());
+  const x = Math.cos(a) * r, z = Math.sin(a) * r * 0.95 + 1;
+  const y = groundH(x, z) + rnd() * 0.035;
+  const near = Math.max(0, 1 - Math.hypot(x, z) / 30);
+  pushPoint(x, y, z, sand, 0.155 + rnd() * 0.075, 0.95 + rnd() * 0.45 * near + rnd() * 0.08);
+}
+// Canopy: six trees, sampled on the outer shell where a laser would actually hit.
+const trees = [[-4.6, 4.2, 3.1, 5.6], [-8.5, 7.5, 3.4, 6.0], [6.5, 7.5, 3.0, 5.4],
+               [13.0, 4.0, 3.6, 6.6], [-14.0, -2.0, 3.2, 5.8], [9.5, -9.0, 3.8, 7.0]];
+for (const [tx, tz, tr, th] of trees) {
+  const base = groundH(tx, tz);
+  const n = 2500;
+  for (let i = 0; i < n; i++) {
+    const u = rnd() * 2 - 1, ph = rnd() * Math.PI * 2;
+    const rr = Math.sqrt(1 - u * u), k = 0.86 + rnd() * 0.14;
+    const px = tx + Math.cos(ph) * rr * tr * k;
+    const pz = tz + Math.sin(ph) * rr * tr * k * 0.9;
+    const py = base + th * 0.62 + u * th * 0.36 * k;
+    pushPoint(px, py, pz, canopyColor(py - base), 0.2 + rnd() * 0.1, 1.0 + rnd() * 0.35);
+  }
+}
+
+const geo = new THREE.BufferGeometry();
+geo.setAttribute("position", new THREE.Float32BufferAttribute(P, 3));
+geo.setAttribute("aColor", new THREE.Float32BufferAttribute(C, 3));
+geo.setAttribute("aSize", new THREE.Float32BufferAttribute(S, 1));
+
+const pointMat = new THREE.ShaderMaterial({
+  uniforms: {
+    uFront: { value: FRONT_Z },
+    uColor: { value: new THREE.Color("#D4FFF0").convertSRGBToLinear() },
+    uH: { value: H },
+  },
+  vertexShader: `
+    attribute vec3 aColor; attribute float aSize;
+    uniform float uFront, uH;
+    varying vec3 vColor; varying float vAlpha;
+    void main() {
+      vec4 wp = modelMatrix * vec4(position, 1.0);
+      vec4 mv = viewMatrix * wp;
+      gl_Position = projectionMatrix * mv;
+      float d = max(-mv.z, 0.1);
+      gl_PointSize = clamp(aSize * uH * projectionMatrix[1][1] * 0.5 / d, 1.0, 5.5);
+      float raw = smoothstep(uFront - 0.45, uFront + 0.45, wp.z);   // camera side of the front
+      float band = smoothstep(4.0, 0.0, uFront - wp.z);             // condensing band behind it
+      float outArea = 1.0 - smoothstep(24.0, 34.0, length(wp.xz));
+      vColor = aColor * mix(1.0, 0.88, raw);
+      vAlpha = mix(0.30, 1.0, max(raw, band * 0.9 + 0.1)) * mix(0.24, 1.0, outArea);
+      vAlpha *= mix(1.0, 0.80, raw) * smoothstep(0.8, 2.6, d);
+      vAlpha *= exp(-max(0.0, d - 34.0) * 0.05);
+      vAlpha *= mix(0.10, 1.0, outArea + raw * 0.35);
+    }`,
+  fragmentShader: `
+    varying vec3 vColor; varying float vAlpha;
+    void main() {
+      vec2 q = gl_PointCoord - 0.5;
+      float a = smoothstep(0.5, 0.28, length(q));
+      if (a < 0.02 || vAlpha < 0.004) discard;
+      gl_FragColor = vec4(vColor, a * vAlpha);
+      #include <tonemapping_fragment>
+      #include <colorspace_fragment>
+    }`,
+  transparent: true, depthWrite: true, depthTest: true,
+});
+const cloud = new THREE.Points(geo, pointMat);
+cloud.frustumCulled = false;
+scene.add(cloud);
+
+// --- light: one low raking sun, the rest is air -----------------------------------
+scene.add(new THREE.HemisphereLight(0x8fa6b8, 0x171310, 0.30));
+const sun = new THREE.DirectionalLight(0xffdcb4, 2.35);
+sun.position.set(-21, 12.5, 11.5);      // ~26 degrees above the terrace
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+sun.shadow.camera.near = 2; sun.shadow.camera.far = 80;
+sun.shadow.camera.left = -30; sun.shadow.camera.right = 30;
+sun.shadow.camera.top = 30; sun.shadow.camera.bottom = -30;
+sun.shadow.bias = -0.0006;
+scene.add(sun);
+const fill = new THREE.DirectionalLight(0x6f8ea8, 0.32);
+fill.position.set(14, 6, 18);
+scene.add(fill);
+
+// --- the solid surface: a 0.5 m ground model, clipped at the front ----------------
+const gGeo = new THREE.PlaneGeometry(78, 78, 190, 190);
+gGeo.rotateX(-Math.PI / 2);
+{
+  const pos = gGeo.attributes.position;
+  for (let i = 0; i < pos.count; i++) pos.setY(i, groundH(pos.getX(i), pos.getZ(i)));
+  gGeo.computeVertexNormals();
+}
+const groundMat = new THREE.MeshStandardMaterial({ color: 0x6f6a5e, roughness: 0.95, metalness: 0.0 });
+function surfaceShader(sh, stone) {
+  sh.vertexShader = sh.vertexShader.replace("#include <common>", "#include <common>\nvarying vec3 vWPos;")
+    .replace("#include <begin_vertex>", "#include <begin_vertex>\nvWPos = (modelMatrix * vec4(transformed,1.0)).xyz;");
+  sh.fragmentShader = sh.fragmentShader.replace("#include <common>", "#include <common>\nvarying vec3 vWPos;")
+    .replace("#include <dithering_fragment>", `
+      float mott = 0.5 + 0.5 * sin(vWPos.x * 1.7 + 0.7) * sin(vWPos.z * 1.3 - 0.4);
+      gl_FragColor.rgb *= 0.93 + 0.07 * mott;
+      float hz = ${stone ? "3.1" : "4.0"};
+      float fq = fract(vWPos.y * hz + 0.5);
+      float cd = abs(fq - 0.5) / max(fwidth(vWPos.y * hz), 0.0001);
+      float line = 1.0 - smoothstep(0.0, 1.3, cd);
+      float row = floor(vWPos.y * hz);
+      float vx = fract((vWPos.x + row * 0.37) * 1.55);
+      float vcd = abs(vx - 0.5) / max(fwidth((vWPos.x + row * 0.37) * 1.55), 0.0001);
+      line = max(line, (1.0 - smoothstep(0.0, 1.2, vcd)) * ${stone ? "0.5" : "0.2"});
+      gl_FragColor.rgb = mix(gl_FragColor.rgb, gl_FragColor.rgb * 0.70, line * ${stone ? "0.55" : "0.40"});
+      #include <dithering_fragment>`);
+}
+groundMat.onBeforeCompile = (sh) => surfaceShader(sh, false);
+const ground = new THREE.Mesh(gGeo, groundMat);
+ground.receiveShadow = true;
+scene.add(ground);
+
+// The amber trace: the wall foot, measured, draped 2 cm over the surface.
+{
+  const pts = [];
+  for (let x = -9; x <= 9.001; x += 0.6) pts.push(new THREE.Vector3(x, 0.085, -5.55));
+  const lg = new THREE.BufferGeometry().setFromPoints(pts);
+  const lm = new THREE.LineBasicMaterial({ color: 0xffb347, transparent: true, opacity: 0.9 });
+  scene.add(new THREE.Line(lg, lm));
+}
+
+// --- the front: points brighten at it, a hairline seam glows behind it ------------
+{
+  const sm = new THREE.MeshBasicMaterial({
+    color: 0xd4fff0, transparent: true, opacity: 0.7,
+    blending: THREE.AdditiveBlending, depthWrite: false,
+  });
+  const seam = new THREE.Mesh(new THREE.PlaneGeometry(46, 0.055), sm);
+  seam.rotation.x = -Math.PI / 2;
+  seam.position.set(0, 0.071, FRONT_Z);
+  scene.add(seam);
+  const haloMat = sm.clone(); haloMat.opacity = 0.11;
+  const halo = new THREE.Mesh(new THREE.PlaneGeometry(46, 1.5), haloMat);
+  halo.rotation.x = -Math.PI / 2;
+  halo.position.set(0, 0.069, FRONT_Z - 0.4);
+  scene.add(halo);
+
+  const curtainMat = new THREE.ShaderMaterial({
+    uniforms: { uColor: { value: new THREE.Color(0xd4fff0) } },
+    vertexShader: `varying vec2 vUv; void main(){ vUv=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0); }`,
+    fragmentShader: `varying vec2 vUv; uniform vec3 uColor;
+      void main(){
+        float v = pow(1.0 - vUv.y, 2.8);
+        float ends = smoothstep(0.0, 0.05, vUv.x) * smoothstep(1.0, 0.95, vUv.x);
+        gl_FragColor = vec4(uColor, v * ends * 0.16);
+      }`,
+    transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, depthTest: true,
+  });
+  const curtain = new THREE.Mesh(new THREE.PlaneGeometry(78, 14), curtainMat);
+  curtain.position.set(0, 7, FRONT_Z);
+  scene.add(curtain);
+}
+
+new GLTFLoader().load(set, (gltf) => {
+  gltf.scene.traverse((o) => {
+    if (!o.isMesh) return;
+    o.castShadow = true; o.receiveShadow = true;
+    o.material.envMapIntensity = 0.6;
+    o.material.onBeforeCompile = (sh) => surfaceShader(sh, true);
+    o.material.needsUpdate = true;
+  });
+  scene.add(gltf.scene);
+  renderer.render(scene, camera);
+  const proj = (x, y, z) => {
+    const v = new THREE.Vector3(x, y, z).project(camera);
+    return [Math.round((v.x * 0.5 + 0.5) * W), Math.round((-v.y * 0.5 + 0.5) * H)];
+  };
+  drawFrame(proj);
+}, undefined, (err) => {
+  document.title = "LOAD FAILED: " + err.message;
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${err.message}</pre>`);
+});
+
+// ---------------------------------------------------------------------------
+// The overlay: instruments, one reading, one ruler, one subtitle. 2D canvas
+// through the same world -> screen function, so the leader lands on the cap.
+// ---------------------------------------------------------------------------
+function cv(w, h) { const c = document.createElement("canvas"); c.width = w; c.height = h; return c; }
+function drawFrame(proj) {
+  const post = cv(W, H), g = post.getContext("2d");
+  g.drawImage(renderer.domElement, 0, 0);
+
+  // High-threshold bloom: only the front, the seam and the trace survive it.
+  const half = cv(W >> 1, H >> 1), hg = half.getContext("2d");
+  hg.drawImage(renderer.domElement, 0, 0, W >> 1, H >> 1);
+  const id = hg.getImageData(0, 0, W >> 1, H >> 1), d = id.data;
+  for (let i = 0; i < d.length; i += 4) {
+    const l = 0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2];
+    const k = Math.max(0, (l - 168) / 87);
+    d[i] *= k; d[i + 1] *= k; d[i + 2] *= k; d[i + 3] = Math.min(255, k * 320);
+  }
+  hg.putImageData(id, 0, 0);
+  g.save(); g.globalCompositeOperation = "lighter"; g.globalAlpha = 0.5;
+  g.filter = "blur(10px)"; g.drawImage(half, 0, 0, W, H); g.filter = "none"; g.restore();
+
+  // Vignette; no grain - points are already fine detail.
+  const vg = g.createRadialGradient(W * 0.46, H * 0.5, W * 0.34, W * 0.5, H * 0.5, W * 0.82);
+  vg.addColorStop(0, "rgba(3,6,8,0)"); vg.addColorStop(1, "rgba(3,6,8,0.44)");
+  g.fillStyle = vg; g.fillRect(0, 0, W, H);
+
+  const MONO = '"Cascadia Mono","Consolas",monospace';
+  const COND = '"Bahnschrift Condensed","Barlow Condensed","Arial Narrow",sans-serif';
+  const SANS = '"Noto Sans SC","Microsoft YaHei",sans-serif';
+  const INK = "rgba(214,228,226,0.90)", DIM = "rgba(150,170,168,0.66)";
+  const ACC = "#FFB347", COOL = "#D4FFF0";
+
+  const txt = (s, x, y, font, color, align = "left", ls = "0px") => {
+    g.save(); g.font = font; g.fillStyle = color; g.textAlign = align;
+    g.letterSpacing = ls; g.textBaseline = "alphabetic"; g.fillText(s, x, y); g.restore();
+  };
+
+  // Instruments, one corner, changing only when the medium does.
+  const ix = 42, iy = 46;
+  txt("LIANGZHU · TERRACE 03", ix, iy, `600 15px ${MONO}`, INK, "left", "2.4px");
+  g.fillStyle = "rgba(212,255,240,0.5)"; g.fillRect(ix, iy + 9, 172, 1);
+  const rows = [
+    ["POS", "30.4127 N   119.9874 E"],
+    ["AREA", "2.84 ha · 1 scan swath"],
+    ["SOURCE", "airborne lidar · 1064 nm · 12 pulses/m²"],
+    ["RETURNS", "77,412 · classified 71,209"],
+    ["MODEL", "ground 0.50 m · front z 1.20 m"],
+  ];
+  rows.forEach(([k, v], i) => {
+    const y = iy + 38 + i * 23;
+    txt(k, ix, y, `500 12.5px ${MONO}`, DIM, "left", "1.2px");
+    txt(v, ix + 70, y, `400 13.5px ${MONO}`, INK);
+  });
+  // The ramp is the classification legend: ground sand, canopy by height.
+  const ry = iy + 158;
+  const rg = g.createLinearGradient(ix, 0, ix + 122, 0);
+  rg.addColorStop(0, "#C8B38C"); rg.addColorStop(0.42, "#1F3F35");
+  rg.addColorStop(0.72, "#5C9A7A"); rg.addColorStop(1, "#E2F3DC");
+  g.fillStyle = rg; g.fillRect(ix, ry, 156, 3);
+  txt("GROUND", ix, ry + 17, `400 10.5px ${MONO}`, DIM, "left", "1px");
+  txt("CANOPY 0–14 m", ix + 156, ry + 17, `400 10.5px ${MONO}`, DIM, "right", "1px");
+
+  // One reading, right third, attached to what it measures.
+  const [tx, ty] = proj(0, 2.52, -6);
+  const rx = 928, ry0 = 296;
+  const rp = g.createLinearGradient(860, 0, 1280, 0);
+  rp.addColorStop(0, "rgba(5,8,10,0)"); rp.addColorStop(0.6, "rgba(5,8,10,0.20)");
+  rp.addColorStop(1, "rgba(5,8,10,0.10)");
+  g.fillStyle = rp; g.fillRect(860, 196, 420, 190);
+  txt("PARAPET · TOP OF CAP", rx, ry0 - 54, `500 13px ${MONO}`, DIM, "left", "1.8px");
+  g.save(); g.font = `300 104px ${COND}`;
+  const bw = g.measureText("2.46").width; g.restore();
+  txt("2.46", rx - 4, ry0 + 34, `300 104px ${COND}`, ACC, "left", "1px");
+  txt("m", rx - 4 + bw + 10, ry0 + 34, `300 30px ${COND}`, ACC);
+  txt("above terrace · 1,204 top returns · ±0.06 m", rx, ry0 + 62, `400 12.5px ${MONO}`, "rgba(178,196,192,0.82)");
+  g.strokeStyle = "rgba(255,179,71,0.62)"; g.lineWidth = 1;
+  g.beginPath(); g.moveTo(rx - 10, ry0 - 18);
+  g.lineTo(tx + 26, ty - 6); g.lineTo(tx, ty); g.stroke();
+  g.fillStyle = ACC; g.fillRect(tx - 2.5, ty - 2.5, 5, 5);
+
+  // Ruler on the frame edge: height above the terrace, hairline ticks.
+  const rxr = 1246, y0 = 612, scale = 150;
+  g.strokeStyle = "rgba(212,255,240,0.42)"; g.lineWidth = 1;
+  g.beginPath(); g.moveTo(rxr, y0 - 3 * scale); g.lineTo(rxr, y0); g.stroke();
+  for (let m = 0; m <= 3.0001; m += 0.25) {
+    const y = y0 - m * scale, big = Math.abs(m - Math.round(m)) < 0.01;
+    g.beginPath(); g.moveTo(rxr - (big ? 9 : 4), y); g.lineTo(rxr, y); g.stroke();
+    if (big) txt(m.toFixed(0), rxr - 14, y + 4, `400 13px ${MONO}`, DIM, "right");
+  }
+  const my = y0 - 2.46 * scale;
+  g.strokeStyle = ACC; g.lineWidth = 1.5;
+  g.beginPath(); g.moveTo(rxr - 12, my); g.lineTo(rxr + 4, my); g.stroke();
+  txt("2.46", rxr - 16, my - 6, `600 13px ${MONO}`, ACC, "right");
+
+  // Subtitle strip, bottom-left, rule and a plate that fades right.
+  const sx = 42, sy = 622, sw = 640, sh = 66;
+  const plate = g.createLinearGradient(sx, 0, sx + sw, 0);
+  plate.addColorStop(0, "rgba(4,8,10,0.78)"); plate.addColorStop(0.72, "rgba(4,8,10,0.52)");
+  plate.addColorStop(1, "rgba(4,8,10,0)");
+  g.fillStyle = plate; g.fillRect(sx, sy, sw, sh);
+  g.fillStyle = "rgba(212,255,240,0.55)"; g.fillRect(sx, sy, 2, sh);
+  txt("石墙还在，树冠已经被切掉了。", sx + 18, sy + 30, `500 21px ${SANS}`, INK);
+  txt("THE WALL STANDS. THE CANOPY HAS BEEN CUT AWAY.", sx + 18, sy + 53, `400 12px ${MONO}`, DIM, "left", "1.1px");
+
+  // Frame statistics, measured on the delivered pixels.
+  const id2 = g.getImageData(0, 0, W, H), q = id2.data;
+  let sum = 0, clip = 0, dark = 0;
+  for (let i = 0; i < q.length; i += 4) {
+    const lum = (0.2126 * q[i] + 0.7152 * q[i + 1] + 0.0722 * q[i + 2]) / 255;
+    sum += lum;
+    if (q[i] > 250 && q[i + 1] > 250 && q[i + 2] > 250) clip++;
+    if (lum < 8 / 255) dark++;
+  }
+  const div = document.createElement("div");
+  div.id = "frame"; div.textContent = post.toDataURL("image/png");
+  document.body.appendChild(div);
+  const n = W * H;
+  document.title = `t=${t} mean:${(sum / n).toFixed(4)} clip:${(clip / n).toFixed(4)} dark:${(dark / n).toFixed(4)}`;
+}
+</script></body></html>

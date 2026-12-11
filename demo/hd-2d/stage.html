@@ -1,0 +1,274 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>
+  html,body{margin:0;background:#05070d;overflow:hidden}
+  #c{display:block;width:1280px;height:720px}
+</style>
+<script type="importmap">
+{ "imports": { "three": "/three/build/three.module.js", "three/addons/": "/three/examples/jsm/" } }
+</script>
+</head>
+<body><canvas id="c" width="1280" height="720"></canvas>
+<script type="module">
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
+import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
+import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js";
+import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
+import { ShaderPass } from "three/addons/postprocessing/ShaderPass.js";
+
+window.addEventListener("error", (e) => {
+  document.title = "JS ERROR: " + (e.message || e.error);
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${e.message}</pre>`);
+});
+
+// ---------------------------------------------------------------------------
+// 2.5D pixel art, frame 0. A canal-town diorama: real boxes under real point
+// lights, wrapped in pixel-ramp colour; flat pixel sprites stand in it and cast
+// shadows. The world renders at 640x360 (one texel = 2 screen px, nearest), then
+// the RPG UI is drawn crisp at 1280x720 on top - low-res world, high-res plate.
+// Camera: high three-quarter, far, with a tilt-shift focus band on the quay.
+// ---------------------------------------------------------------------------
+const W = 1280, H = 720, RW = 640, RH = 360;
+const p = new URLSearchParams(location.search);
+const t = Number(p.get("t") || 0);
+const set = p.get("set") || "/film/sets/demo-hd-2d.glb";
+
+const out = document.getElementById("c");
+const og = out.getContext("2d");
+const glCanvas = document.createElement("canvas");
+const renderer = new THREE.WebGLRenderer({ canvas: glCanvas, antialias: false, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1);
+renderer.setSize(RW, RH, false);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 0.92;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x070d18);
+scene.fog = new THREE.FogExp2(0x0b1a2c, 0.029);
+
+// Metals and wet stone need something to reflect; without this they go black.
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environmentIntensity = 0.35;
+
+// Sculta +y (the near bank) exports to -z, so the camera stands at -z, high.
+const camera = new THREE.PerspectiveCamera(26, W / H, 0.1, 200);
+camera.position.set(18.0, 12.6, -1.2);
+camera.lookAt(-1.0, 1.5, 0.7);
+
+// --- light rig: one dim cool key with shadows, cold fill, warm practicals ---
+scene.add(new THREE.HemisphereLight(0x3f6a9e, 0x140f14, 1.0));
+const key = new THREE.DirectionalLight(0x9fc4ea, 0.85);
+key.position.set(-11, 18, -7);
+key.castShadow = true;
+key.shadow.mapSize.set(2048, 2048);
+key.shadow.camera.near = 2; key.shadow.camera.far = 60;
+key.shadow.camera.left = -15; key.shadow.camera.right = 15;
+key.shadow.camera.top = 15; key.shadow.camera.bottom = -15;
+key.shadow.bias = -0.0008;
+scene.add(key);
+const rim = new THREE.DirectionalLight(0x4c7fb8, 0.55);
+rim.position.set(8, 9, 12);
+scene.add(rim);
+
+// Practicals sit under the pipe's lamp glasses (Sculta y -> -z).
+const lampSpots = [[-7.6, 2.35], [-2.2, 2.35], [3.4, 2.35], [-5.4, -2.35], [6.2, -2.35]];
+lampSpots.forEach(([x, y], i) => {
+  const l = new THREE.PointLight(0xffa24a, 9, 10, 2);
+  l.position.set(x, 3.05, -y);
+  if (i === 0 || i === 2 || i === 4) { l.castShadow = true; l.shadow.mapSize.set(512, 512); l.shadow.bias = -0.004; }
+  scene.add(l);
+});
+// Front fill: a billboard sprite lit only from behind is a black cut-out.
+const fill = new THREE.PointLight(0xffc38a, 7, 10, 2);
+fill.position.set(1.2, 2.3, 1.1);
+scene.add(fill);
+
+// --- pixel sprite: flat canvas texture on a billboard, lit and shadow-casting ---
+function inkThenColour(parts, ink, cw, ch) {
+  const cv = document.createElement("canvas"); cv.width = cw; cv.height = ch;
+  const g = cv.getContext("2d");
+  g.fillStyle = ink;
+  for (const [x, y, w, h] of parts) g.fillRect(x - 1, y - 1, w + 2, h + 2);
+  for (const [x, y, w, h, c] of parts) { g.fillStyle = c; g.fillRect(x, y, w, h); }
+  return cv;
+}
+const heroCv = inkThenColour([
+  [12, 2, 9, 5, "#3a2a26"], [8, 6, 16, 2, "#2b201d"], [12, 3, 9, 1, "#b8862f"],
+  [12, 9, 8, 6, "#d8a06b"], [14, 12, 1, 1, "#241a18"], [18, 12, 1, 1, "#241a18"],
+  [11, 15, 10, 2, "#c99b3f"],
+  [10, 16, 12, 15, "#d94a32"], [10, 16, 3, 15, "#a83424"], [11, 25, 10, 2, "#2a2025"],
+  [8, 18, 3, 9, "#d94a32"], [21, 18, 3, 9, "#a83424"],
+  [24, 22, 1, 4, "#2b201d"], [23, 25, 4, 5, "#ffcf5a"],
+  [12, 31, 4, 12, "#2d2a33"], [18, 31, 4, 12, "#2d2a33"],
+  [11, 43, 6, 4, "#1d1714"], [17, 43, 6, 4, "#1d1714"],
+], "#140f0e", 32, 48);
+const heroTex = new THREE.CanvasTexture(heroCv);
+heroTex.magFilter = heroTex.minFilter = THREE.NearestFilter;
+heroTex.colorSpace = THREE.SRGBColorSpace;
+
+const catCv = inkThenColour([
+  [2, 4, 12, 6, "#6b5a52"], [12, 3, 5, 5, "#6b5a52"], [13, 1, 2, 3, "#6b5a52"],
+  [16, 1, 2, 3, "#6b5a52"], [3, 10, 3, 2, "#4a3d38"], [11, 10, 3, 2, "#4a3d38"],
+  [1, 6, 2, 3, "#4a3d38"], [14, 5, 1, 1, "#c9a24a"], [18, 5, 1, 1, "#c9a24a"],
+], "#140f0e", 20, 14);
+const catTex = new THREE.CanvasTexture(catCv);
+catTex.magFilter = catTex.minFilter = THREE.NearestFilter;
+catTex.colorSpace = THREE.SRGBColorSpace;
+
+function billboard(tex, wWorld, hWorld, x, z) {
+  const m = new THREE.MeshStandardMaterial({
+    map: tex, alphaTest: 0.5, transparent: false, side: THREE.DoubleSide,
+    roughness: 1.0, metalness: 0.0, emissive: 0xffffff, emissiveMap: tex, emissiveIntensity: 0.28,
+  });
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(wWorld, hWorld), m);
+  mesh.position.set(x, 0.70 + hWorld / 2, z);
+  mesh.rotation.y = Math.atan2(camera.position.x - x, camera.position.z - z);
+  mesh.castShadow = true;
+  mesh.customDepthMaterial = new THREE.MeshDepthMaterial({
+    depthPacking: THREE.RGBADepthPacking, map: tex, alphaTest: 0.5,
+  });
+  scene.add(mesh);
+  return mesh;
+}
+billboard(heroTex, 1.95 * 32 / 48, 1.95, 1.2, 2.75);
+billboard(catTex, 0.52, 0.36, 2.5, 2.40);
+
+// Additive glow on every practical: bloom needs a source to grab.
+const glowCv = document.createElement("canvas"); glowCv.width = glowCv.height = 64;
+{
+  const g = glowCv.getContext("2d");
+  const rg = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+  rg.addColorStop(0, "rgba(255,196,110,0.95)");
+  rg.addColorStop(0.35, "rgba(255,150,60,0.35)");
+  rg.addColorStop(1, "rgba(255,120,40,0)");
+  g.fillStyle = rg; g.fillRect(0, 0, 64, 64);
+}
+const glowTex = new THREE.CanvasTexture(glowCv);
+const glowMat = new THREE.SpriteMaterial({ map: glowTex, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true });
+for (const [x, y] of lampSpots) {
+  const s = new THREE.Sprite(glowMat);
+  s.position.set(x, 3.0, -y); s.scale.set(1.9, 1.9, 1);
+  scene.add(s);
+}
+
+// --- post: render 640x360, bloom, then tilt-shift + vignette + pixel ramp ---
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, camera));
+composer.addPass(new UnrealBloomPass(new THREE.Vector2(RW, RH), 0.62, 0.55, 0.78));
+composer.addPass(new OutputPass());
+const grade = new ShaderPass({
+  uniforms: { tDiffuse: { value: null }, res: { value: new THREE.Vector2(RW, RH) } },
+  vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`,
+  fragmentShader: `
+    uniform sampler2D tDiffuse; uniform vec2 res; varying vec2 vUv;
+    float bayer4(vec2 p){ int x=int(mod(p.x,4.0)); int y=int(mod(p.y,4.0));
+      float m[16]=float[16](0.,8.,2.,10.,12.,4.,14.,6.,3.,11.,1.,9.,15.,7.,13.,5.);
+      return (m[y*4+x]+0.5)/16.0; }
+    void main(){
+      vec2 uv = vUv;
+      // tilt-shift: a horizontal band stays sharp; above is far, below is near.
+      float coc = smoothstep(0.13, 0.42, abs(uv.y - 0.53));
+      vec2 r = vec2(1.9 * coc / res.y, 0.0);
+      vec4 c = texture2D(tDiffuse, uv) * 0.30;
+      c += texture2D(tDiffuse, uv + vec2(r.x, 0.0)) * 0.14;
+      c += texture2D(tDiffuse, uv - vec2(r.x, 0.0)) * 0.14;
+      c += texture2D(tDiffuse, uv + vec2(0.0, r.x)) * 0.11;
+      c += texture2D(tDiffuse, uv - vec2(0.0, r.x)) * 0.11;
+      c += texture2D(tDiffuse, uv + vec2(r.x*0.7, r.x*0.7)) * 0.10;
+      c += texture2D(tDiffuse, uv - vec2(r.x*0.7, r.x*0.7)) * 0.10;
+      vec3 col = c.rgb;
+      float luma = dot(col, vec3(0.2126,0.7152,0.0722));
+      col += vec3(0.028,0.024,0.030) * (1.0 - luma);
+      col *= mix(vec3(1.0), vec3(1.055,1.0,0.94), smoothstep(0.45,1.0,luma));
+      float d = length((uv - 0.5) * vec2(1.0, 0.82));
+      col *= mix(0.42, 1.0, smoothstep(1.02, 0.32, d));
+      col = floor(col * 20.0 + bayer4(gl_FragCoord.xy)) / 20.0;
+      gl_FragColor = vec4(col, 1.0);
+    }`,
+});
+composer.addPass(grade);
+
+// --- set: names carry the lighting intent the pipe cannot express ---
+new GLTFLoader().load(set, (gltf) => {
+  const stage = gltf.scene;
+  stage.traverse((o) => {
+    if (!o.isMesh) return;
+    o.castShadow = true; o.receiveShadow = true;
+    for (const m of (Array.isArray(o.material) ? o.material : [o.material])) {
+      const nm = m.name || "";
+      if (nm === "win_bright") { m.emissive = new THREE.Color(0xff9a3c); m.emissiveIntensity = 1.15; m.roughness = 1; }
+      else if (nm === "win_dim") { m.emissive = new THREE.Color(0xff7a2e); m.emissiveIntensity = 0.42; m.roughness = 1; }
+      else if (nm === "lamp_glass") { m.emissive = new THREE.Color(0xffcf74); m.emissiveIntensity = 2.1; }
+      else if (nm === "reflection") { m.emissive = new THREE.Color(0xff9440); m.emissiveIntensity = 0.65; m.roughness = 0.35; }
+      else if (nm === "canal_water") { m.roughness = 0.38; m.metalness = 0.0; m.envMapIntensity = 0.25; m.color.set(0x16303c); }
+      else { m.roughness = Math.max(m.roughness ?? 1, 0.78); }
+      m.envMapIntensity = m.envMapIntensity ?? 0.55;
+      m.needsUpdate = true;
+    }
+  });
+  scene.add(stage);
+  composer.render();
+
+  // Nearest upscale into the presentation canvas: 640x360 -> 1280x720, 2x2 blocks.
+  og.imageSmoothingEnabled = false;
+  og.drawImage(glCanvas, 0, 0, W, H);
+
+  // --- RPG UI, crisp and high-res, the other half of the grammar ---
+  const GOLD = "#c9a35a", PAPER = "#f1e8d4";
+  og.textBaseline = "alphabetic";
+  // chapter card
+  og.fillStyle = GOLD; og.globalAlpha = 0.85; og.fillRect(64, 58, 54, 1); og.globalAlpha = 1;
+  og.font = '600 12px "Cinzel", "Trajan Pro", Georgia, serif';
+  og.letterSpacing = "5px"; og.fillStyle = GOLD;
+  og.fillText("CHAPTER I", 64, 84);
+  og.letterSpacing = "1.5px"; og.font = '600 27px "Cinzel", "Trajan Pro", Georgia, serif';
+  og.fillStyle = PAPER; og.fillText("THE LAMPLIGHTER'S ROUND", 63, 114);
+  og.globalAlpha = 0.5; og.fillStyle = GOLD; og.fillRect(64, 127, 300, 1); og.globalAlpha = 1;
+  // dialogue box
+  const bx = 262, by = 584, bw = 756, bh = 100;
+  og.fillStyle = "rgba(6,11,19,0.88)"; og.fillRect(bx, by, bw, bh);
+  og.strokeStyle = "rgba(201,163,90,0.85)"; og.lineWidth = 1; og.strokeRect(bx + 0.5, by + 0.5, bw - 1, bh - 1);
+  og.strokeStyle = "rgba(201,163,90,0.30)"; og.strokeRect(bx + 5.5, by + 5.5, bw - 11, bh - 11);
+  for (const [cx, cy] of [[bx, by], [bx + bw, by], [bx, by + bh], [bx + bw, by + bh]]) {
+    og.save(); og.translate(cx, cy); og.rotate(Math.PI / 4);
+    og.fillStyle = GOLD; og.fillRect(-3, -3, 6, 6); og.restore();
+  }
+  og.font = '600 12px "Cinzel", Georgia, serif'; og.letterSpacing = "4px";
+  const name = "THE LAMPLIGHTER", nw = og.measureText(name).width + 34;
+  og.fillStyle = "rgba(6,11,19,0.95)"; og.fillRect(bx + 42, by - 15, nw, 30);
+  og.strokeStyle = "rgba(201,163,90,0.85)"; og.strokeRect(bx + 42.5, by - 14.5, nw - 1, 29);
+  og.fillStyle = GOLD; og.fillText(name, bx + 42 + 17, by + 4);
+  og.font = 'italic 25px "Cormorant Garamond", "Georgia", serif'; og.letterSpacing = "0.5px";
+  og.fillStyle = PAPER;
+  const line = "Every lamp I light, the canal gives back.";
+  og.fillText(line, bx + 42, by + 62);
+  const tw = og.measureText(line).width;
+  og.fillStyle = GOLD; og.fillRect(bx + 50 + tw, by + 41, 9, 24);
+  og.letterSpacing = "0px";
+
+  // --- measure the final plate, UI included ---
+  const id = og.getImageData(0, 0, W, H).data;
+  let sum = 0, clip = 0, dark = 0;
+  for (let i = 0; i < id.length; i += 4) {
+    const lum = (0.2126 * id[i] + 0.7152 * id[i + 1] + 0.0722 * id[i + 2]) / 255;
+    sum += lum;
+    if (id[i] > 250 && id[i + 1] > 250 && id[i + 2] > 250) clip += 1;
+    if (lum < 8 / 255) dark += 1;
+  }
+  const n = W * H;
+  document.title = `t=${t} mean:${(sum / n).toFixed(4)} clip:${(clip / n).toFixed(4)} dark:${(dark / n).toFixed(4)}`;
+  const div = document.createElement("div");
+  div.id = "frame"; div.textContent = out.toDataURL("image/png");
+  document.body.appendChild(div);
+}, undefined, (err) => {
+  document.title = "LOAD FAILED: " + err.message;
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${err.message}</pre>`);
+});
+</script></body></html>

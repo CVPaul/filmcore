@@ -1,0 +1,20 @@
+# Circuit-board still, frame 0.
+# The style is flat: a board seen from straight above. The picture is painted in
+# web/stage.html on a 2D canvas and shown through an orthographic camera; Sculta
+# builds the physical substrate the picture describes. Z-up: wide in x, deep in y,
+# thin in z. No repeated geometry, so this file is written by hand.
+board  = box(16.2, 9.0, 0.16) | align("z","min",0.00) | mat("fr4",      color=(0.020,0.098,0.059), metallic=0.0, roughness=0.60)
+desk   = box(30.0, 20.0, 0.40) | align("z","max",-0.02) | mat("desk",    color=(0.030,0.026,0.021), metallic=0.0, roughness=0.84)
+mod    = box(4.20, 3.40, 0.10) | align("z","min",0.16) | move(4.30, 0.90, 0) | mat("fr4_mod", color=(0.024,0.110,0.066), metallic=0.0, roughness=0.58)
+post_a = cyl(0.24, 0.34, 24) | align("z","min",0.16) | move(-7.30, -3.90, 0) | mat("post", color=(0.070,0.066,0.056), metallic=0.30, roughness=0.46)
+post_b = cyl(0.24, 0.34, 24) | align("z","min",0.16) | move( 7.30, -3.90, 0) | mat("post", color=(0.070,0.066,0.056), metallic=0.30, roughness=0.46)
+post_c = cyl(0.24, 0.34, 24) | align("z","min",0.16) | move(-7.30,  3.90, 0) | mat("post", color=(0.070,0.066,0.056), metallic=0.30, roughness=0.46)
+post_d = cyl(0.24, 0.34, 24) | align("z","min",0.16) | move( 7.30,  3.90, 0) | mat("post", color=(0.070,0.066,0.056), metallic=0.30, roughness=0.46)
+# one real piece of hardware on the board: a heavy inductor can, so the picture
+# has something with actual thickness under the painted footprint.
+choke  = box(1.30, 1.30, 0.55) | align("z","min",0.16) | move(-4.60, 1.70, 0) | mat("choke", color=(0.085,0.082,0.075), metallic=0.30, roughness=0.50)
+# the board sits on four rubber feet, not on the desk: a shadow gap.
+foot_a = cyl(0.30, 0.12, 20) | align("z","min",0.00) | move(-7.30, -3.90, 0) | mat("foot", color=(0.020,0.019,0.017), metallic=0.0, roughness=0.88)
+foot_b = cyl(0.30, 0.12, 20) | align("z","min",0.00) | move( 7.30, -3.90, 0) | mat("foot", color=(0.020,0.019,0.017), metallic=0.0, roughness=0.88)
+foot_c = cyl(0.30, 0.12, 20) | align("z","min",0.00) | move(-7.30,  3.90, 0) | mat("foot", color=(0.020,0.019,0.017), metallic=0.0, roughness=0.88)
+foot_d = cyl(0.30, 0.12, 20) | align("z","min",0.00) | move( 7.30,  3.90, 0) | mat("foot", color=(0.020,0.019,0.017), metallic=0.0, roughness=0.88)

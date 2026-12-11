@@ -1,0 +1,585 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>html,body{margin:0;background:#000;overflow:hidden}canvas{display:block}</style>
+<script type="importmap">
+{ "imports": {
+  "three": "/three/build/three.module.js",
+  "three/addons/": "/three/examples/jsm/"
+} }
+</script>
+</head>
+<body><canvas id="c"></canvas>
+<script type="module">
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+
+const W = 1280, H = 720;
+const p = new URLSearchParams(location.search);
+const t = Number(p.get("t") || 0);        // seconds into the shot
+const set = p.get("set") || "/film/sets/hall.glb";
+
+if (set.includes("shadow-puppet")) {
+  // ==========================================================================
+  // Shadow puppetry, frame 0. Colour arrives by transmitted light: a white
+  // cotton screen behind which dyed hide pieces are pressed on rods. Everything
+  // is drawn into a "transmission" canvas by multiply - holes stay white, overlaps
+  // darken by themselves - then lit by two flickering oil lamps, through a
+  // procedural weave, and tonemapped. No textures, no 2D asset library.
+  // ==========================================================================
+  const W2 = W, H2 = H;
+  const mk = (w, h) => { const c = document.createElement("canvas"); c.width = w; c.height = h; return c; };
+  const n = (v) => Math.max(0, Math.min(255, Math.round(v)));
+
+  // deterministic noise ------------------------------------------------------
+  let seed = 0x5eed1e;
+  const rand = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
+  const rnd = (a, b) => a + (b - a) * rand();
+
+  // tileable dyed-hide texture: mottling, fibres, specks ----------------------
+  const hide = mk(256, 256);
+  {
+    const q = hide.getContext("2d");
+    q.fillStyle = "#f5f1e7"; q.fillRect(0, 0, 256, 256);
+    for (let i = 0; i < 240; i++) {
+      const x = rand() * 256, y = rand() * 256, r = 5 + rand() * 30;
+      const gr = q.createRadialGradient(x, y, 0, x, y, r);
+      gr.addColorStop(0, `rgba(${142 + (rand() * 45) | 0},${128 + (rand() * 40) | 0},${100 + (rand() * 35) | 0},${0.05 + rand() * 0.10})`);
+      gr.addColorStop(1, "rgba(190,175,150,0)");
+      q.fillStyle = gr; q.beginPath(); q.arc(x, y, r, 0, 6.283); q.fill();
+    }
+    q.lineWidth = 0.7;
+    for (let i = 0; i < 420; i++) {
+      const x = rand() * 256, y = rand() * 256, a = rand() * 6.283, l = 4 + rand() * 22;
+      q.strokeStyle = `rgba(${120 + (rand() * 60) | 0},${110 + (rand() * 50) | 0},${88 + (rand() * 40) | 0},${0.05 + rand() * 0.10})`;
+      q.beginPath(); q.moveTo(x, y); q.quadraticCurveTo(x + Math.cos(a) * l * 0.5 + 2, y + Math.sin(a) * l * 0.5, x + Math.cos(a) * l, y + Math.sin(a) * l); q.stroke();
+    }
+    for (let i = 0; i < 300; i++) {
+      q.fillStyle = `rgba(90,76,56,${0.06 + rand() * 0.14})`;
+      q.fillRect(rand() * 256, rand() * 256, 0.8 + rand() * 1.4, 0.8 + rand() * 1.4);
+    }
+  }
+
+  const trans = mk(W2, H2);   // white cloth, pieces multiplied in
+  const pieces = mk(W2, H2);  // hide layer, holes cut transparent
+  const tmp = mk(W2, H2);     // one reusable per-piece canvas
+  const tg = trans.getContext("2d");
+  const hg = pieces.getContext("2d");
+  const c = tmp.getContext("2d");
+  tg.fillStyle = "#ffffff"; tg.fillRect(0, 0, W2, H2);
+  hg.globalCompositeOperation = "multiply";
+
+  const pat = c.createPattern(hide, "repeat");
+
+  // geometry helpers ---------------------------------------------------------
+  const circle = (x, y, r) => { const q = new Path2D(); q.arc(x, y, r, 0, 6.283); return q; };
+  const diamond = (x, y, r) => { const q = new Path2D(); q.moveTo(x, y - r); q.lineTo(x + r * 0.8, y); q.lineTo(x, y + r); q.lineTo(x - r * 0.8, y); q.closePath(); return q; };
+  const crescent = (x, y, r) => { const q = new Path2D(); q.moveTo(x - r, y); q.quadraticCurveTo(x, y - r * 1.25, x + r, y); q.quadraticCurveTo(x, y - r * 0.30, x - r, y); q.closePath(); return q; };
+  const slit = (x1, y1, x2, y2, w) => {
+    const mx = (x1 + x2) / 2, my = (y1 + y2) / 2, dx = x2 - x1, dy = y2 - y1, L = Math.hypot(dx, dy) || 1;
+    const nx = -dy / L * w, ny = dx / L * w, q = new Path2D();
+    q.moveTo(x1, y1); q.quadraticCurveTo(mx + nx, my + ny, x2, y2); q.quadraticCurveTo(mx - nx, my - ny, x1, y1); q.closePath(); return q;
+  };
+
+  // stamp one hide piece: dye, hide grain, carved holes, dark rim, outer outline
+  function stamp(path, color, opt = {}) {
+    c.setTransform(1, 0, 0, 1, 0, 0);
+    c.globalAlpha = 1; c.globalCompositeOperation = "source-over";
+    c.clearRect(0, 0, W2, H2);
+    c.fillStyle = color; c.fill(path);
+    c.globalCompositeOperation = "multiply";
+    c.save(); c.clip(path);
+    c.globalAlpha = 0.62; c.fillStyle = pat; c.fillRect(0, 0, W2, H2);
+    c.restore();
+    c.globalAlpha = 1;
+    const holes = opt.holes || [];
+    c.globalCompositeOperation = "destination-out"; c.fillStyle = "#000";
+    for (const hp of holes) { c.globalAlpha = 1; c.fill(hp); }
+    c.globalAlpha = 1; c.globalCompositeOperation = "source-over";
+    for (const hp of holes) { c.strokeStyle = "rgba(38,22,11,0.5)"; c.lineWidth = 1.3; c.stroke(hp); }
+    if (opt.detail) { c.globalCompositeOperation = "source-over"; opt.detail(c); }
+    c.globalCompositeOperation = "source-over";
+    c.strokeStyle = opt.outline || "rgba(30,17,9,0.78)"; c.lineWidth = opt.lw || 1.8;
+    c.stroke(path);
+    hg.globalCompositeOperation = "multiply";
+    hg.drawImage(tmp, 0, 0);
+  }
+  function stampStroke(draw, color, lw, alpha = 1) {
+    c.setTransform(1, 0, 0, 1, 0, 0);
+    c.globalAlpha = alpha; c.globalCompositeOperation = "source-over";
+    c.clearRect(0, 0, W2, H2);
+    c.strokeStyle = color; c.lineWidth = lw; c.lineCap = "round"; c.lineJoin = "round";
+    draw(c); c.globalAlpha = 1;
+    hg.globalCompositeOperation = "multiply";
+    hg.drawImage(tmp, 0, 0);
+  }
+  function rivet(x, y, r = 4.6) {
+    hg.globalCompositeOperation = "source-over";
+    hg.beginPath(); hg.arc(x, y, r + 2.2, 0, 6.283);
+    hg.lineWidth = 2.4; hg.strokeStyle = "rgba(28,15,7,0.85)"; hg.stroke();
+    hg.beginPath(); hg.arc(x, y, r, 0, 6.283);
+    hg.fillStyle = "rgba(252,242,218,0.97)"; hg.fill();
+  }
+
+  // ---- scenery: carved canopy, ground strip, water strip --------------------
+  // back branches (dark ochre), then lace leaves with cut leaf-holes
+  const branch = (pts, lw) => stampStroke((q) => {
+    q.beginPath(); q.moveTo(pts[0][0], pts[0][1]);
+    for (let i = 1; i < pts.length; i++) q.quadraticCurveTo(pts[i][0] - 30, pts[i][1] - 12, pts[i][0], pts[i][1]);
+    q.stroke();
+  }, "#6a4722", lw, 0.95);
+  branch([[0, 78], [140, 104], [300, 138], [432, 148], [566, 128]], 10);
+  branch([[140, 104], [176, 58], [214, 40]], 6);
+  branch([[300, 138], [352, 92], [392, 74]], 5);
+  branch([[432, 148], [468, 196], [486, 214]], 4);
+  branch([[566, 128], [604, 176], [630, 196]], 4);
+  branch([[1270, 62], [1130, 104], [1032, 152], [966, 200]], 7);
+  branch([[1130, 104], [1108, 62], [1096, 40]], 4);
+
+  const leafCols = ["#4b7250", "#3f6245", "#5a8052", "#8a6a2c"];
+  function leaf(cx, cy, len, wid, ang, col, hole) {
+    const dx = Math.cos(ang), dy = Math.sin(ang);
+    const q = new Path2D();
+    q.moveTo(cx + dx * len / 2, cy + dy * len / 2);
+    q.quadraticCurveTo(cx - dy * wid + dx * len * 0.18, cy + dx * wid + dy * len * 0.18, cx - dx * len / 2, cy - dy * len / 2);
+    q.quadraticCurveTo(cx + dy * wid + dx * len * 0.18, cy - dx * wid + dy * len * 0.18, cx + dx * len / 2, cy + dy * len / 2);
+    q.closePath();
+    stamp(q, col, { holes: hole ? [slit(cx - dx * len * 0.18, cy - dy * len * 0.18, cx + dx * len * 0.22, cy + dy * len * 0.22, wid * 0.22)] : [], lw: 1.4 });
+  }
+  const clusters = [[120, 90], [200, 62], [270, 118], [350, 96], [420, 142], [492, 178], [560, 148], [610, 186], [1060, 140], [1100, 96], [1170, 90]];
+  for (const [cx, cy] of clusters) {
+    const k = 6 + (rand() * 7 | 0);
+    for (let i = 0; i < k; i++) {
+      leaf(cx + rnd(-46, 46), cy + rnd(-38, 38), rnd(26, 52), rnd(7, 13), rnd(-1.9, 1.9), leafCols[(rand() * leafCols.length) | 0], rand() > 0.45);
+    }
+  }
+  // two leaves falling through the lit cloth
+  leaf(760, 246, 40, 9, 1.1, "#4b7250", true);
+  leaf(846, 430, 34, 8, -0.6, "#6d5a28", false);
+
+  // ground strip: narrow carved band, diamond lattice
+  const ground = new Path2D();
+  ground.moveTo(54, 556); ground.lineTo(1226, 552); ground.lineTo(1226, 578); ground.lineTo(54, 582); ground.closePath();
+  const groundHoles = [];
+  for (let x = 86; x < 1200; x += 44) groundHoles.push(diamond(x, 568, 9));
+  stamp(ground, "#7a5226", { holes: groundHoles, lw: 1.6 });
+
+  // water strip: dark indigo with long wave slits (a liftable painted strip)
+  const water = new Path2D(); water.rect(54, 580, 1172, 34);
+  const wave = [];
+  for (let r = 0; r < 3; r++) for (let x = 70 + r * 30; x < 1210; x += 96) wave.push(slit(x, 590 + r * 9, x + 58, 587 + r * 9, 1.6 + r * 0.4));
+  stamp(water, "#333a58", { holes: wave, lw: 1.6 });
+
+  // ---- the main puppet: jointed, open-cut face, held lantern ----------------
+  const HIDE = "#d8c39a", INK = "#2b2018", GOLD = "#b08a3c", VERM = "#a8372a", OCHRE = "#a87a32", JADE = "#3f6b55";
+
+  // far arm (behind torso)
+  stampStroke((q) => { q.beginPath(); q.moveTo(514, 318); q.quadraticCurveTo(482, 348, 474, 372); q.stroke(); }, "#38604a", 21);
+  stampStroke((q) => { q.beginPath(); q.moveTo(474, 372); q.quadraticCurveTo(484, 394, 500, 404); q.stroke(); }, "#4a7656", 15);
+  stamp(circle(503, 409, 8), HIDE, { lw: 1.4 });
+  // trailing headdress ribbon behind everything
+  const ribbon = new Path2D();
+  ribbon.moveTo(522, 232); ribbon.bezierCurveTo(494, 244, 476, 268, 468, 302); ribbon.lineTo(490, 306);
+  ribbon.bezierCurveTo(500, 274, 512, 250, 534, 240); ribbon.closePath();
+  stamp(ribbon, GOLD, { holes: [crescent(487, 276, 6), crescent(500, 258, 5)], lw: 1.5 });
+
+  // torso (vermilion court robe)
+  const torso = new Path2D();
+  torso.moveTo(506, 306); torso.bezierCurveTo(496, 342, 500, 388, 512, 422);
+  torso.lineTo(562, 418); torso.bezierCurveTo(574, 380, 572, 340, 560, 308); torso.closePath();
+  const torsoHoles = [];
+  for (let r = 0; r < 3; r++) for (let i = 0; i < 3; i++) torsoHoles.push(diamond(520 + i * 15, 344 + r * 22, 4.6));
+  torsoHoles.push(crescent(532, 320, 5), crescent(548, 320, 5));
+  stamp(torso, VERM, { holes: torsoHoles, lw: 2 });
+
+  // skirt (falls back-left, crescent scales, scalloped hem)
+  const skirt = new Path2D();
+  skirt.moveTo(508, 414); skirt.lineTo(564, 411);
+  skirt.bezierCurveTo(584, 462, 596, 516, 594, 546);
+  skirt.bezierCurveTo(560, 558, 502, 557, 472, 548);
+  skirt.bezierCurveTo(478, 504, 492, 454, 508, 414); skirt.closePath();
+  const skirtHoles = [];
+  for (let r = 0; r < 4; r++) for (let i = 0; i < 5 - r; i++) skirtHoles.push(crescent(500 + i * 20 + (r % 2) * 8, 442 + r * 26, 6.5));
+  for (let i = 0; i < 6; i++) skirtHoles.push(circle(486 + i * 20, 542, 3.2));
+  skirtHoles.push(crescent(536, 528, 9), crescent(556, 500, 8));
+  for (let i = 0; i < 7; i++) skirtHoles.push(crescent(486 + i * 17, 532, 5.5));
+  stamp(skirt, "#932f26", { holes: skirtHoles, lw: 2 });
+
+  // jade sash with coin holes
+  const sash = new Path2D();
+  sash.moveTo(510, 408); sash.bezierCurveTo(530, 414, 550, 414, 564, 407);
+  sash.lineTo(568, 424); sash.bezierCurveTo(548, 431, 526, 431, 506, 424); sash.closePath();
+  stamp(sash, JADE, { holes: [circle(524, 418, 3.4), circle(540, 420, 3.4), circle(556, 417, 3.4)], lw: 1.4 });
+
+  // boot under the hem
+  const boot = new Path2D();
+  boot.moveTo(556, 542); boot.lineTo(586, 545); boot.lineTo(598, 559); boot.lineTo(566, 561); boot.closePath();
+  stamp(boot, INK, { lw: 1.5 });
+
+  // near arm: shoulder, elbow, wrist, open hand
+  stampStroke((q) => { q.beginPath(); q.moveTo(552, 314); q.quadraticCurveTo(588, 316, 614, 332); q.stroke(); }, "#38604a", 25);
+  stampStroke((q) => { q.beginPath(); q.moveTo(614, 332); q.quadraticCurveTo(650, 320, 678, 300); q.stroke(); }, "#4a7656", 17);
+  // hanging sleeve lobe (gold, carved lattice)
+  const lobe = new Path2D();
+  lobe.moveTo(596, 340); lobe.bezierCurveTo(604, 364, 596, 390, 578, 400);
+  lobe.bezierCurveTo(566, 388, 570, 360, 578, 344); lobe.closePath();
+  stamp(lobe, GOLD, { holes: [diamond(586, 362, 4), diamond(584, 378, 3.4), crescent(590, 392, 4)], lw: 1.5 });
+  stamp(circle(684, 296, 9.5), HIDE, { lw: 1.4 });
+  // tapered slits carved into the near sleeve
+  stampStroke((q) => { q.beginPath(); q.moveTo(600, 318); q.lineTo(610, 326); q.moveTo(628, 324); q.lineTo(638, 332); q.stroke(); }, "rgba(30,17,9,0.7)", 1.4);
+
+  // neck + head, profile facing right, open-cut face
+  stamp(circle(538, 300, 13), HIDE, { lw: 1.4 });
+  const head = new Path2D();
+  head.moveTo(514, 238); head.bezierCurveTo(516, 222, 528, 214, 542, 217);
+  head.bezierCurveTo(556, 220, 564, 230, 566, 240);
+  head.bezierCurveTo(571, 247, 580, 251, 589, 258);
+  head.bezierCurveTo(595, 262, 596, 266, 590, 269);
+  head.bezierCurveTo(583, 272, 577, 271, 573, 270);
+  head.bezierCurveTo(575, 274, 571, 279, 565, 279);
+  head.bezierCurveTo(566, 284, 560, 288, 553, 286);
+  head.bezierCurveTo(544, 290, 533, 285, 526, 277);
+  head.bezierCurveTo(516, 268, 510, 250, 514, 238); head.closePath();
+  const faceHole = new Path2D();
+  faceHole.ellipse(548, 258, 6.4, 9.2, -0.10, 0, 6.283);
+  stamp(head, HIDE, {
+    holes: [faceHole], lw: 1.7,
+    detail: (q) => {
+      q.strokeStyle = "rgba(35,20,10,0.92)"; q.lineWidth = 2.2; q.lineCap = "round";
+      q.beginPath(); q.moveTo(541, 248); q.quadraticCurveTo(548, 244, 554, 247); q.stroke(); // brow
+      q.beginPath(); q.moveTo(548, 254); q.quadraticCurveTo(554, 252, 558, 255); q.stroke(); // eye
+      q.beginPath(); q.moveTo(561, 272); q.quadraticCurveTo(567, 273, 570, 270); q.stroke(); // mouth
+      q.beginPath(); q.moveTo(585, 262); q.lineTo(589, 263); q.stroke(); // nostril
+      q.lineWidth = 1.4; q.beginPath(); q.moveTo(529, 280); q.quadraticCurveTo(538, 286, 548, 282); q.stroke();
+    }
+  });
+  // headdress: tall carved crest with crescent rows, like a cut-paper crown
+  const crest = new Path2D();
+  crest.moveTo(516, 232); crest.bezierCurveTo(502, 198, 510, 164, 534, 148);
+  crest.bezierCurveTo(558, 132, 586, 140, 596, 160);
+  crest.bezierCurveTo(598, 168, 593, 175, 585, 176);
+  crest.bezierCurveTo(575, 162, 562, 166, 555, 182);
+  crest.bezierCurveTo(548, 200, 548, 218, 554, 232); crest.closePath();
+  const crestHoles = [];
+  for (let r = 0; r < 3; r++) for (let i = 0; i < 3; i++) crestHoles.push(crescent(534 + i * 13 + r * 5, 208 - r * 16, 4.2));
+  crestHoles.push(circle(573, 172, 5));
+  stamp(crest, "#7d5a22", { holes: crestHoles, lw: 1.7 });
+  // tall gold plume rising off the crest
+  const plume = new Path2D();
+  plume.moveTo(538, 152); plume.bezierCurveTo(542, 132, 552, 116, 566, 110);
+  plume.bezierCurveTo(580, 106, 592, 114, 592, 126);
+  plume.bezierCurveTo(584, 120, 574, 122, 568, 132);
+  plume.bezierCurveTo(560, 144, 554, 156, 552, 166); plume.closePath();
+  stamp(plume, GOLD, { holes: [circle(556, 144, 4), circle(566, 128, 3.4)], lw: 1.6 });
+  // earring / joint pin
+  rivet(556, 312); rivet(614, 332); rivet(684, 296); rivet(505, 410);
+
+  // held lantern: hanging coin-hole lantern, the brightest cut piece
+  stampStroke((q) => { q.beginPath(); q.moveTo(684, 300); q.lineTo(690, 318); q.stroke(); }, "rgba(35,20,10,0.85)", 2);
+  const lan = new Path2D(); lan.ellipse(692, 342, 21, 26, 0, 0, 6.283);
+  const lanHoles = [circle(692, 330, 5.5), circle(692, 344, 5.5), circle(692, 358, 5.5), circle(681, 338, 3.4), circle(703, 338, 3.4), circle(681, 352, 3.4), circle(703, 352, 3.4)];
+  stamp(lan, "#c9973a", { holes: lanHoles, lw: 1.8 });
+  stampStroke((q) => { q.beginPath(); q.moveTo(681, 317); q.lineTo(703, 317); q.moveTo(684, 367); q.lineTo(700, 367); q.stroke(); }, INK, 3);
+
+  // ---- the deer: carved ink hide, grazing, on its own rods -----------------
+  stampStroke((q) => { q.beginPath(); q.moveTo(998, 500); q.quadraticCurveTo(972, 470, 954, 446); q.stroke(); }, "#3a3754", 17);
+  stamp(circle(946, 440, 11), "#3a3754", { lw: 1.6 });
+  stampStroke((q) => {
+    q.beginPath();
+    q.moveTo(950, 432); q.lineTo(944, 414); q.lineTo(934, 404);
+    q.moveTo(944, 414); q.lineTo(952, 398); q.lineTo(950, 386);
+    q.moveTo(944, 414); q.lineTo(930, 396); q.lineTo(926, 384);
+    q.moveTo(952, 398); q.lineTo(962, 390);
+    q.stroke();
+  }, INK, 2.4);
+  stampStroke((q) => { q.beginPath(); q.moveTo(940, 432); q.lineTo(928, 424); q.moveTo(955, 430); q.lineTo(966, 420); q.stroke(); }, "#3a3754", 5);
+  const deer = new Path2D();
+  deer.moveTo(980, 500); deer.bezierCurveTo(990, 478, 1028, 468, 1066, 474);
+  deer.bezierCurveTo(1098, 478, 1118, 494, 1116, 512);
+  deer.bezierCurveTo(1112, 532, 1080, 542, 1044, 538);
+  deer.bezierCurveTo(1010, 534, 982, 518, 980, 500); deer.closePath();
+  const deerHoles = [slit(1002, 500, 1014, 506, 2), slit(1022, 508, 1034, 512, 2), slit(1044, 512, 1056, 514, 2), slit(1066, 510, 1078, 510, 2), circle(1088, 506, 5)];
+  stamp(deer, "#454163", { holes: deerHoles, lw: 1.8 });
+  // legs
+  for (const [x1, y1, x2, y2] of [[1004, 534, 1000, 556], [1030, 537, 1028, 556], [1076, 533, 1076, 556], [1098, 518, 1104, 556]]) {
+    stampStroke((q) => { q.beginPath(); q.moveTo(x1, y1); q.lineTo(x2, y2); q.stroke(); }, "#3a3754", 4.5);
+  }
+
+  // assemble: pieces multiplied onto the white cloth
+  tg.globalCompositeOperation = "multiply";
+  tg.drawImage(pieces, 0, 0);
+  tg.globalCompositeOperation = "source-over";
+
+  // rehearsal rods: thin, soft grey lines just off the screen
+  const rod = (x1, y1, x2, y2, w, a) => {
+    tg.strokeStyle = `rgba(92,74,54,${a})`; tg.lineWidth = w; tg.lineCap = "round";
+    tg.beginPath(); tg.moveTo(x1, y1); tg.lineTo(x2, y2); tg.stroke();
+  };
+  rod(684, 296, 832, 764, 5, 0.10); rod(684, 296, 832, 764, 1.6, 0.42);
+  rod(536, 304, 428, 764, 5, 0.08); rod(536, 304, 428, 764, 1.4, 0.34);
+  rod(1060, 510, 1160, 764, 4, 0.07); rod(1060, 510, 1160, 764, 1.3, 0.3);
+
+  // ---- light: two oil lamps behind the screen, cloth, tonemap, post ---------
+  const LAMPS = [
+    { x: 648, y: 318, r: 540, f: 1.00 },
+    { x: 1012, y: 392, r: 430, f: 0.92 },
+  ];
+  // flicker is a fact of live theatre; deterministic at t=0
+  for (let i = 0; i < LAMPS.length; i++) {
+    LAMPS[i].f *= 0.97 + 0.025 * Math.sin(t * 7.1 + i * 2.3) + 0.012 * Math.sin(t * 13.7 + i * 1.1);
+  }
+  const exposure = 2.08 / Math.sqrt(LAMPS.length);
+
+  const field = c.createImageData(W2, H2); // reuse the temp canvas as pixels
+  const tgImg = tg.getImageData(0, 0, W2, H2);
+  const d = tgImg.data, o = field.data;
+  // tiled weave: periods divide the tile, so no low-frequency beating between axes
+  const WT = 64;
+  const weaveTile = new Float32Array(WT * WT);
+  for (let ty = 0; ty < WT; ty++) for (let tx = 0; tx < WT; tx++) {
+    const ca = Math.sin(tx * Math.PI * 2 / 16 + 0.4) * Math.sin(ty * Math.PI * 2 / 8 + 0.9);
+    const fb = Math.sin(tx * Math.PI * 2 / 4) * Math.sin(ty * Math.PI * 2 / 4 + 0.3);
+    weaveTile[ty * WT + tx] = 1 + 0.016 * ca + 0.009 * fb;
+  }
+
+  for (let y = 0; y < H2; y++) {
+    const wRow = (y % WT) * WT;
+    const blotch = 0.965 + 0.035 * Math.sin(y * 0.0082 + 2.1);
+    for (let x = 0; x < W2; x++) {
+      const i = (y * W2 + x) * 4;
+      const tr = d[i] / 255, tgc = d[i + 1] / 255, tb = d[i + 2] / 255;
+
+      // lamp field: broad lobe + tight hotspot, warm, never white
+      let lr = 0.045, lg = 0.033, lb = 0.020;
+      for (let k = 0; k < LAMPS.length; k++) {
+        const L = LAMPS[k];
+        const dx = (x - L.x) / L.r, dy = (y - L.y) / L.r;
+        const d2 = dx * dx + dy * dy;
+        const v = (0.62 / (1 + 0.9 * d2) + 0.90 / (1 + 22 * d2)) * L.f;
+        lr += v; lg += v * 0.80; lb += v * 0.57;
+      }
+      // cloth: woven sin x sin, fibre speckle, low-frequency density
+      const weave = weaveTile[wRow + (x % WT)];
+      const hsh = ((x * 73856093) ^ (y * 19349663)) >>> 0;
+      const fib = 0.97 + 0.03 * ((hsh & 255) / 255);
+      const cloth = weave * fib * blotch;
+
+      let rr = 1 - Math.exp(-tr * lr * cloth * exposure);
+      let gg = 1 - Math.exp(-tgc * lg * cloth * exposure);
+      let bb = 1 - Math.exp(-tb * lb * cloth * exposure);
+
+      // gentle S-curve, saturation, warm vignette toward brown
+      const lum = 0.2126 * rr + 0.7152 * gg + 0.0722 * bb;
+      rr = lum + (rr - lum) * 1.10; gg = lum + (gg - lum) * 1.10; bb = lum + (bb - lum) * 1.06;
+      rr += rr * (1 - rr) * (rr - 0.5) * 0.5; gg += gg * (1 - gg) * (gg - 0.5) * 0.5; bb += bb * (1 - bb) * (bb - 0.5) * 0.5;
+      const nx = (x / W2 - 0.5) * 2, ny = (y / H2 - 0.5) * 2;
+      const vg = 1 - 0.30 * Math.min(1, Math.pow(nx * nx * 0.62 + ny * ny * 0.86, 1.1));
+      rr *= vg * 1.01; gg *= vg * 0.96; bb *= vg * 0.88;
+      const gr = ((hsh >> 8) & 255) / 255 - 0.5;
+      rr += gr * 0.028; gg += gr * 0.028; bb += gr * 0.022;
+
+      o[i] = n(rr * 255); o[i + 1] = n(gg * 255); o[i + 2] = n(bb * 255); o[i + 3] = 255;
+    }
+  }
+
+  const page = mk(W2, H2);
+  const pg = page.getContext("2d");
+  pg.putImageData(field, 0, 0);
+
+  // ---- lacquered stage frame, warm spill, storyteller's placard -------------
+  {
+    const outer = new Path2D(); outer.rect(0, 0, W2, H2);
+    outer.rect(54, 48, 1172, 566);
+    pg.fillStyle = "#1d1008"; pg.fill(outer, "evenodd");
+    // wood grain in the lacquer
+    for (let i = 0; i < 160; i++) {
+      pg.strokeStyle = `rgba(${60 + (rand() * 40) | 0},${34 + (rand() * 24) | 0},${18 + (rand() * 16) | 0},${0.12 + rand() * 0.16})`;
+      pg.lineWidth = 0.7 + rand() * 1.4;
+      const y = rand() * H2;
+      pg.beginPath(); pg.moveTo(0, y); pg.bezierCurveTo(300, y + rnd(-3, 3), 900, y + rnd(-3, 3), W2, y + rnd(-2, 2)); pg.stroke();
+    }
+    // warm lamp spill on the inner edges of the frame
+    const spill = (x, y, w, h, x0, y0, x1, y1) => {
+      const gr = pg.createLinearGradient(x0, y0, x1, y1);
+      gr.addColorStop(0, "rgba(255,142,52,0.34)");
+      gr.addColorStop(0.55, "rgba(255,120,40,0.10)");
+      gr.addColorStop(1, "rgba(255,110,30,0)");
+      pg.fillStyle = gr; pg.fillRect(x, y, w, h);
+    };
+    spill(54, 48, 1172, 34, 0, 48, 0, 82);
+    spill(54, 580, 1172, 34, 0, 614, 0, 580);
+    spill(54, 48, 34, 566, 54, 0, 88, 0);
+    spill(1192, 48, 34, 566, 1226, 0, 1192, 0);
+    // thin worn gold line
+    pg.strokeStyle = "rgba(196,152,78,0.55)"; pg.lineWidth = 1.6; pg.strokeRect(59, 53, 1162, 556);
+    pg.strokeStyle = "rgba(120,86,40,0.5)"; pg.lineWidth = 1; pg.strokeRect(64, 58, 1152, 546);
+    // corner brackets
+    pg.strokeStyle = "rgba(196,152,78,0.45)"; pg.lineWidth = 3;
+    for (const [x, y, sx, sy] of [[66, 60, 1, 1], [1214, 60, -1, 1], [66, 602, 1, -1], [1214, 602, -1, -1]]) {
+      pg.beginPath(); pg.moveTo(x + sx * 34, y); pg.lineTo(x, y); pg.lineTo(x, y + sy * 34); pg.stroke();
+    }
+  }
+  // placard: narrow dark-lacquer board on a rod, thin gold line, carved seal
+  {
+    const x = 84, y = 632, w = 342, h = 74;
+    pg.fillStyle = "#241309"; pg.fillRect(x, y, w, h);
+    pg.strokeStyle = "rgba(200,158,84,0.85)"; pg.lineWidth = 1.4; pg.strokeRect(x + 7, y + 7, w - 14, h - 14);
+    pg.strokeStyle = "rgba(255,150,60,0.22)"; pg.lineWidth = 5; pg.strokeRect(x + 2, y + 2, w - 4, h - 4);
+    pg.fillStyle = "#efe0be";
+    pg.font = '600 40px "Cormorant Garamond","Songti SC","STSong","SimSun",serif';
+    pg.textAlign = "center"; pg.textBaseline = "middle";
+    const word = "第一夜";
+    for (let i = 0; i < word.length; i++) pg.fillText(word[i], x + 86 + i * 66, y + 40);
+    // small carved seal: vermilion square, glyph cut out pale
+    pg.fillStyle = "#a8372a"; pg.fillRect(x + w - 66, y + 18, 44, 44);
+    pg.fillStyle = "#f2e6c8"; pg.font = '600 25px "Songti SC","STSong","SimSun",serif';
+    pg.fillText("影", x + w - 44, y + 41);
+    // its rod
+    pg.strokeStyle = "rgba(70,46,24,0.9)"; pg.lineWidth = 2.4;
+    pg.beginPath(); pg.moveTo(x + w * 0.7, y + h); pg.lineTo(x + w * 0.7 - 8, H2); pg.stroke();
+  }
+
+  // warm bloom: the cloth and every hole glow, but not into a white wash
+  {
+    const bl = mk(W2, H2), bg = bl.getContext("2d");
+    bg.filter = "blur(16px) brightness(1.12)";
+    bg.drawImage(page, 0, 0);
+    pg.globalCompositeOperation = "lighter";
+    pg.globalAlpha = 0.20; pg.drawImage(bl, 0, 0);
+    pg.globalAlpha = 1; pg.globalCompositeOperation = "source-over";
+  }
+
+  // ---- film stage -----------------------------------------------------------
+  const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById("c"), antialias: true, preserveDrawingBuffer: true });
+  renderer.setPixelRatio(1);
+  renderer.setSize(W2, H2, false);
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  renderer.toneMapping = THREE.NoToneMapping;
+
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x0b0704);
+  const camera = new THREE.OrthographicCamera(-6.4, 6.4, 3.6, -3.6, 0.1, 100);
+  camera.position.set(0, 0, 8);
+  const tex = new THREE.CanvasTexture(page);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.minFilter = THREE.LinearFilter; tex.magFilter = THREE.LinearFilter; tex.generateMipmaps = false;
+  const print = new THREE.Mesh(
+    new THREE.PlaneGeometry(12.8, 7.2),
+    new THREE.MeshBasicMaterial({ map: tex, toneMapped: false, depthTest: false, depthWrite: false })
+  );
+  print.renderOrder = 2;
+  scene.add(print);
+
+  renderer.render(scene, camera);
+  const url = renderer.domElement.toDataURL("image/png");
+  const div = document.createElement("div");
+  div.id = "frame";
+  div.textContent = url;
+  document.body.appendChild(div);
+  const gl = renderer.getContext();
+  const bw = gl.drawingBufferWidth, bh = gl.drawingBufferHeight;
+  const buf = new Uint8Array(bw * bh * 4);
+  gl.readPixels(0, 0, bw, bh, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+  let sum = 0, clip = 0, dark = 0;
+  for (let i = 0; i < buf.length; i += 4) {
+    const lum = (0.2126 * buf[i] + 0.7152 * buf[i + 1] + 0.0722 * buf[i + 2]) / 255;
+    sum += lum;
+    if (buf[i] > 250 && buf[i + 1] > 250 && buf[i + 2] > 250) clip += 1;
+    if (lum < 8 / 255) dark += 1;
+  }
+  const cnt = bw * bh;
+  document.title = `t=${t} mean:${(sum / cnt).toFixed(4)} clip:${(clip / cnt).toFixed(4)} dark:${(dark / cnt).toFixed(4)}`;
+} else {
+  // ==========================================================================
+  // The general three-dimensional stage (unchanged).
+  // ==========================================================================
+  const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById("c"), antialias: true, preserveDrawingBuffer: true });
+  renderer.setPixelRatio(1);
+  renderer.setSize(W, H, false);
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.05;
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x05060a);
+  scene.fog = new THREE.FogExp2(0x05060a, 0.035);
+
+  // A metal with no environment reflects nothing and renders black. This one line is
+  // the difference between "brass ring" and "black ring".
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+  scene.environmentIntensity = 0.35;
+
+  const camera = new THREE.PerspectiveCamera(32, W / H, 0.1, 200);
+
+  // A slow dolly: the shot is the move, not the object.
+  const z = 13.0 - t * 0.55;
+  const y = 2.2 + t * 0.06;
+  camera.position.set(Math.sin(t * 0.05) * 0.6, y, z);
+  camera.lookAt(0, 2.9, 0);
+
+  // Cold ambient fill, one warm key from behind the monolith, one cool rim from camera-left.
+  scene.add(new THREE.HemisphereLight(0x3b4a63, 0x141018, 0.9));
+
+  const key = new THREE.DirectionalLight(0xffb070, 1.9);
+  key.position.set(2.5, 7.5, -5.5);
+  key.castShadow = true;
+  key.shadow.mapSize.set(1024, 1024);
+  key.shadow.camera.near = 1;
+  key.shadow.camera.far = 40;
+  key.shadow.camera.left = -12; key.shadow.camera.right = 12;
+  key.shadow.camera.top = 12; key.shadow.camera.bottom = -12;
+  key.shadow.bias = -0.0012;
+  scene.add(key);
+
+  const rim = new THREE.DirectionalLight(0x6fa8ff, 1.1);
+  rim.position.set(-6, 4, 6);
+  scene.add(rim);
+
+  const bounce = new THREE.PointLight(0xff7a3c, 5, 18, 2);
+  bounce.position.set(0, 1.4, 3.2);
+  scene.add(bounce);
+
+  new GLTFLoader().load(set, (gltf) => {
+    const stage = gltf.scene;
+    // Sculta exports Z-up, three.js is Y-up. Without this the floor stands up as a wall
+    // and fills the frame with one flat surface - a bug no error message reports.
+    stage.rotation.x = 0; // Sculta exports glTF Y-up: the set is already oriented.
+    stage.traverse((ob) => {
+      if (!ob.isMesh) return;
+      ob.castShadow = true;
+      ob.receiveShadow = true;
+      ob.material.envMapIntensity = 1.0;
+    });
+    scene.add(stage);
+    renderer.render(scene, camera);
+    // Harvest the frame as a data URL: screenshots race the compositor, the canvas does not.
+    const url = renderer.domElement.toDataURL("image/png");
+    const div = document.createElement("div");
+    div.id = "frame";
+    div.textContent = url;
+    document.body.appendChild(div);
+    // Measure the frame from the drawing buffer, not from opinion: exposure errors are
+    // invisible in code and obvious in pixels. Reported through the title because a
+    // headless Chrome with --dump-dom has no other channel back.
+    const gl = renderer.getContext();
+    const bw = gl.drawingBufferWidth, bh = gl.drawingBufferHeight;
+    const buf = new Uint8Array(bw * bh * 4);
+    gl.readPixels(0, 0, bw, bh, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+    let sum = 0, clip = 0, dark = 0;
+    for (let i = 0; i < buf.length; i += 4) {
+      const lum = (0.2126 * buf[i] + 0.7152 * buf[i + 1] + 0.0722 * buf[i + 2]) / 255;
+      sum += lum;
+      if (buf[i] > 250 && buf[i + 1] > 250 && buf[i + 2] > 250) clip += 1;
+      if (lum < 8 / 255) dark += 1;
+    }
+    const cnt = bw * bh;
+    document.title = `t=${t} mean:${(sum / cnt).toFixed(4)} clip:${(clip / cnt).toFixed(4)} dark:${(dark / cnt).toFixed(4)}`;
+  }, undefined, (err) => {
+    document.title = "LOAD FAILED: " + err.message;
+    document.body.insertAdjacentHTML("beforeend", `<pre id="err">${err.message}</pre>`);
+  });
+}
+</script></body></html>

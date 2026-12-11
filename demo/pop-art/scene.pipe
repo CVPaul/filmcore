@@ -1,0 +1,7 @@
+# Pop Art still, frame 0. The frame is a press sheet: four pulls of one print,
+# separated by paper gutters, one pull in the alternate colourway. The image itself
+# (plates, dots, key line, type) is painted as density plates in web/stage.html and
+# struck through a page-space Ben-Day screen. Sculta supplies the sheet it is on.
+# Z-up: the sheet is thin in y, its big face x-z, so the exported Y-up box faces
+# the camera instead of standing edge-on as a wall.
+page = box(12.8, 0.03, 7.2) | mat("paper", color=(0.973, 0.949, 0.886), metallic=0, roughness=0.98)

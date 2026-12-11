@@ -1,0 +1,305 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>html,body{margin:0;background:#E7DFCB;overflow:hidden}canvas{display:block}</style>
+</head>
+<body><canvas id="c" width="1280" height="720"></canvas>
+<script>
+// ---------------------------------------------------------------------------
+// Isometric People Scene, frame 0. One real place, full bleed: a metro platform.
+// The rule is 先下后上 (let them off first). Five people wait behind the yellow
+// line, backs to us; one passenger steps out of the open door. The canopy roof is
+// cut and hinged on its far edge, lifted like a paper flap. The phrase is painted
+// on the platform, one serif character at a time, with 下 as the accent.
+//
+// True 30-degree parallel projection, Canvas2D, painter's sort by x+y. Flat
+// three-tone colour only: top mixed toward warm paper, +y face base, +x face
+// mixed toward umber. No gradients, shadows, outlines, textures or image assets.
+// ---------------------------------------------------------------------------
+window.addEventListener("error", (e) => {
+  document.title = "JS ERROR: " + (e.message || e.error);
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${e.message}</pre>`);
+});
+
+const W = 1280, H = 720, K = 42, CX = 640, CY = 300, C30 = Math.sqrt(3) / 2;
+const ctx = document.getElementById("c").getContext("2d", { willReadFrequently: true });
+const INK = "#2B2620", ACCENT = "#B3573B", PAPER = "#FFF6E3", UMBER = "#382317";
+const SERIF = '"Songti SC","SimSun","Noto Serif SC",Georgia,serif';
+
+const P = (x, y, z) => [CX + (x - y) * C30 * K, CY + ((x + y) / 2 - z) * K];
+const hex = (c) => [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16));
+const mix = (a, b, t) => {
+  const A = hex(a), B = hex(b);
+  return "#" + A.map((v, i) => Math.round(v + (B[i] - v) * t).toString(16).padStart(2, "0")).join("");
+};
+const tones = (base) => ({ top: mix(base, PAPER, 0.24), y: base, x: mix(base, UMBER, 0.26) });
+
+function quad(pts, fill) {
+  ctx.beginPath();
+  ctx.moveTo(pts[0][0], pts[0][1]);
+  for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+  ctx.closePath();
+  ctx.fillStyle = fill;
+  ctx.fill();
+}
+function box(x0, x1, y0, y1, z0, z1, base) {
+  const t = tones(base);
+  const p = (x, y, z) => P(x, y, z);
+  quad([p(x1, y0, z0), p(x1, y1, z0), p(x1, y1, z1), p(x1, y0, z1)], t.x);
+  quad([p(x0, y1, z0), p(x1, y1, z0), p(x1, y1, z1), p(x0, y1, z1)], t.y);
+  quad([p(x0, y0, z1), p(x1, y0, z1), p(x1, y1, z1), p(x0, y1, z1)], t.top);
+}
+function slab(x0, x1, y0, y1, z, base) {
+  quad([P(x0, y0, z), P(x1, y0, z), P(x1, y1, z), P(x0, y1, z)], base);
+}
+function rrect(x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+  ctx.fill();
+}
+
+// ---------------------------------------------------------------- ground
+ctx.setTransform(1, 0, 0, 1, 0, 0);
+ctx.fillStyle = "#8A806B";
+ctx.fillRect(0, 0, W, H);
+
+// track bed, then platform: two big printed planes, no board edge anywhere
+slab(-90, 90, -60, -0.18, -0.9, "#6E6656");
+slab(-90, 90, 0, 60, 0, "#E4DBC6");
+slab(-90, 90, 0, 0.18, 0.004, "#D8CBB0");
+slab(-90, 90, 0.18, 60, 0.002, "#E7DEC9");
+
+// faint slab grid + sleepers; functional markings only
+ctx.lineWidth = 1;
+ctx.strokeStyle = "rgba(56,35,23,0.09)";
+for (let y = 3; y < 60; y += 3) {
+  const a = P(-90, y, 0.006), b = P(90, y, 0.006);
+  ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
+}
+for (let x = -60; x <= 60; x += 3) {
+  const a = P(x, 0.2, 0.006), b = P(x, 60, 0.006);
+  ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
+}
+ctx.strokeStyle = "rgba(56,35,23,0.10)";
+for (let x = -40; x < 40; x += 2.6) {
+  const a = P(x, -4.9, -0.86), b = P(x, -0.3, -0.86);
+  ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
+}
+
+// tactile strip + safety line
+slab(-30, 30, 1.64, 2.06, 0.012, "#E3CD94");
+ctx.fillStyle = "#CDB273";
+for (let x = -29; x < 30; x += 0.42) {
+  const [sx, sy] = P(x, 1.85, 0.014);
+  ctx.fillRect(sx - 1.2, sy - 1.2, 2.4, 2.4);
+}
+slab(-30, 30, 0.97, 1.13, 0.014, "#D6A33C");
+slab(-30, 30, 1.13, 1.17, 0.014, "#C08F2F");
+
+// the rule, painted on the floor: serif, one accent character, landing char by char
+function typeImage(chars, accentIndex) {
+  const f = 240, gap = 26, pad = 30;
+  const probe = document.createElement("canvas").getContext("2d");
+  probe.font = `700 ${f}px ${SERIF}`;
+  const widths = chars.map((c) => Math.ceil(probe.measureText(c).width));
+  const cv = document.createElement("canvas");
+  cv.width = pad * 2 + widths.reduce((a, b) => a + b, 0) + gap * (chars.length - 1);
+  cv.height = 340;
+  const g = cv.getContext("2d");
+  g.font = `700 ${f}px ${SERIF}`;
+  g.textAlign = "center";
+  g.textBaseline = "alphabetic";
+  let x = pad;
+  chars.forEach((ch, i) => {
+    g.fillStyle = i === accentIndex ? ACCENT : INK;
+    g.fillText(ch, x + widths[i] / 2, 268);
+    x += widths[i] + gap;
+  });
+  return cv;
+}
+function groundText(img, x0, y0, wM, hM, alpha = 0.94) {
+  const [ox, oy] = P(x0, y0, 0.016);
+  const a = (C30 * K * wM) / img.width, b = (0.5 * K * wM) / img.width;
+  const c = (-C30 * K * hM) / img.height, d = (0.5 * K * hM) / img.height;
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.setTransform(a, b, c, d, ox, oy);
+  ctx.drawImage(img, 0, 0);
+  ctx.restore();
+}
+groundText(typeImage(["先", "下", "后", "上"], 1), -0.9, 7.3, 8.0, 3.0);
+
+// ---------------------------------------------------------------- people
+function person(x, y, o = {}) {
+  const [sx, sy] = P(x, y, 0);
+  const h = 1.8 * K * (o.scale || 1);
+  const coat = o.coat || "#B4553B", dark = mix(coat, UMBER, 0.22);
+  const trouser = o.trouser || "#3B3B40";
+  const legW = h * 0.085, hip = sy - h * 0.47;
+
+  ctx.fillStyle = trouser;
+  rrect(sx - h * 0.105, hip, legW, h * 0.45, 2);
+  rrect(sx + h * 0.02, hip, legW, h * 0.45, 2);
+  ctx.fillStyle = "#231F1B";
+  rrect(sx - h * 0.115, sy - h * 0.035, h * 0.12, h * 0.035, 2);
+  rrect(sx + h * 0.015, sy - h * 0.035, h * 0.12, h * 0.035, 2);
+
+  if (o.skirt) {
+    ctx.fillStyle = mix(coat, UMBER, 0.12);
+    ctx.beginPath();
+    ctx.moveTo(sx - h * 0.12, hip + h * 0.02);
+    ctx.lineTo(sx + h * 0.12, hip + h * 0.02);
+    ctx.lineTo(sx + h * 0.16, sy - h * 0.20);
+    ctx.lineTo(sx - h * 0.16, sy - h * 0.20);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  // torso from behind, split into two flat tones
+  const tw = h * 0.30, ty = sy - h * 0.80, th = h * 0.36;
+  ctx.fillStyle = coat;
+  rrect(sx - tw / 2, ty, tw, th, h * 0.06);
+  ctx.fillStyle = dark;
+  rrect(sx + tw * 0.08, ty, tw * 0.42, th, h * 0.05);
+  // arms
+  ctx.fillStyle = dark;
+  rrect(sx - tw / 2 - h * 0.022, ty + h * 0.05, h * 0.055, h * 0.27, 3);
+  rrect(sx + tw / 2 - h * 0.033, ty + h * 0.05, h * 0.055, h * 0.27, 3);
+  // neck + head, hair to the collar, a sliver of skin at the ear
+  ctx.fillStyle = "#D8A37A";
+  ctx.fillRect(sx - h * 0.022, sy - h * 0.875, h * 0.044, h * 0.06);
+  ctx.fillStyle = o.hair || "#2A221D";
+  ctx.beginPath();
+  ctx.arc(sx, sy - h * 0.925, h * 0.088, 0, Math.PI * 2);
+  ctx.fill();
+  if (o.longHair) {
+    ctx.fillStyle = o.hair || "#2A221D";
+    rrect(sx - h * 0.085, sy - h * 0.94, h * 0.17, h * 0.20, 3);
+  }
+  ctx.fillStyle = "#D8A37A";
+  ctx.beginPath();
+  ctx.ellipse(sx - h * 0.088, sy - h * 0.915, h * 0.018, h * 0.035, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  if (o.case) {
+    const cx = sx - h * 0.34, cy = sy - h * 0.30;
+    ctx.fillStyle = "#5E4B3A";
+    rrect(cx - h * 0.055, cy, h * 0.11, h * 0.26, 3);
+    ctx.fillStyle = "#3B2F26";
+    ctx.fillRect(cx - h * 0.055, cy + h * 0.05, h * 0.11, h * 0.02);
+    ctx.strokeStyle = "#3B2F26"; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(cx, cy - h * 0.08); ctx.stroke();
+  }
+}
+
+// ---------------------------------------------------------------- set pieces
+function train() {
+  box(-16, 16, -3.35, -0.45, 0, 3.05, "#3E6B5E");
+  slab(-16, 16, -0.451, -0.451, 1.28, "#C7B481");
+  slab(-16, 16, -0.451, -0.451, 1.28, "#C7B481"); // band line, flat on the +y face
+  quad([P(-16, -0.45, 1.24), P(16, -0.45, 1.24), P(16, -0.45, 1.46), P(-16, -0.45, 1.46)], "#C7B481");
+  const xs = [-13.6, -8.7, -3.8, 1.1, 6.0, 10.9];
+  xs.forEach((cx) => {
+    if (Math.abs(cx - 3.5) < 2.1) return;
+    quad([P(cx - 0.78, -0.44, 1.62), P(cx + 0.78, -0.44, 1.62), P(cx + 0.78, -0.44, 2.56), P(cx - 0.78, -0.44, 2.56)], "#1D2B2D");
+    quad([P(cx - 0.72, -0.435, 2.48), P(cx + 0.72, -0.435, 2.48), P(cx + 0.72, -0.435, 2.52), P(cx - 0.72, -0.435, 2.52)], "#4E7C70");
+  });
+  // open door: dark portal, two leaves, a glass panel in each
+  quad([P(2.75, -0.44, 0.02), P(4.25, -0.44, 0.02), P(4.25, -0.44, 2.5), P(2.75, -0.44, 2.5)], "#16211F");
+  quad([P(2.8, -0.43, 0.02), P(3.48, -0.43, 0.02), P(3.48, -0.43, 2.36), P(2.8, -0.43, 2.36)], "#39605A");
+  quad([P(3.52, -0.43, 0.02), P(4.2, -0.43, 0.02), P(4.2, -0.43, 2.36), P(3.52, -0.43, 2.36)], "#39605A");
+  quad([P(2.9, -0.425, 1.38), P(3.42, -0.425, 1.38), P(3.42, -0.425, 2.22), P(2.9, -0.425, 2.22)], "#283B3C");
+  quad([P(3.58, -0.425, 1.38), P(4.1, -0.425, 1.38), P(4.1, -0.425, 2.22), P(3.58, -0.425, 2.22)], "#283B3C");
+  box(-16.15, 16.15, -3.43, -0.37, 3.05, 3.27, "#B9C1B0");
+}
+
+function canopy() {
+  // a shelter over the queue; the roof is hinged at its far edge and lifted like a
+  // paper flap, so the people stay visible. Near posts are cut low.
+  box(-2.87, -2.73, 2.13, 2.27, 0, 2.4, "#4E5A4A");
+  box(2.73, 2.87, 2.13, 2.27, 0, 2.4, "#4E5A4A");
+  box(-2.87, -2.73, 4.53, 4.67, 0, 0.8, "#4E5A4A");
+  box(2.73, 2.87, 4.53, 4.67, 0, 0.8, "#4E5A4A");
+  const a = P(-3.0, 2.2, 2.4), b = P(3.0, 2.2, 2.4);
+  const ux = -4, uy = -82;
+  const pa = [a[0] + ux, a[1] + uy], pb = [b[0] + ux, b[1] + uy];
+  quad([a, b, pb, pa], "#F4EBD8");
+  quad([a, pa, [pa[0], pa[1] + 7], [a[0], a[1] + 7]], "#CBB99A");
+  ctx.strokeStyle = "#B09C7B"; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(...pa); ctx.lineTo(...pb); ctx.stroke();
+}
+// ---------------------------------------------------------------- drawables
+const items = [];
+const add = (d, fn) => items.push({ d, fn });
+
+add(-1.9, train);
+add(1.5, canopy);
+add(-0.8, () => {
+  box(-8.8, -7.8, 7.17, 7.82, 0, 1.9, "#D8CBB0");
+  quad([P(-8.62, 7.82, 1.12), P(-8.0, 7.82, 1.12), P(-8.0, 7.82, 1.66), P(-8.62, 7.82, 1.66)], "#33403C");
+  quad([P(-8.7, 7.82, 0.98), P(-7.9, 7.82, 0.98), P(-7.9, 7.82, 1.04), P(-8.7, 7.82, 1.04)], "#C09A45");
+});
+
+// queue barrier: two low posts and a rope
+add(0.75, () => {
+  box(-2.34, -2.26, 3.01, 3.09, 0, 0.9, "#3A342D");
+  box(2.46, 2.54, 3.01, 3.09, 0, 0.9, "#3A342D");
+  const a = P(-2.3, 3.05, 0.78), b = P(2.5, 3.05, 0.78);
+  ctx.strokeStyle = "#6E5B44"; ctx.lineWidth = 2.5;
+  ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.quadraticCurveTo((a[0] + b[0]) / 2, (a[1] + b[1]) / 2 + 9, b[0], b[1]); ctx.stroke();
+});
+
+// five people waiting, backs to us, 0.75 m between feet
+add(1.7, () => person(-1.55, 3.25, { coat: "#A9543B", longHair: true }));
+add(2.45, () => person(-0.78, 3.25, { coat: "#374B5D", trouser: "#33343A", scale: 1.04 }));
+add(3.3, () => person(0.0, 3.25, { coat: "#C09A45", skirt: true }));
+add(4.1, () => person(0.78, 3.25, { coat: "#6C7A55", longHair: true }));
+add(4.95, () => person(1.56, 3.25, { coat: "#7E6D63", scale: 0.96 }));
+add(0.7, () => {
+  const [sx, sy] = P(-2.35, 3.72, 0);
+  ctx.fillStyle = "#5E4B3A"; rrect(sx - 8, sy - 24, 16, 24, 3);
+  ctx.strokeStyle = "#3B2F26"; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(sx, sy - 24); ctx.lineTo(sx, sy - 32); ctx.stroke();
+});
+
+// passengers off first: one in the doorway, one walking away with a case
+add(3.7, () => person(3.35, 0.42, { coat: "#3F6B5E", trouser: "#2E3438", scale: 1.02 }));
+add(8.4, () => person(5.6, 2.35, { coat: "#44606B", trouser: "#33343A", case: true, scale: 0.98 }));
+
+add(9.9, () => box(5.35, 5.85, 4.05, 4.55, 0, 0.88, "#6C7A55"));
+add(12.8, () => {
+  box(7.15, 7.25, 5.55, 5.65, 0, 2.5, "#3A342D");
+  box(6.55, 7.85, 5.56, 5.64, 1.9, 2.5, "#F0E7D2");
+  quad([P(6.65, 5.555, 2.36), P(6.95, 5.555, 2.36), P(6.95, 5.555, 2.44), P(6.65, 5.555, 2.44)], "#C09A45");
+});
+add(14, () => {
+  box(7.5, 10.5, 4.72, 5.28, 0.4, 0.52, "#9E7B52");
+  box(7.5, 10.5, 5.2, 5.32, 0.52, 1.04, "#8A6A46");
+  box(7.62, 7.75, 4.82, 5.18, 0, 0.4, "#3A342D");
+  box(10.25, 10.38, 4.82, 5.18, 0, 0.4, "#3A342D");
+});
+
+items.sort((a, b) => a.d - b.d).forEach((o) => o.fn());
+
+// ---------------------------------------------------------------- export
+ctx.setTransform(1, 0, 0, 1, 0, 0);
+const div = document.createElement("div");
+div.id = "frame";
+div.textContent = ctx.canvas.toDataURL("image/png");
+document.body.appendChild(div);
+
+const id = ctx.getImageData(0, 0, W, H).data;
+let sum = 0, clip = 0, dark = 0;
+for (let i = 0; i < id.length; i += 4) {
+  const lum = (0.2126 * id[i] + 0.7152 * id[i + 1] + 0.0722 * id[i + 2]) / 255;
+  sum += lum;
+  if (id[i] > 250 && id[i + 1] > 250 && id[i + 2] > 250) clip += 1;
+  if (lum < 8 / 255) dark += 1;
+}
+const n = W * H;
+document.title = `t=0 mean:${(sum / n).toFixed(4)} clip:${(clip / n).toFixed(4)} dark:${(dark / n).toFixed(4)}`;
+</script></body></html>

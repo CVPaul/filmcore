@@ -1,0 +1,435 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>html,body{margin:0;background:#000;overflow:hidden}canvas{display:block}</style>
+<script type="importmap">
+{ "imports": {
+  "three": "/three/build/three.module.js",
+  "three/addons/": "/three/examples/jsm/"
+} }
+</script>
+</head>
+<body><canvas id="c"></canvas>
+<script type="module">
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+
+const W = 1280, H = 720;
+const p = new URLSearchParams(location.search);
+const t = Number(p.get("t") || 0);        // seconds into the shot
+const set = p.get("set") || "/film/sets/hall.glb";
+
+if (set.includes("security-xray")) {
+// ---------------------------------------------------------------------------
+// Security X-ray, frame 0.
+// This style is not a lit render: every pixel is the distance an X-ray travelled
+// through matter. So the GLB is drawn once into a half-float target with depth
+// test off and additive blending, front faces negative and back faces positive —
+// the sum of all surfaces on a ray is the path length through organic (R), mixed
+// (G) and metal (B). A full-screen shader then does the dual-energy readout:
+// the low/high ratio picks the hue, the total sets brightness, and very thick
+// metal falls back towards black. The console is 2D canvas: this is a screen.
+// ---------------------------------------------------------------------------
+window.addEventListener("error", (e) => {
+  document.title = "JS ERROR: " + (e.message || e.error);
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${e.message}</pre>`);
+});
+
+THREE.ColorManagement.enabled = false; // every layer below is authored in sRGB bytes
+const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById("c"), antialias: false, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1);
+renderer.setSize(W, H, false);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.NoToneMapping;
+renderer.autoClear = false;
+
+// --- screen layout in pixels -------------------------------------------------
+const SX = 96, SY = 110, SW = 1088, SH = 452;
+const VHX = 7.22, VHY = 3.0;               // world half-extent the screen shows
+const px = (wx) => SX + (wx + VHX) / (2 * VHX) * SW;
+const py = (wy) => SY + (VHY - wy) / (2 * VHY) * SH;
+
+// --- pass 1: signed thickness -------------------------------------------------
+const rt = new THREE.WebGLRenderTarget(SW, SH, { type: THREE.HalfFloatType, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, depthBuffer: false, stencilBuffer: false });
+const thinScene = new THREE.Scene();
+const thinCam = new THREE.OrthographicCamera(-VHX, VHX, VHY, -VHY, 0.1, 40);
+thinCam.position.set(0, 14, 0);
+thinCam.up.set(0, 0, -1);
+thinCam.lookAt(0, 0, 0);
+
+const CLASS = {
+  org:    new THREE.Vector3( 1.0, 0.0, 0.0),
+  orgneg: new THREE.Vector3(-1.0, 0.0, 0.0),
+  mix:    new THREE.Vector3( 0.0, 1.15, 0.0),
+  mixneg: new THREE.Vector3( 0.0,-1.15, 0.0),
+  met:    new THREE.Vector3( 0.0, 0.0, 3.0),
+  metneg: new THREE.Vector3( 0.0, 0.0,-3.0),
+};
+const thinMat = new THREE.ShaderMaterial({
+  side: THREE.DoubleSide, transparent: true, depthTest: false, depthWrite: false,
+  blending: THREE.AdditiveBlending,
+  uniforms: { uW: { value: new THREE.Vector3() } },
+  vertexShader: /* glsl */`
+    varying float vD;
+    varying vec3 vP;
+    void main() {
+      vP = position;                 // object space: the weave stays welded to the object
+      vec4 mv = modelViewMatrix * vec4(position, 1.0);
+      vD = -mv.z;                    // orthographic: distance along the ray
+      gl_Position = projectionMatrix * mv;
+    }`,
+  fragmentShader: /* glsl */`
+    uniform vec3 uW;
+    varying float vD;
+    varying vec3 vP;
+    void main() {
+      float s = gl_FrontFacing ? -1.0 : 1.0;
+      float weave = 1.0; // clean path length: any added texture read as banding here
+      gl_FragColor = vec4(uW * vD * s * 4.0 * weave, 1.0);
+    }`,
+});
+
+// --- pass 2: dual-energy readout ---------------------------------------------
+const xrayMat = new THREE.ShaderMaterial({
+  depthTest: false, depthWrite: false,
+  uniforms: {
+    tT: { value: rt.texture },
+    uTexel: { value: new THREE.Vector2(1 / SW, 1 / SH) },
+    uCurtain: { value: 0.715 },
+  },
+  vertexShader: /* glsl */`
+    varying vec2 vUv;
+    void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`,
+  fragmentShader: /* glsl */`
+    uniform sampler2D tT;
+    uniform vec2 uTexel;
+    uniform float uCurtain;
+    varying vec2 vUv;
+    float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1,311.7)))*43758.5453); }
+    vec3 mu(vec2 uv){ return abs(texture2D(tT, uv).rgb); }
+    void main(){
+      vec3 t = mu(vUv);
+      float muO = t.r, muI = t.g, muM = t.b;
+      // Two energies: metal is far more opaque to the low-energy beam, organic barely changes.
+      float hi = muO*0.60 + muI*1.00 + muM*1.30;
+      float lo = muO*0.52 + muI*1.02 + muM*1.82;
+      // Class weight beats ratio: an object under another material still keeps
+      // its own colour, but a cable over clothes is mostly organic on the ray.
+      vec3 w = pow(vec3(muO*0.62, muI*1.00, muM*1.35), vec3(1.6));
+      float wsum = w.r + w.g + w.b + 1e-4;
+      vec3 cOrg = vec3(1.000, 0.522, 0.102);   // Zeff < 10
+      vec3 cMix = vec3(0.451, 0.922, 0.200);   // 10-18
+      vec3 cMet = vec3(0.180, 0.478, 1.000);   // > 18
+      vec3 col = (w.r*cOrg + w.g*cMix + w.b*cMet) / wsum;
+
+      // Brightness rises with thickness, peaks, then falls: thick steel is dark blue,
+      // a solid block is black because nothing got through.
+      float B = 1.0 - exp(-hi * 1.15);
+      B *= 1.0 - 0.90 * smoothstep(2.4, 5.2, hi);
+      B = 0.10 + 0.95 * B;
+      float cover = smoothstep(0.004, 0.05, muO + muI + muM);
+
+      // EDGE: gradient enhancement, so walls glow at their own thickness.
+      vec3 gx = mu(vUv + vec2(uTexel.x, 0.0)) - mu(vUv - vec2(uTexel.x, 0.0));
+      vec3 gy = mu(vUv + vec2(0.0, uTexel.y)) - mu(vUv - vec2(0.0, uTexel.y));
+      float g = length(gx*vec3(0.6,1.0,1.3) + gy*vec3(0.6,1.0,1.3));
+      float edge = smoothstep(0.015, 0.30, g);
+
+      vec3 xcol = col * B * cover + vec3(0.38,0.52,0.85) * edge * 0.22 * cover;
+
+      vec3 belt = vec3(0.031, 0.059, 0.102);
+      belt += smoothstep(0.42, 0.5, abs(fract(vUv.y * 3.0) - 0.5)) * vec3(0.012, 0.018, 0.030);
+
+      // Ahead of the curtain the columns are only a pale grey preview.
+      float ahead = smoothstep(uCurtain - 0.004, uCurtain + 0.004, vUv.x);
+      vec3 prev = vec3(0.34, 0.40, 0.48) * (0.20 + 0.9 * B) * cover
+                + vec3(0.55, 0.65, 0.75) * edge * 0.5 * cover;
+      vec3 img = belt + mix(xcol, prev, ahead * 0.90);
+
+      float cur = exp(-pow((vUv.x - uCurtain) / 0.0026, 2.0));
+      img += vec3(0.45, 0.72, 1.0) * cur * 0.55;
+
+      img += (hash(gl_FragCoord.xy) - 0.5) * 0.05;
+      img *= 0.97 + 0.03 * sin(gl_FragCoord.y * 1.5708);
+      vec2 q = vUv - 0.5;
+      img *= 1.0 - dot(q, q) * 0.40;
+      gl_FragColor = vec4(img, 1.0);
+    }`,
+});
+
+// --- pixel-space compositor ---------------------------------------------------
+const pxCam = new THREE.OrthographicCamera(-W / 2, W / 2, H / 2, -H / 2, 0.1, 100);
+pxCam.position.z = 10;
+const quad = (w, h, mat, x, y, order) => {
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), mat);
+  m.position.set(x, y, 0); m.frustumCulled = false; m.renderOrder = order;
+  return m;
+};
+function canvasLayer(draw, transparent) {
+  const cv = document.createElement("canvas");
+  cv.width = W; cv.height = H;
+  draw(cv.getContext("2d"));
+  const tex = new THREE.CanvasTexture(cv);
+  tex.colorSpace = THREE.NoColorSpace;
+  tex.minFilter = THREE.LinearFilter; tex.magFilter = THREE.LinearFilter;
+  return new THREE.MeshBasicMaterial({ map: tex, transparent, depthTest: false, depthWrite: false });
+}
+
+// --- outside the screen: a dark booth, runway bokeh through glass, a desk ------
+const bgMat = canvasLayer((g) => {
+  g.fillStyle = "#05070b"; g.fillRect(0, 0, W, H);
+  // apron at night, seen past the console: soft, out of focus
+  g.save(); g.filter = "blur(9px)";
+  const bokeh = [[34,22,13,"#ffb23a",0.20],[142,12,8,"#7a4a1a",0.22],[1216,26,11,"#ffb23a",0.16],[1248,96,7,"#46a0ff",0.12],[36,120,6,"#46a0ff",0.10],[1240,620,10,"#ffb23a",0.08],[18,590,7,"#2f6f9a",0.10]];
+  for (const [x,y,r,c,a] of bokeh) { const gr = g.createRadialGradient(x,y,0,x,y,r); gr.addColorStop(0,c); gr.addColorStop(1,"transparent"); g.globalAlpha=a; g.fillStyle=gr; g.beginPath(); g.arc(x,y,r,0,7); g.fill(); }
+  g.restore();
+  // desk: the monitor spills a little light onto it
+  g.fillStyle = "#080b11"; g.fillRect(0, 646, W, H - 646);
+  const spill = g.createLinearGradient(0, 646, 0, 720);
+  spill.addColorStop(0, "rgba(60,86,120,0.16)"); spill.addColorStop(1, "rgba(20,30,44,0)");
+  g.fillStyle = spill; g.fillRect(0, 646, W, 74);
+  // monitor chassis
+  g.fillStyle = "#0b1018";
+  g.beginPath(); g.roundRect(56, 40, 1168, 606, 14); g.fill();
+  g.strokeStyle = "#1e2936"; g.lineWidth = 2; g.stroke();
+  g.strokeStyle = "#05080d"; g.lineWidth = 3;
+  g.beginPath(); g.roundRect(88, 102, 1104, 468, 4); g.stroke();
+  // screws and a vent line
+  g.fillStyle = "#243140";
+  for (const [x,y] of [[72,56],[1208,56],[72,630],[1208,630]]) { g.beginPath(); g.arc(x,y,2.4,0,7); g.fill(); }
+  g.fillStyle = "#101722"; g.fillRect(96, 636, 1088, 2);
+}, false);
+
+// --- UI: machine chrome, one amber operator action, verdict, subtitle ----------
+const uiMat = canvasLayer((g) => {
+  const MONO = '"Cascadia Mono","Consolas","Courier New",monospace';
+  const SANS = '"Segoe UI","Inter",Arial,"Microsoft YaHei","Noto Sans SC",sans-serif';
+  const DIM = "#5f7d94", INK = "#cfdce8", AMBER = "#ffb23a", STATE = "#8fd3ff";
+
+  // header, outside the image
+  g.font = `13px ${MONO}`; g.fillStyle = DIM; g.textAlign = "left";
+  g.fillText("LANE 03", 96, 78);
+  g.fillStyle = "#2c3f52"; g.fillText("|", 158, 78);
+  g.fillStyle = DIM; g.fillText("DUAL-ENERGY  ·  TOP VIEW", 176, 78);
+  g.textAlign = "right"; g.fillStyle = INK;
+  g.font = `17px ${MONO}`; g.fillText("21:47:12", 1184, 78);
+  g.font = `12px ${MONO}`; g.fillStyle = DIM; g.fillText("BAG 0471   BELT 0.32 m/s", 1184, 96);
+
+  // operator action: a measurement box dragged around the laptop
+  const x0 = px(-3.4) - 6, x1 = px(0.4) + 6, y0 = py(1.75) - 6, y1 = py(-0.65) + 6;
+  g.strokeStyle = "rgba(255,178,58,0.92)"; g.lineWidth = 1.5;
+  g.strokeRect(x0, y0, x1 - x0, y1 - y0);
+  g.lineWidth = 3;
+  const tick = 14;
+  for (const [cx,cy,sx,sy] of [[x0,y0,1,1],[x1,y0,-1,1],[x0,y1,1,-1],[x1,y1,-1,-1]]) {
+    g.beginPath(); g.moveTo(cx+sx*tick, cy); g.lineTo(cx, cy); g.lineTo(cx, cy+sy*tick); g.stroke();
+  }
+  // dimension line along the long edge
+  const midY = (y0 + y1) / 2;
+  g.lineWidth = 1; g.setLineDash([4, 4]);
+  g.beginPath(); g.moveTo(x0, midY); g.lineTo(x1, midY); g.stroke(); g.setLineDash([]);
+  g.fillStyle = "rgba(10,14,20,0.80)"; g.fillRect(x0, y0 - 26, 336, 21);
+  g.fillStyle = AMBER; g.font = `12px ${MONO}`; g.textAlign = "left";
+  g.fillText("MEASURE  L 380 mm  ·  BATTERY 96 × 43 mm", x0 + 6, y0 - 11);
+
+  // verdict tag inside the image, top right
+  const vx = SX + SW - 188, vy = SY + 10;
+  g.fillStyle = "rgba(20,14,4,0.85)"; g.fillRect(vx, vy, 178, 42);
+  g.strokeStyle = AMBER; g.lineWidth = 1; g.strokeRect(vx + 0.5, vy + 0.5, 177, 41);
+  g.fillStyle = AMBER; g.font = `bold 13px ${MONO}`; g.textAlign = "left";
+  g.fillText("REVIEW  ·  DENSITY", vx + 11, vy + 18);
+  g.fillStyle = "#9a7a48"; g.font = `10px ${MONO}`;
+  g.fillText("ANOMALY  ·  UNLISTED", vx + 11, vy + 33);
+
+  // scan state, inside the image bottom-left
+  g.fillStyle = "rgba(6,11,18,0.78)"; g.fillRect(96, 520, 250, 26);
+  g.fillStyle = STATE; g.beginPath(); g.arc(110, 533, 3.5, 0, 7); g.fill();
+  g.font = `12px ${MONO}`; g.fillStyle = STATE; g.textAlign = "left";
+  g.fillText("SCANNING  ·  CH 03", 122, 537);
+  g.fillStyle = DIM; g.font = `10px ${MONO}`;
+  g.fillText("CURTAIN 0.715", 268, 537);
+
+  // footer: legend + function keys, all outside the image
+  const fy = 590;
+  // material legend
+  const leg = [["ORGANIC", "#ff851a", "Zeff < 10"], ["MIXED", "#73eb33", "10–18"], ["METAL", "#2e7aff", "Zeff > 18"], ["OPAQUE", "#000000", "no path"]];
+  let lx = 96;
+  for (const [name, c, sub] of leg) {
+    g.fillStyle = c; g.fillRect(lx, fy, 14, 14);
+    if (name === "OPAQUE") { g.strokeStyle = "#2a3644"; g.lineWidth = 1; g.strokeRect(lx + 0.5, fy + 0.5, 13, 13); }
+    g.fillStyle = INK; g.font = `11px ${MONO}`; g.textAlign = "left";
+    g.fillText(name, lx + 21, fy + 8);
+    g.fillStyle = DIM; g.font = `9px ${MONO}`; g.fillText(sub, lx + 21, fy + 20);
+    lx += 104;
+  }
+  // function keys
+  const keys = [["F1","ZOOM"],["F2","EDGE"],["F3","ORGANIC"],["F4","METAL"],["F5","CT VOL"],["F6","HOLD"]];
+  let kx = 560;
+  for (const [k, label] of keys) {
+    g.fillStyle = "#131c27"; g.fillRect(kx, fy - 9, 88, 34);
+    g.strokeStyle = "#26353f"; g.lineWidth = 1; g.strokeRect(kx + 0.5, fy - 8.5, 87, 33);
+    g.fillStyle = "#7f98a8"; g.font = `bold 10px ${MONO}`; g.textAlign = "left"; g.fillText(k, kx + 7, fy + 2);
+    g.fillStyle = "#a9bcc9"; g.font = `9px ${MONO}`; g.fillText(label, kx + 7, fy + 16);
+    kx += 94;
+  }
+  g.textAlign = "right"; g.fillStyle = DIM; g.font = `10px ${MONO}`;
+  g.fillText("OPERATOR 214", 1184, fy + 2);
+  g.fillStyle = STATE; g.font = `10px ${MONO}`;
+  g.fillText("VERDICT PENDING", 1184, fy + 18);
+
+  // subtitle: the operator, first person, only what the screen cannot say
+  g.textAlign = "left";
+  g.fillStyle = "#e9f0f7"; g.font = `20px ${SANS}`;
+  g.shadowColor = "rgba(0,0,0,0.9)"; g.shadowBlur = 8;
+  g.fillText("电池不在运单上。", 96, 690);
+  g.fillStyle = "#8fa3b5"; g.font = `12px ${MONO}`;
+  g.fillText("The battery is not on the manifest.", 96, 709);
+  g.shadowBlur = 0;
+}, true);
+
+const bgScene = new THREE.Scene();
+bgScene.add(quad(W, H, bgMat, 0, 0, 0));
+const xrayScene = new THREE.Scene();
+xrayScene.add(quad(SW, SH, xrayMat, SX + SW / 2 - W / 2, H / 2 - (SY + SH / 2), 1));
+const uiScene = new THREE.Scene();
+uiScene.add(quad(W, H, uiMat, 0, 0, 2));
+
+function finish() {
+  renderer.setRenderTarget(null);
+  renderer.setClearColor(0x05070b, 1);
+  renderer.clear();
+  renderer.render(bgScene, pxCam);
+  renderer.render(xrayScene, pxCam);
+  renderer.render(uiScene, pxCam);
+
+  const url = renderer.domElement.toDataURL("image/png");
+  const div = document.createElement("div");
+  div.id = "frame";
+  div.textContent = url;
+  document.body.appendChild(div);
+  const gl = renderer.getContext();
+  const bw = gl.drawingBufferWidth, bh = gl.drawingBufferHeight;
+  const buf = new Uint8Array(bw * bh * 4);
+  gl.readPixels(0, 0, bw, bh, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+  let sum = 0, clip = 0, dark = 0;
+  for (let i = 0; i < buf.length; i += 4) {
+    const lum = (0.2126 * buf[i] + 0.7152 * buf[i + 1] + 0.0722 * buf[i + 2]) / 255;
+    sum += lum;
+    if (buf[i] > 250 && buf[i + 1] > 250 && buf[i + 2] > 250) clip += 1;
+    if (lum < 8 / 255) dark += 1;
+  }
+  const n = bw * bh;
+  document.title = `t=${t} mean:${(sum / n).toFixed(4)} clip:${(clip / n).toFixed(4)} dark:${(dark / n).toFixed(4)}`;
+}
+
+new GLTFLoader().load(set, (gltf) => {
+  gltf.scene.updateMatrixWorld(true);
+  gltf.scene.traverse((o) => {
+    if (!o.isMesh) return;
+    const name = (o.material && o.material.name) || "org";
+    const w = CLASS[name] || CLASS.org;
+    const mat = thinMat.clone();
+    mat.uniforms.uW.value.copy(w);
+    o.material = mat;
+    o.frustumCulled = false;
+  });
+  thinScene.add(gltf.scene);
+  renderer.setRenderTarget(rt);
+  renderer.setClearColor(0x000000, 0);
+  renderer.clear();
+  renderer.render(thinScene, thinCam);
+  renderer.setRenderTarget(null);
+  finish();
+}, undefined, (err) => {
+  document.title = "LOAD FAILED: " + err.message;
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${err.message}</pre>`);
+});
+
+} else {
+// ---------------------------------------------------------------------------
+// Default path: a lit 3D set.
+// ---------------------------------------------------------------------------
+const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById("c"), antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1);
+renderer.setSize(W, H, false);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.05;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x05060a);
+scene.fog = new THREE.FogExp2(0x05060a, 0.035);
+
+// A metal with no environment reflects nothing and renders black. This one line is
+// the difference between "brass ring" and "black ring".
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environmentIntensity = 0.35;
+
+const camera = new THREE.PerspectiveCamera(32, W / H, 0.1, 200);
+
+// A slow dolly: the shot is the move, not the object.
+const z = 13.0 - t * 0.55;
+const y = 2.2 + t * 0.06;
+camera.position.set(Math.sin(t * 0.05) * 0.6, y, z);
+camera.lookAt(0, 2.9, 0);
+
+// Cold ambient fill, one warm key from behind the monolith, one cool rim from camera-left.
+scene.add(new THREE.HemisphereLight(0x3b4a63, 0x141018, 0.9));
+
+const key = new THREE.DirectionalLight(0xffb070, 1.9);
+key.position.set(2.5, 7.5, -5.5);
+key.castShadow = true;
+key.shadow.mapSize.set(1024, 1024);
+key.shadow.camera.near = 1;
+key.shadow.camera.far = 40;
+key.shadow.camera.left = -12; key.shadow.camera.right = 12;
+key.shadow.camera.top = 12; key.shadow.camera.bottom = -12;
+key.shadow.bias = -0.0012;
+scene.add(key);
+
+const rim = new THREE.DirectionalLight(0x6fa8ff, 1.1);
+rim.position.set(-6, 4, 6);
+scene.add(rim);
+
+const bounce = new THREE.PointLight(0xff7a3c, 5, 18, 2);
+bounce.position.set(0, 1.4, 3.2);
+scene.add(bounce);
+
+new GLTFLoader().load(set, (gltf) => {
+  const stage = gltf.scene;
+  // Sculta exports glTF Y-up: the set is already oriented.
+  stage.traverse((o) => {
+    if (!o.isMesh) return;
+    o.castShadow = true;
+    o.receiveShadow = true;
+    o.material.envMapIntensity = 1.0;
+  });
+  scene.add(stage);
+  renderer.render(scene, camera);
+  const url = renderer.domElement.toDataURL("image/png");
+  const div = document.createElement("div");
+  div.id = "frame";
+  div.textContent = url;
+  document.body.appendChild(div);
+  const gl = renderer.getContext();
+  const bw = gl.drawingBufferWidth, bh = gl.drawingBufferHeight;
+  const buf = new Uint8Array(bw * bh * 4);
+  gl.readPixels(0, 0, bw, bh, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+  let sum = 0, clip = 0, dark = 0;
+  for (let i = 0; i < buf.length; i += 4) {
+    const lum = (0.2126 * buf[i] + 0.7152 * buf[i + 1] + 0.0722 * buf[i + 2]) / 255;
+    sum += lum;
+    if (buf[i] > 250 && buf[i + 1] > 250 && buf[i + 2] > 250) clip += 1;
+    if (lum < 8 / 255) dark += 1;
+  }
+  const n = bw * bh;
+  document.title = `t=${t} mean:${(sum / n).toFixed(4)} clip:${(clip / n).toFixed(4)} dark:${(dark / n).toFixed(4)}`;
+}, undefined, (err) => {
+  document.title = "LOAD FAILED: " + err.message;
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${err.message}</pre>`);
+});
+}
+</script></body></html>

@@ -1,0 +1,230 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>html,body{margin:0;background:#000;overflow:hidden}canvas{display:block}</style>
+</head>
+<body><canvas id="c" width="1280" height="720"></canvas>
+<script type="module">
+// ---------------------------------------------------------------------------
+// Pictogram Motion, frame 0. The style is a flat graphic system: a square-grid
+// core pattern of discs and motifs with rows slid sideways, one pictogram on a
+// sun disc, and bilingual broadcast type. It is genuinely two-dimensional, so
+// the whole frame is painted at 2x in Canvas2D and exported 1:1. Nothing here
+// pretends to be 3D; the pipe only declares the picture-plane substrate.
+// ---------------------------------------------------------------------------
+const W = 1280, H = 720, S = 2;
+window.addEventListener("error", (e) => {
+  document.title = "JS ERROR: " + (e.message || e.error);
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${e.message}</pre>`);
+});
+const p = new URLSearchParams(location.search);
+const t = Number(p.get("t") || 0);
+
+// Ember Clay: five tones of one hue, plus one cream and one ink. Names invented.
+const INK    = "#1b1007";
+const CREAM  = "#f3e9d2";
+const T1 = "#2a1507", T2 = "#3f2007", T2B = "#4a2709", T3 = "#7a420d", T4 = "#b56a15", T5 = "#efb45a";
+const MIX = "#7a5a33"; // far limbs: ink mixed ~40% toward the light disc
+const MONO = '"Consolas","Cascadia Mono","Courier New",monospace';
+const HEAVY = '"Arial Black","Inter Tight",Impact,sans-serif';
+const HAN = '"Microsoft YaHei","Noto Sans SC",sans-serif';
+
+// Deterministic PRNG: the same frame every run, no accidental beauty.
+let seed = 20261211;
+function rnd() {
+  seed |= 0; seed = (seed + 0x6D2B79F5) | 0;
+  let x = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+  x = (x + Math.imul(x ^ (x >>> 7), 61 | x)) ^ x;
+  return ((x ^ (x >>> 14)) >>> 0) / 4294967296;
+}
+const pick = (a) => a[Math.floor(rnd() * a.length)];
+
+const cv = document.createElement("canvas");
+cv.width = W * S; cv.height = H * S;
+const g = cv.getContext("2d");
+g.scale(S, S);
+
+function disc(x, y, r, c, a = 1) {
+  g.save(); g.globalAlpha = a; g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fillStyle = c; g.fill(); g.restore();
+}
+function bar(pts, w, c, a = 1) {
+  g.save(); g.globalAlpha = a; g.lineCap = "round"; g.lineJoin = "round";
+  g.strokeStyle = c; g.lineWidth = w; g.beginPath();
+  g.moveTo(pts[0][0], pts[0][1]);
+  for (let i = 1; i < pts.length; i++) g.lineTo(pts[i][0], pts[i][1]);
+  g.stroke(); g.restore();
+}
+function ring(x, y, r, w, c) {
+  g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.strokeStyle = c; g.lineWidth = w; g.stroke();
+}
+
+// ---------------------------------------------------------------------------
+// 1. The core pattern: cells of 1/6 frame height, whole rows cut and shifted.
+// ---------------------------------------------------------------------------
+const CELL = 120;
+const rowOff = [0, 0, 60, -60, 60, 0, -60, 0];
+const rowBase = [T2, T2B, T2, T2B, T2, T2B, T2, T2B];
+
+function motif(x, y, base) {
+  const k = Math.floor(rnd() * 5);
+  g.save(); g.translate(x, y); g.rotate(Math.floor(rnd() * 4) * Math.PI / 2);
+  g.fillStyle = T3; g.strokeStyle = T3; g.lineCap = "round";
+  if (k === 0) { // quarter disc
+    g.beginPath(); g.moveTo(0, 0); g.arc(0, 0, 42, 0, Math.PI / 2); g.closePath(); g.fill();
+  } else if (k === 1) { // concentric arcs
+    g.lineWidth = 6;
+    for (const r of [16, 26, 36]) { g.beginPath(); g.arc(0, 0, r, Math.PI, Math.PI * 2); g.stroke(); }
+  } else if (k === 2) { // dot scales
+    for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) {
+      g.beginPath(); g.arc(a * 26, b * 26, 5.5, 0, Math.PI * 2); g.fill();
+    }
+  } else if (k === 3) { // checkers
+    for (let a = 0; a < 3; a++) for (let b = 0; b < 3; b++) {
+      if ((a + b) % 2) g.fillRect(-33 + a * 22, -33 + b * 22, 22, 22);
+    }
+  } else { // crescent: the field eats the disc
+    g.beginPath(); g.arc(0, 0, 40, 0, Math.PI * 2); g.fill();
+    g.globalCompositeOperation = "destination-out";
+    g.beginPath(); g.arc(16, 0, 36, 0, Math.PI * 2); g.fill();
+  }
+  g.restore();
+}
+
+for (let r = -1; r < 8; r++) {
+  const y0 = r * CELL, off = rowOff[(r + 8) % 8], base = rowBase[(r + 8) % 8];
+  g.fillStyle = base; g.fillRect(0, y0, W, CELL);
+  g.fillStyle = "rgba(20,10,4,0.38)"; g.fillRect(0, y0, W, 1); // row seam
+  for (let c = -2; c < 14; c++) {
+    const x = c * CELL + off + 60, y = y0 + 60;
+    const v = rnd();
+    if (v < 0.10) disc(x, y, 84, T3, 0.9);
+    else if (v < 0.42) disc(x, y, 54, pick([T3, T3, T4]), 0.92);
+    else if (v < 0.55) {
+      g.save(); g.translate(x, y); g.rotate(Math.floor(rnd() * 4) * Math.PI / 2);
+      g.beginPath(); g.arc(0, 0, 54, 0, Math.PI); g.closePath(); g.fillStyle = pick([T3, T4]); g.fill(); g.restore();
+    } else if (v < 0.66) { // disc with an inner disc
+      disc(x, y, 56, T3, 0.92); disc(x, y, 26, base, 1);
+    } else if (v < 0.92) motif(x, y, base);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 2. The stage: one large sun disc in the lightest tone. Dark marks on it.
+// ---------------------------------------------------------------------------
+disc(902, 292, 252, T5);
+
+// ---------------------------------------------------------------------------
+// 3. Hero pictogram: a faceless round-capped figure pushing a wheel. Two tones
+//    only: ink for near parts, ink mixed toward the disc for the far side.
+// ---------------------------------------------------------------------------
+ring(1052, 344, 118, 22, INK);
+disc(1052, 344, 14, INK);
+bar([[826, 330], [788, 378], [748, 420]], 20, MIX);      // far leg
+bar([[748, 420], [712, 426]], 20, MIX);                   // far foot
+bar([[852, 252], [808, 272], [778, 306]], 18, MIX);       // far arm, swung back
+bar([[832, 332], [866, 248]], 26, INK);                   // torso
+bar([[836, 332], [876, 380], [898, 430]], 21, INK);       // near leg
+bar([[898, 430], [930, 436]], 21, INK);                   // near foot
+bar([[866, 252], [916, 296], [946, 312]], 20, INK);       // near arm on the rim
+disc(884, 208, 28, INK);                                  // head, no face
+// two short motion ticks behind the shoulder
+bar([[742, 246], [708, 240]], 11, MIX, 0.45);
+bar([[738, 286], [708, 282]], 11, MIX, 0.32);
+
+// ---------------------------------------------------------------------------
+// 4. The lower band: huge title, second-language line, mono index and ticks.
+// ---------------------------------------------------------------------------
+g.fillStyle = "rgba(27,13,4,0.94)"; g.fillRect(0, 520, W, 200);
+g.fillStyle = T5; g.fillRect(0, 520, W, 2);
+
+g.save();
+g.fillStyle = CREAM; g.textBaseline = "alphabetic";
+g.font = `900 90px ${HEAVY}`;
+if ("letterSpacing" in g) g.letterSpacing = "-2px";
+g.fillText("MOMENTUM", 62, 644);
+g.restore();
+
+g.save();
+g.fillStyle = CREAM; g.textBaseline = "alphabetic";
+g.font = `900 46px ${HAN}`;
+g.fillText("动势", 66, 700);
+g.restore();
+
+g.save();
+g.fillStyle = "rgba(243,233,210,0.72)"; g.textBaseline = "alphabetic";
+g.font = `12px ${MONO}`;
+if ("letterSpacing" in g) g.letterSpacing = "2.4px";
+g.fillText("A BODY, A WHEEL, AND THE FORCE BETWEEN THEM", 190, 694);
+g.restore();
+
+// index + tick bar, right aligned to 1216
+g.save();
+g.fillStyle = "rgba(243,233,210,0.60)"; g.textAlign = "right";
+g.font = `10px ${MONO}`;
+if ("letterSpacing" in g) g.letterSpacing = "3px";
+g.fillText("CARD", 1216, 596);
+g.fillStyle = CREAM; g.font = `44px ${MONO}`;
+if ("letterSpacing" in g) g.letterSpacing = "0px";
+g.fillText("07 / 24", 1216, 656);
+g.fillStyle = "rgba(243,233,210,0.62)"; g.font = `10px ${MONO}`;
+if ("letterSpacing" in g) g.letterSpacing = "2.4px";
+g.fillText("PUSH · CHAPTER II", 1216, 694);
+g.restore();
+for (let i = 0; i < 24; i++) {
+  g.fillStyle = i < 7 ? T5 : "rgba(243,233,210,0.20)";
+  g.fillRect(1000 + i * 9, 610, 4, 10);
+}
+
+// ---------------------------------------------------------------------------
+// 5. Broadcast HUD in the corners.
+// ---------------------------------------------------------------------------
+// A flat HUD plate, bled to the frame corner, keeps cream readable over light cells.
+g.fillStyle = "rgba(27,13,4,0.72)"; g.fillRect(1000, 0, 280, 78);
+g.fillStyle = T5; g.fillRect(64, 38, 10, 10);
+g.save(); g.fillStyle = CREAM; g.textBaseline = "alphabetic";
+g.font = `12px ${MONO}`;
+if ("letterSpacing" in g) g.letterSpacing = "4px";
+g.fillText("PICTOGRAM MOTION", 84, 48);
+g.fillStyle = "rgba(243,233,210,0.62)"; g.font = `10px ${MONO}`;
+if ("letterSpacing" in g) g.letterSpacing = "2.2px";
+g.fillText("EMBER CLAY · CHAPTER 02", 84, 68);
+g.textAlign = "right"; g.fillStyle = CREAM; g.font = `12px ${MONO}`;
+if ("letterSpacing" in g) g.letterSpacing = "3px";
+g.fillText("FRAME 000 · 24 FPS", 1216, 48);
+g.fillStyle = "rgba(243,233,210,0.62)"; g.font = `10px ${MONO}`;
+if ("letterSpacing" in g) g.letterSpacing = "2.2px";
+g.fillText("SERIES 01 / PUSH", 1216, 68);
+g.restore();
+
+// ---------------------------------------------------------------------------
+// 6. The only gradient in the frame: one soft light sweep.
+// ---------------------------------------------------------------------------
+const sweep = g.createLinearGradient(-120, 0, 1080, 720);
+sweep.addColorStop(0, "rgba(255,248,230,0.11)");
+sweep.addColorStop(0.46, "rgba(255,248,230,0.025)");
+sweep.addColorStop(1, "rgba(255,248,230,0)");
+g.fillStyle = sweep; g.fillRect(0, 0, W, H);
+
+// ---------------------------------------------------------------------------
+// 7. Export 1:1 and measure from the pixels, not from opinion.
+// ---------------------------------------------------------------------------
+const out = document.createElement("canvas");
+out.width = W; out.height = H;
+const og = out.getContext("2d", { willReadFrequently: true });
+og.drawImage(cv, 0, 0, W, H);
+const url = out.toDataURL("image/png");
+const div = document.createElement("div");
+div.id = "frame";
+div.textContent = url;
+document.body.appendChild(div);
+
+const id = og.getImageData(0, 0, W, H).data;
+let sum = 0, clip = 0, dark = 0;
+for (let i = 0; i < id.length; i += 4) {
+  const lum = (0.2126 * id[i] + 0.7152 * id[i + 1] + 0.0722 * id[i + 2]) / 255;
+  sum += lum;
+  if (id[i] > 250 && id[i + 1] > 250 && id[i + 2] > 250) clip += 1;
+  if (lum < 8 / 255) dark += 1;
+}
+const n = W * H;
+document.title = `t=${t} mean:${(sum / n).toFixed(4)} clip:${(clip / n).toFixed(4)} dark:${(dark / n).toFixed(4)}`;
+</script></body></html>

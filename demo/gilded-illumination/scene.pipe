@@ -1,0 +1,5 @@
+# Gilded illumination, frame 0. The picture is the set: one panel.
+# Sculta is Z-up: x = width, y = depth (thin), z = height. The painting itself is
+# drawn in web/stage.html on a 2D canvas and mapped onto this panel; a gilded
+# miniature is a flat surface, not a room, so no other geometry is built here.
+panel = box(16, 0.2, 9) | mat("vellum", color=(0.10,0.13,0.30), metallic=0, roughness=0.85)

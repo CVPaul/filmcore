@@ -1,0 +1,666 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>html,body{margin:0;background:#000;overflow:hidden}canvas{display:block}</style>
+<script type="importmap">
+{ "imports": {
+  "three": "/three/build/three.module.js",
+  "three/addons/": "/three/examples/jsm/"
+} }
+</script>
+</head>
+<body><canvas id="c"></canvas>
+<script type="module">
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
+import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
+import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js";
+import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
+
+const W = 1280, H = 720;
+const p = new URLSearchParams(location.search);
+const t = Number(p.get("t") || 0);        // seconds into the shot
+const set = p.get("set") || "/film/sets/hall.glb";
+
+const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById("c"), antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1);
+renderer.setSize(W, H, false);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.05;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x05060a);
+scene.fog = new THREE.FogExp2(0x05060a, 0.035);
+
+// A metal with no environment reflects nothing and renders black. This one line is
+// the difference between "brass ring" and "black ring".
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environmentIntensity = 0.35;
+
+if (set.includes("paper-lantern")) {
+  // A paper-cut lightbox: six opaque sheets stacked in a 16 cm cavity, warm light
+  // behind them. Every sheet's artwork is a Canvas2D cut-out drawn here; the pipe
+  // only supplies the physical sheets. Value ladder: back bright, front near-black.
+  scene.background = new THREE.Color(0x070403);
+  scene.fog = null;
+  renderer.toneMappingExposure = 0.88;
+
+  const cam = new THREE.PerspectiveCamera(26, W / H, 0.01, 3);
+  cam.position.set(0.035, 0.018, 0.545);
+  cam.lookAt(-0.004, 0.0, -0.06);
+
+  const key = new THREE.SpotLight(0xffd2a0, 0.55, 1.6, 0.85, 1.0, 2);
+  key.position.set(-0.20, 0.30, 0.48);
+  key.target.position.set(0, 0, -0.05);
+  key.castShadow = true;
+  key.shadow.mapSize.set(2048, 2048);
+  key.shadow.camera.near = 0.05;
+  key.shadow.camera.far = 1.6;
+  key.shadow.bias = -0.0004;
+  key.shadow.normalBias = 0.0015;
+  key.shadow.radius = 4;
+  scene.add(key, key.target);
+  scene.add(new THREE.HemisphereLight(0x6a5440, 0x120a07, 0.10));
+
+  const CW = 1600, CH = 900;
+  const cv = (w, h) => { const c = document.createElement("canvas"); c.width = w; c.height = h; return c; };
+  const tex = (c) => {
+    const t = new THREE.CanvasTexture(c);
+    t.colorSpace = THREE.SRGBColorSpace;
+    t.anisotropy = 8;
+    return t;
+  };
+  let seed = 0x9e3779b9;
+  const rnd = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 2 ** 32);
+  const R = (a, b) => a + (b - a) * rnd();
+
+  // Finish every sheet the same way: pulp mottle, fibre grain, a warm top rim and a
+  // dark bottom shade, clipped to whatever paper has survived the cutting.
+  function finish(g) {
+    g.save(); g.globalCompositeOperation = "source-atop";
+    for (let i = 0; i < 220; i++) {
+      const x = R(0, CW), y = R(0, CH), r = R(14, 90);
+      const gr = g.createRadialGradient(x, y, 0, x, y, r);
+      const up = rnd() > 0.5;
+      gr.addColorStop(0, up ? "rgba(255,240,210,0.11)" : "rgba(40,20,10,0.10)");
+      gr.addColorStop(1, "rgba(0,0,0,0)");
+      g.fillStyle = gr; g.beginPath(); g.arc(x, y, r, 0, 7); g.fill();
+    }
+    g.strokeStyle = "rgba(255,236,205,0.09)"; g.lineWidth = 1;
+    for (let i = 0; i < 4200; i++) {
+      const x = R(0, CW), y = R(0, CH), l = R(4, 22);
+      g.beginPath(); g.moveTo(x, y); g.lineTo(x + l, y + R(-1.5, 1.5)); g.stroke();
+    }
+    let gr = g.createLinearGradient(0, 0, 0, 34);
+    gr.addColorStop(0, "rgba(255,206,150,0.55)"); gr.addColorStop(1, "rgba(255,206,150,0)");
+    g.fillStyle = gr; g.fillRect(0, 0, CW, 34);
+    gr = g.createLinearGradient(0, CH - 60, 0, CH);
+    gr.addColorStop(0, "rgba(0,0,0,0)"); gr.addColorStop(1, "rgba(0,0,0,0.5)");
+    g.fillStyle = gr; g.fillRect(0, CH - 60, CW, 60);
+    g.restore();
+  }
+  function sheet(col, drawPaper, drawCuts, drawAfter, cutAfter) {
+    const c = cv(CW, CH), g = c.getContext("2d");
+    g.fillStyle = col; g.fillRect(0, 0, CW, CH);
+    drawPaper(g);
+    g.save(); g.globalCompositeOperation = "destination-out"; drawCuts(g); g.restore();
+    if (drawAfter) drawAfter(g);
+    if (cutAfter) { g.save(); g.globalCompositeOperation = "destination-out"; cutAfter(g); g.restore(); }
+    finish(g);
+    return c;
+  }
+
+  const MOON = [1010, 240, 122];
+  // Backlight map: radial falloff around the light plus pulp clouds, and hot spots
+  // (moon, windows). White here × the material's warm emissive colour.
+  function emit(strength, hot) {
+    const c = cv(CW, CH), g = c.getContext("2d");
+    g.fillStyle = "#000"; g.fillRect(0, 0, CW, CH);
+    const gr = g.createRadialGradient(MOON[0], MOON[1], 0, MOON[0], MOON[1], 980);
+    gr.addColorStop(0, "rgba(255,255,255,0.98)");
+    gr.addColorStop(0.28, "rgba(255,252,242,0.62)");
+    gr.addColorStop(0.62, "rgba(255,245,225,0.20)");
+    gr.addColorStop(1, "rgba(255,240,215,0.05)");
+    g.save(); g.globalAlpha = strength;
+    g.fillStyle = gr; g.fillRect(0, 0, CW, CH);
+    for (let i = 0; i < 160; i++) {
+      const x = R(0, CW), y = R(0, CH), r = R(30, 180);
+      const q = g.createRadialGradient(x, y, 0, x, y, r);
+      q.addColorStop(0, `rgba(255,250,235,${R(0.02, 0.09)})`);
+      q.addColorStop(1, "rgba(0,0,0,0)");
+      g.fillStyle = q; g.beginPath(); g.arc(x, y, r, 0, 7); g.fill();
+    }
+    g.restore();
+    if (hot) hot(g);
+    return c;
+  }
+
+  // ---- shared motif vocabulary: ridge, clouds, eaves, pines, reeds ----
+  function ridge(g, pts, cut) {
+    g.beginPath(); g.moveTo(0, cut ? 0 : CH);
+    if (cut) g.lineTo(0, pts[0][1]);
+    else g.lineTo(pts[0][0], pts[0][1]);
+    for (let i = 1; i < pts.length; i++) {
+      const [x0, y0] = pts[i - 1], [x1, y1] = pts[i];
+      const mx = (x0 + x1) / 2;
+      g.bezierCurveTo(mx, y0, mx, y1, x1, y1);
+    }
+    if (cut) { g.lineTo(CW, 0); } else { g.lineTo(CW, CH); }
+    g.closePath(); g.fill();
+  }
+  function cloudBand(g, x, y, w, h, col) {
+    // a cut-paper cloud: a long band with soft scalloped humps on top
+    g.fillStyle = col; g.beginPath(); g.moveTo(x, y + h * 0.55);
+    const n = Math.max(4, Math.round(w / 95)), step = w / n;
+    for (let i = 0; i < n; i++) {
+      g.quadraticCurveTo(x + (i + 0.5) * step, y - h * 0.35, x + (i + 1) * step, y + h * 0.55);
+    }
+    g.lineTo(x + w, y + h * 1.05); g.lineTo(x, y + h * 1.05); g.closePath(); g.fill();
+    g.beginPath(); g.arc(x + 8, y + h * 0.55, h * 0.32, 0, 7); g.fill();
+    g.beginPath(); g.arc(x + w - 8, y + h * 0.55, h * 0.26, 0, 7); g.fill();
+  }
+  function eave(g, x, y, w, h, col) {
+    // one upturned roof: shallow curve, tips lifting
+    g.fillStyle = col; g.beginPath();
+    g.moveTo(x - w / 2, y);
+    g.quadraticCurveTo(x, y - h * 0.55, x + w / 2, y);
+    g.quadraticCurveTo(x + w / 2 + w * 0.06, y - h * 0.1, x + w / 2 + w * 0.09, y + h * 0.02);
+    g.lineTo(x + w / 2 - w * 0.02, y + h * 0.30);
+    g.lineTo(x - w / 2 + w * 0.02, y + h * 0.30);
+    g.lineTo(x - w / 2 - w * 0.09, y + h * 0.02);
+    g.closePath(); g.fill();
+    g.save(); g.strokeStyle = "rgba(20,8,4,0.18)"; g.lineWidth = 1.5;
+    for (let k = 1; k <= 3; k++) {
+      const q = k / 4;
+      g.beginPath(); g.moveTo(x - w / 2 + w * 0.06, y + h * q * 0.3);
+      g.quadraticCurveTo(x, y - h * 0.55 + h * q * 0.55, x + w / 2 - w * 0.06, y + h * q * 0.3);
+      g.stroke();
+    }
+    g.restore();
+    // the top edge catches the lamp: a hairline warm rim
+    g.save(); g.strokeStyle = "rgba(255,220,175,0.30)"; g.lineWidth = 2.5;
+    g.beginPath(); g.moveTo(x - w / 2, y);
+    g.quadraticCurveTo(x, y - h * 0.55, x + w / 2, y); g.stroke(); g.restore();
+  }
+  function pine(g, x, base, h, col) {
+    // trunk, angular boughs, and needle pads clustered at their tips
+    g.strokeStyle = col; g.fillStyle = col; g.lineCap = "round";
+    g.lineWidth = Math.max(5, h * 0.022);
+    g.beginPath(); g.moveTo(x, base);
+    g.bezierCurveTo(x - h * 0.035, base - h * 0.42, x + h * 0.045, base - h * 0.7, x - h * 0.015, base - h); g.stroke();
+    for (let i = 0; i < 6; i++) {
+      const t = 0.22 + i * 0.125, y = base - h * t;
+      const dir = i % 2 ? 1 : -1, len = h * (0.15 + t * 0.14);
+      g.lineWidth = Math.max(2.5, h * 0.011);
+      g.beginPath(); g.moveTo(x, y);
+      g.quadraticCurveTo(x + dir * len * 0.55, y - h * 0.035, x + dir * len, y - h * 0.075); g.stroke();
+      g.beginPath(); g.ellipse(x + dir * len, y - h * 0.075, len * 0.44, len * 0.17, dir * 0.18, 0, 7); g.fill();
+      g.beginPath(); g.ellipse(x + dir * len * 0.52, y - h * 0.05, len * 0.32, len * 0.13, 0, 0, 7); g.fill();
+      // a short needle fan under each pad
+      g.lineWidth = Math.max(1.4, h * 0.004);
+      for (let k = -3; k <= 3; k++) {
+        g.beginPath(); g.moveTo(x + dir * len, y - h * 0.075);
+        g.lineTo(x + dir * len + k * len * 0.09, y - h * 0.075 + len * 0.22); g.stroke();
+      }
+    }
+    g.beginPath(); g.ellipse(x - h * 0.015, base - h * 0.995, h * 0.075, h * 0.03, 0, 0, 7); g.fill();
+  }
+  function tuft(g, x, y, h, col) {
+    g.strokeStyle = col; g.lineCap = "round";
+    for (let i = -2; i <= 2; i++) {
+      g.lineWidth = R(1.5, 3);
+      g.beginPath(); g.moveTo(x + i * 3, y);
+      g.quadraticCurveTo(x + i * 7, y - h * 0.6, x + i * 11 + R(-4, 4), y - h * R(0.7, 1)); g.stroke();
+    }
+  }
+  function reeds(g, x0, y0, n, h, col) {
+    g.strokeStyle = col; g.lineCap = "round";
+    for (let i = 0; i < n; i++) {
+      const x = x0 + R(-90, 90), hh = h * R(0.5, 1.1);
+      g.lineWidth = R(2.5, 5.5);
+      g.beginPath(); g.moveTo(x, y0);
+      g.quadraticCurveTo(x + R(-26, 26), y0 - hh * 0.55, x + R(-50, 50), y0 - hh); g.stroke();
+    }
+  }
+
+  // ---- L0 sky: moon hole, burning halo, cloud strips, star holes ----
+  const sky = sheet("#e8ad6d",
+    (g) => {
+      cloudBand(g, -80, 300, 700, 30, "#cf9058");
+      cloudBand(g, 760, 470, 780, 28, "#cf9763");
+      cloudBand(g, -40, 560, 520, 20, "#c98d5b");
+    },
+    (g) => {
+      g.beginPath(); g.arc(MOON[0], MOON[1], MOON[2], 0, 7); g.fill();
+      for (let i = 0; i < 26; i++) {
+        g.beginPath(); g.arc(R(60, 1540), R(30, 330), R(1.2, 4), 0, 7); g.fill();
+      }
+      // the cut edge of the moon hole catches a dark paper edge
+      g.strokeStyle = "rgba(70,30,10,0.55)"; g.lineWidth = 9;
+      g.beginPath(); g.arc(MOON[0], MOON[1], MOON[2] + 3, 0, 7); g.stroke();
+    });
+  // a thin paper wisp crosses the moon's lower edge
+  {
+    const g = sky.getContext("2d");
+    g.strokeStyle = "rgba(80,34,12,0.35)"; g.lineWidth = 5;
+    g.beginPath(); g.arc(MOON[0], MOON[1], MOON[2] + 5, 0, 7); g.stroke();
+    cloudBand(g, MOON[0] - 190, MOON[1] + 82, 380, 15, "#cf9058");
+    cloudBand(g, MOON[0] - 40, MOON[1] + 106, 240, 10, "#d19a66");
+  }
+  const skyEm = emit(0.55, (g) => {
+    g.save(); g.globalCompositeOperation = "lighter";
+    const q = g.createRadialGradient(MOON[0], MOON[1], MOON[2] * 0.6, MOON[0], MOON[1], MOON[2] * 2.6);
+    q.addColorStop(0, "rgba(255,255,255,0.22)"); q.addColorStop(1, "rgba(255,255,255,0)");
+    g.fillStyle = q; g.beginPath(); g.arc(MOON[0], MOON[1], MOON[2] * 2.6, 0, 7); g.fill();
+    g.restore();
+  });
+
+  // ---- L1 far mountains: soft peaks, two mist gaps ----
+  const far = sheet("#d29a66",
+    (g) => {},
+    (g) => {
+      ridge(g, [[0, 470], [190, 402], [330, 505], [520, 438], [700, 540], [900, 505], [1080, 560], [1240, 468], [1420, 372], [1600, 402]], true);
+      // mist: two wavy cut bands slice straight through the paper
+      g.beginPath();
+      for (let x = 0; x <= 640; x += 20) g.lineTo(x, 512 + Math.sin(x * 0.011) * 8);
+      for (let x = 640; x >= 0; x -= 20) g.lineTo(x, 538 + Math.sin(x * 0.011) * 6);
+      g.closePath(); g.fill();
+      g.beginPath();
+      for (let x = 980; x <= 1600; x += 20) g.lineTo(x, 558 + Math.sin(x * 0.013 + 1) * 7);
+      for (let x = 1600; x >= 980; x -= 20) g.lineTo(x, 584 + Math.sin(x * 0.013 + 1) * 5);
+      g.closePath(); g.fill();
+    });
+  const farEm = emit(0.34, null);
+
+  // ---- L2 mid: ridge with pagoda on the left, arch bridge right ----
+  const mid = sheet("#824b2e",
+    (g) => {},
+    (g) => {
+      ridge(g, [[0, 640], [180, 596], [330, 634], [470, 584], [620, 650], [780, 620], [960, 656], [1120, 596], [1280, 636], [1450, 582], [1600, 618]], true);
+    },
+    (g) => {
+      const ink = "#824b2e";
+      // pagoda: three upturned roof tiers above the ridge, drawn after the sky cut
+      const px = 392, py = 604;
+      for (let i = 0; i < 3; i++) {
+        g.fillStyle = ink; g.fillRect(px - 30 + i * 7, py - i * 74 - 10, 60 - i * 14, 78);
+        eave(g, px, py - i * 74, 176 - i * 30, 46 - i * 4, ink);
+      }
+      g.fillStyle = ink; g.beginPath();
+      g.moveTo(px - 5, py - 214); g.lineTo(px + 5, py - 214); g.lineTo(px, py - 244); g.fill();
+      // arch bridge over the valley
+      g.fillStyle = ink;
+      g.beginPath(); g.moveTo(748, 664); g.quadraticCurveTo(900, 528, 1052, 664);
+      g.lineTo(1052, 706); g.quadraticCurveTo(900, 582, 748, 706); g.closePath(); g.fill();
+      g.fillRect(770, 556, 12, 118); g.fillRect(1018, 556, 12, 118);
+      g.save(); g.strokeStyle = "rgba(255,220,175,0.42)"; g.lineWidth = 3;
+      g.beginPath(); g.moveTo(748, 664); g.quadraticCurveTo(900, 528, 1052, 664); g.stroke();
+      g.strokeStyle = "rgba(255,214,165,0.30)"; g.lineWidth = 2;
+      for (let i = 0; i <= 12; i++) {
+        const t = i / 12, x = 748 + t * 304, yy = 664 - 2 * (1 - t) * t * 272;
+        g.beginPath(); g.moveTo(x, yy); g.lineTo(x, yy - 22); g.stroke();
+      }
+      g.beginPath(); g.moveTo(748, 642); g.quadraticCurveTo(900, 506, 1052, 642); g.stroke();
+      g.restore();
+      // a little pavilion on the right shoulder
+      g.fillRect(1238, 588, 104, 74);
+      eave(g, 1290, 588, 150, 40, ink);
+      g.fillRect(1240, 556, 8, 36); g.fillRect(1332, 556, 8, 36);
+    },
+    (g) => {
+      // arch and the lit windows are cut through to the layer behind
+      g.beginPath(); g.moveTo(800, 690); g.quadraticCurveTo(900, 596, 1000, 690);
+      g.lineTo(1000, 760); g.lineTo(800, 760); g.closePath(); g.fill();
+    });
+  // the pagoda, bridge and pavilion are drawn after the ridge cut, so they stay;
+  // their lit windows live only in the emissive map (holes would reveal the layer behind)
+  const midEm = emit(0.20, (g) => {
+    g.fillStyle = "#fff";
+    for (const [x, y] of [[378, 548], [386, 474]]) g.fillRect(x, y, 16, 16);
+    for (const [x, y] of [[1264, 610], [1296, 610], [1328, 610]]) g.fillRect(x, y, 16, 16);
+    g.save(); g.globalCompositeOperation = "lighter";
+    for (const [x, y] of [[386, 470], [1296, 624]]) {
+      const q = g.createRadialGradient(x, y, 0, x, y, 46);
+      q.addColorStop(0, "rgba(255,230,190,0.55)"); q.addColorStop(1, "rgba(0,0,0,0)");
+      g.fillStyle = q; g.fillRect(x - 46, y - 46, 92, 92);
+    }
+    g.restore();
+  });
+
+  // ---- L3 village: roofs along the left bank, windows lit ----
+  const HOUSES = [
+    { cx: 236, w: 300, roof: 618, body: 300, h: 116 },
+    { cx: 456, w: 250, roof: 662, body: 250, h: 96 },
+    { cx: 656, w: 220, roof: 696, body: 210, h: 82 },
+  ];
+  const WIN = [[186, 674], [238, 674], [290, 674], [202, 728], [254, 728],
+               [414, 712], [466, 712], [518, 712], [440, 758],
+               [622, 742], [672, 742], [722, 742]];
+  const villC = cv(CW, CH);
+  {
+    const g = villC.getContext("2d"), ink = "#3b1f14";
+    // river bank under the houses
+    g.fillStyle = ink; g.beginPath(); g.moveTo(0, 900); g.lineTo(0, 842);
+    for (let x = 0; x <= CW; x += 24) g.lineTo(x, 842 + Math.sin(x * 0.011 + 2) * 14);
+    g.lineTo(CW, 900); g.closePath(); g.fill();
+    for (const hs of HOUSES) {
+      const x0 = hs.cx - hs.body / 2, x1 = hs.cx + hs.body / 2;
+      g.fillRect(x0, hs.roof + 16, hs.body, 900 - hs.roof);
+      eave(g, hs.cx, hs.roof, hs.w, hs.h, ink);
+      // ridge beam and a pair of upturned tips
+      g.fillRect(hs.cx - hs.w * 0.42, hs.roof - hs.h * 0.5, hs.w * 0.84, 7);
+    }
+    // a low wall and the courtyard tree on the right of the roofs
+    g.fillRect(700, 808, 210, 62);
+    g.strokeStyle = ink; g.lineWidth = 12; g.lineCap = "round";
+    g.beginPath(); g.moveTo(812, 826); g.quadraticCurveTo(830, 742, 872, 704); g.stroke();
+    for (let i = 0; i < 8; i++) {
+      const a = i * 1.9, x = 874 + Math.cos(a) * 44, y = 700 + Math.sin(a) * 30;
+      g.beginPath(); g.ellipse(x, y, 30, 16, a, 0, 7); g.fillStyle = ink; g.fill();
+    }
+    // dark window frames on the paper
+    g.fillStyle = "#2a1410";
+    for (const [x, y] of WIN) g.fillRect(x, y, 20, 22);
+    g.strokeStyle = "rgba(16,7,4,0.9)"; g.lineWidth = 3;
+    for (const [x, y] of WIN) {
+      g.strokeRect(x, y, 20, 22);
+      g.beginPath(); g.moveTo(x + 10, y); g.lineTo(x + 10, y + 22);
+      g.moveTo(x, y + 11); g.lineTo(x + 20, y + 11); g.stroke();
+    }
+    finish(g);
+  }
+  const villEm = emit(0.18, (g) => {
+    for (const [x, y] of WIN) {
+      g.fillStyle = "#fff"; g.fillRect(x, y, 20, 22);
+      const q = g.createRadialGradient(x + 10, y + 11, 0, x + 10, y + 11, 54);
+      q.addColorStop(0, "rgba(255,232,190,0.85)"); q.addColorStop(1, "rgba(0,0,0,0)");
+      g.save(); g.globalCompositeOperation = "lighter";
+      g.fillStyle = q; g.fillRect(x - 46, y - 45, 116, 116); g.restore();
+    }
+  });
+
+  // ---- L4 near: pines left, a thin bank, a small boat ----
+  const nearC = cv(CW, CH);
+  {
+    const g = nearC.getContext("2d"), ink = "#180d09";
+    g.fillStyle = ink;
+    // the near bank, a thin band along the bottom only
+    g.beginPath(); g.moveTo(0, 900); g.lineTo(0, 856);
+    for (let x = 0; x <= CW; x += 24) g.lineTo(x, 846 + Math.sin(x * 0.009 + 1) * 12);
+    g.lineTo(CW, 900); g.closePath(); g.fill();
+    pine(g, 96, 884, 540, ink);
+    pine(g, 28, 894, 330, ink);
+    reeds(g, 1490, 900, 14, 190, ink);
+    // boat: hull, canopy, mast, boatman with a pole
+    g.fillStyle = ink;
+    g.beginPath(); g.moveTo(1026, 792); g.quadraticCurveTo(1112, 842, 1276, 792);
+    g.lineTo(1310, 766); g.quadraticCurveTo(1120, 816, 1000, 766); g.closePath(); g.fill();
+    g.beginPath(); g.moveTo(1096, 790); g.quadraticCurveTo(1118, 730, 1182, 738);
+    g.quadraticCurveTo(1202, 760, 1202, 792); g.closePath(); g.fill();
+    g.lineWidth = 7; g.strokeStyle = ink; g.lineCap = "round";
+    g.beginPath(); g.moveTo(1052, 780); g.lineTo(1062, 618); g.stroke();
+    g.beginPath(); g.moveTo(1246, 788); g.lineTo(1300, 594); g.stroke();
+    g.beginPath(); g.arc(1086, 700, 14, 0, 7); g.fill();
+    g.beginPath(); g.moveTo(1076, 836); g.lineTo(1079, 712); g.lineTo(1097, 712);
+    g.lineTo(1095, 836); g.closePath(); g.fill();
+    // bank grass and the boat's lit edges
+    for (const [gx, gh] of [[120, 30], [300, 22], [470, 34], [700, 26], [930, 30], [1180, 24], [1340, 32]])
+      tuft(g, gx, 850, gh, ink);
+    g.save(); g.strokeStyle = "rgba(255,208,150,0.42)"; g.lineWidth = 2.5;
+    g.beginPath(); g.moveTo(1026, 792); g.quadraticCurveTo(1112, 842, 1276, 792); g.stroke();
+    g.beginPath(); g.moveTo(1096, 790); g.quadraticCurveTo(1118, 730, 1182, 738); g.stroke();
+    g.restore();
+    finish(g);
+  }
+  const nearEm = emit(0.13, (g) => {
+    // a small warm lamp inside the boat canopy; the same light as the windows
+    const q = g.createRadialGradient(1150, 752, 0, 1150, 752, 54);
+    q.addColorStop(0, "rgba(255,226,178,0.9)"); q.addColorStop(0.25, "rgba(255,190,120,0.5)");
+    q.addColorStop(1, "rgba(0,0,0,0)");
+    g.fillStyle = q; g.fillRect(1096, 698, 108, 108);
+  });
+
+  // ---- L5 front: overhanging branches, red lantern accent, reeds ----
+  const frontC = cv(CW, CH);
+  {
+    const g = frontC.getContext("2d"), ink = "#0a0605";
+    g.strokeStyle = ink; g.fillStyle = ink; g.lineCap = "round";
+    // branch from top-left
+    g.lineWidth = 34; g.beginPath(); g.moveTo(-30, 80); g.bezierCurveTo(180, 120, 340, 96, 520, 176); g.stroke();
+    g.lineWidth = 17; g.beginPath(); g.moveTo(310, 120); g.bezierCurveTo(360, 210, 340, 280, 290, 340); g.stroke();
+    g.lineWidth = 12; g.beginPath(); g.moveTo(500, 175); g.bezierCurveTo(560, 230, 600, 300, 610, 372); g.stroke();
+    // branch from top-right, the lantern's hanger
+    g.lineWidth = 24; g.beginPath(); g.moveTo(CW + 20, 62); g.bezierCurveTo(1430, 88, 1330, 76, 1262, 146); g.stroke();
+    g.lineWidth = 11; g.beginPath(); g.moveTo(1266, 144); g.bezierCurveTo(1252, 200, 1258, 270, 1268, 330); g.stroke();
+    // the top of each thick bough catches the lamp
+    g.save(); g.strokeStyle = "rgba(255,196,140,0.20)"; g.lineCap = "round";
+    g.lineWidth = 3;
+    g.beginPath(); g.moveTo(-30, 64); g.bezierCurveTo(180, 104, 340, 80, 520, 160); g.stroke();
+    g.lineWidth = 2;
+    g.beginPath(); g.moveTo(310, 104); g.bezierCurveTo(360, 194, 340, 264, 290, 324); g.stroke();
+    g.beginPath(); g.moveTo(CW + 20, 48); g.bezierCurveTo(1430, 74, 1330, 62, 1262, 132); g.stroke();
+    g.restore();
+    const leaf = (x, y, a, s) => {
+      g.save(); g.translate(x, y); g.rotate(a); g.beginPath();
+      g.ellipse(0, 0, s, s * 0.42, 0, 0, 7); g.fill(); g.restore();
+    };
+    for (let i = 0; i < 50; i++) {
+      const t = rnd(), x = 30 + t * 560, y = 66 + Math.sin(t * 3) * 74 + R(-28, 28);
+      leaf(x, y, R(0, 6.3), R(10, 23));
+    }
+    for (let i = 0; i < 22; i++) leaf(R(1240, 1340), R(118, 214), R(0, 6.3), R(9, 18));
+    for (let i = 0; i < 20; i++) {
+      g.beginPath(); g.arc(R(266, 330), R(218, 388), R(5, 9), 0, 7); g.fill();
+    }
+    reeds(g, 72, 900, 12, 150, ink);
+    reeds(g, 1350, 900, 10, 180, ink);
+    // red lantern: the one accent colour, hanging in open sky right of the moon
+    const lx = 1268, ly = 420;
+    g.strokeStyle = ink; g.lineWidth = 3;
+    g.beginPath(); g.moveTo(1268, 330); g.lineTo(lx, ly - 50); g.stroke();
+    g.fillStyle = "#a8322a"; g.beginPath(); g.ellipse(lx, ly, 52, 62, 0, 0, 7); g.fill();
+    g.fillStyle = ink; g.fillRect(lx - 22, ly - 68, 44, 10); g.fillRect(lx - 22, ly + 58, 44, 10);
+    g.fillRect(lx - 32, ly - 5, 64, 4);
+    g.strokeStyle = ink; g.lineWidth = 3;
+    for (let i = -2; i <= 2; i++) {
+      g.beginPath(); g.moveTo(lx + i * 18, ly - 56);
+      g.quadraticCurveTo(lx + i * 24, ly, lx + i * 18, ly + 56); g.stroke();
+    }
+    g.beginPath(); g.moveTo(lx, ly + 68); g.lineTo(lx - 6, ly + 108);
+    g.moveTo(lx, ly + 68); g.lineTo(lx + 7, ly + 108); g.stroke();
+    finish(g);
+  }
+  const frontEm = emit(0.08, (g) => {
+    // the lantern's warm slit is the one accent light
+    const q = g.createRadialGradient(1268, 420, 0, 1268, 420, 92);
+    q.addColorStop(0, "rgba(255,190,130,0.8)"); q.addColorStop(1, "rgba(0,0,0,0)");
+    g.fillStyle = q; g.fillRect(1172, 324, 192, 192);
+  });
+
+  // ---- assemble the stack ----
+  const LAYERS = [
+    ["l_sky", sky, skyEm, 1.0],
+    ["l_far", far, farEm, 0.9],
+    ["l_mid", mid, midEm, 0.8],
+    ["l_vill", villC, villEm, 1.15],
+    ["l_near", nearC, nearEm, 0.9],
+    ["l_front", frontC, frontEm, 0.9],
+  ];
+  new GLTFLoader().load(set, (gltf) => {
+    const stage = gltf.scene;
+    for (const [name, albedo, emissive, glow] of LAYERS) {
+      const mesh = stage.getObjectByName(name);
+      if (!mesh) continue;
+      // Sculta exports solid-colour parts, so the GLB has no UVs. The artwork is a
+      // planar sheet: project x/y straight into the canvas.
+      const pos = mesh.geometry.attributes.position;
+      const uv = new Float32Array(pos.count * 2);
+      for (let i = 0; i < pos.count; i++) {
+        uv[i * 2] = (pos.getX(i) + 0.28) / 0.56;
+        uv[i * 2 + 1] = (pos.getY(i) + 0.165) / 0.33;
+      }
+      mesh.geometry.setAttribute("uv", new THREE.BufferAttribute(uv, 2));
+      mesh.material = new THREE.MeshStandardMaterial({
+        map: tex(albedo), emissiveMap: tex(emissive), emissive: new THREE.Color(0xffb266),
+        emissiveIntensity: glow, alphaTest: 0.5, side: THREE.DoubleSide,
+        roughness: 0.96, metalness: 0.0, color: 0xffffff,
+      });
+      mesh.castShadow = mesh.receiveShadow = true;
+    }
+    const gp = stage.getObjectByName("glow");
+    if (gp) {
+      const c = cv(600, 360), g = c.getContext("2d");
+      g.fillStyle = "#2a1206"; g.fillRect(0, 0, 600, 360);
+      const px = MOON[0] / CW * 600, py = MOON[1] / CH * 360, pr = MOON[2] / CW * 600;
+      const halo = g.createRadialGradient(px, py, 0, px, py, 230);
+      halo.addColorStop(0, "#fff0cc"); halo.addColorStop(0.18, "#ffd394");
+      halo.addColorStop(0.55, "rgba(255,170,80,0.35)"); halo.addColorStop(1, "rgba(80,30,8,0)");
+      g.fillStyle = halo; g.beginPath(); g.arc(px, py, 230, 0, 7); g.fill();
+      g.fillStyle = "#ffeec4"; g.beginPath(); g.arc(px, py, pr, 0, 7); g.fill();
+      g.save(); g.beginPath(); g.arc(px, py, pr - 2, 0, 7); g.clip();
+      for (let i = 0; i < 14; i++) {
+        const qx = px + R(-pr, pr), qy = py + R(-pr, pr), qr = R(6, 26);
+        const q = g.createRadialGradient(qx, qy, 0, qx, qy, qr);
+        q.addColorStop(0, "rgba(190,145,92,0.16)"); q.addColorStop(1, "rgba(190,145,92,0)");
+        g.fillStyle = q; g.fillRect(qx - qr, qy - qr, qr * 2, qr * 2);
+      }
+      g.restore();
+      const gpos = gp.geometry.attributes.position;
+      const guv = new Float32Array(gpos.count * 2);
+      for (let i = 0; i < gpos.count; i++) {
+        guv[i * 2] = gpos.getX(i) / 0.56 + 0.5;
+        guv[i * 2 + 1] = gpos.getY(i) / 0.33 + 0.5;
+      }
+      gp.geometry.setAttribute("uv", new THREE.BufferAttribute(guv, 2));
+      gp.material = new THREE.MeshBasicMaterial({ map: tex(c), toneMapped: false });
+      gp.castShadow = gp.receiveShadow = false;
+    }
+    stage.traverse((o) => { if (o.isMesh && o.name !== "glow") o.receiveShadow = true; });
+    scene.add(stage);
+
+    // Composited frame: bloom for the moon/windows, OutputPass for correct colour.
+    const composer = new EffectComposer(renderer);
+    composer.addPass(new RenderPass(scene, cam));
+    composer.addPass(new UnrealBloomPass(new THREE.Vector2(W, H), 0.24, 0.45, 0.93));
+    composer.addPass(new OutputPass());
+    // vignette last: a dark radial plane just in front of the lens
+    const vc = cv(640, 360), vg = vc.getContext("2d");
+    const vr = vg.createRadialGradient(320, 180, 80, 320, 180, 380);
+    vr.addColorStop(0, "rgba(0,0,0,0)"); vr.addColorStop(0.55, "rgba(0,0,0,0.10)"); vr.addColorStop(1, "rgba(0,0,0,0.78)");
+    vg.fillStyle = vr; vg.fillRect(0, 0, 640, 360);
+    // the lamp's front frame: dark walnut, a warm inner edge, and a black inner shadow
+    const b = 18;
+    vg.fillStyle = "#170d08";
+    vg.fillRect(0, 0, 640, b); vg.fillRect(0, 360 - b, 640, b);
+    vg.fillRect(0, 0, b, 360); vg.fillRect(640 - b, 0, b, 360);
+    vg.strokeStyle = "rgba(255,214,160,0.10)"; vg.lineWidth = 1;
+    for (let i = 0; i < 26; i++) {
+      const y = i * 13 + 2; vg.beginPath(); vg.moveTo(0, y);
+      vg.lineTo(R(140, 640), y + R(-2, 2)); vg.stroke();
+    }
+    vg.strokeStyle = "rgba(230,172,112,0.62)"; vg.lineWidth = 2;
+    vg.strokeRect(b, b, 640 - 2 * b, 360 - 2 * b);
+    vg.strokeStyle = "rgba(0,0,0,0.75)"; vg.lineWidth = 5;
+    vg.strokeRect(b + 3, b + 3, 640 - 2 * b - 6, 360 - 2 * b - 6);
+    const vig = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.MeshBasicMaterial({ map: tex(vc), transparent: true, depthWrite: false, toneMapped: false }));
+    vig.position.set(-0.003, 0, 0.445); vig.renderOrder = 10; vig.scale.set(0.0873, 0.0491, 1);
+    scene.add(vig);
+
+    composer.render();
+    const url = renderer.domElement.toDataURL("image/png");
+    const div = document.createElement("div"); div.id = "frame"; div.textContent = url;
+    document.body.appendChild(div);
+    const gl = renderer.getContext();
+    const bw = gl.drawingBufferWidth, bh = gl.drawingBufferHeight;
+    const buf = new Uint8Array(bw * bh * 4);
+    gl.readPixels(0, 0, bw, bh, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+    let sum = 0, clip = 0, dark = 0;
+    for (let i = 0; i < buf.length; i += 4) {
+      const lum = (0.2126 * buf[i] + 0.7152 * buf[i + 1] + 0.0722 * buf[i + 2]) / 255;
+      sum += lum;
+      if (buf[i] > 250 && buf[i + 1] > 250 && buf[i + 2] > 250) clip += 1;
+      if (lum < 8 / 255) dark += 1;
+    }
+    const n = bw * bh;
+    document.title = `t=${t} mean:${(sum / n).toFixed(4)} clip:${(clip / n).toFixed(4)} dark:${(dark / n).toFixed(4)}`;
+  }, undefined, (err) => {
+    document.title = "LOAD FAILED: " + err.message;
+    document.body.insertAdjacentHTML("beforeend", `<pre id="err">${err.message}</pre>`);
+  });
+} else {
+const camera = new THREE.PerspectiveCamera(32, W / H, 0.1, 200);
+
+// A slow dolly: the shot is the move, not the object.
+const z = 13.0 - t * 0.55;
+const y = 2.2 + t * 0.06;
+camera.position.set(Math.sin(t * 0.05) * 0.6, y, z);
+camera.lookAt(0, 2.9, 0);
+
+// Cold ambient fill, one warm key from behind the monolith, one cool rim from camera-left.
+scene.add(new THREE.HemisphereLight(0x3b4a63, 0x141018, 0.9));
+
+const key = new THREE.DirectionalLight(0xffb070, 1.9);
+key.position.set(2.5, 7.5, -5.5);
+key.castShadow = true;
+key.shadow.mapSize.set(1024, 1024);
+key.shadow.camera.near = 1;
+key.shadow.camera.far = 40;
+key.shadow.camera.left = -12; key.shadow.camera.right = 12;
+key.shadow.camera.top = 12; key.shadow.camera.bottom = -12;
+key.shadow.bias = -0.0012;
+scene.add(key);
+
+const rim = new THREE.DirectionalLight(0x6fa8ff, 1.1);
+rim.position.set(-6, 4, 6);
+scene.add(rim);
+
+const bounce = new THREE.PointLight(0xff7a3c, 5, 18, 2);
+bounce.position.set(0, 1.4, 3.2);
+scene.add(bounce);
+
+new GLTFLoader().load(set, (gltf) => {
+  const stage = gltf.scene;
+  // Sculta exports Z-up, three.js is Y-up. Without this the floor stands up as a wall
+  // and fills the frame with one flat surface - a bug no error message reports.
+  stage.rotation.x = 0; // Sculta exports glTF Y-up: the set is already oriented.
+  stage.traverse((o) => {
+    if (!o.isMesh) return;
+    o.castShadow = true;
+    o.receiveShadow = true;
+    o.material.envMapIntensity = 1.0;
+  });
+  scene.add(stage);
+  renderer.render(scene, camera);
+  // Harvest the frame as a data URL: screenshots race the compositor, the canvas does not.
+  const url = renderer.domElement.toDataURL("image/png");
+  const div = document.createElement("div");
+  div.id = "frame";
+  div.textContent = url;
+  document.body.appendChild(div);
+  // Measure the frame from the drawing buffer, not from opinion: exposure errors are
+  // invisible in code and obvious in pixels. Reported through the title because a
+  // headless Chrome with --dump-dom has no other channel back.
+  const gl = renderer.getContext();
+  const bw = gl.drawingBufferWidth, bh = gl.drawingBufferHeight;
+  const buf = new Uint8Array(bw * bh * 4);
+  gl.readPixels(0, 0, bw, bh, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+  let sum = 0, clip = 0, dark = 0;
+  for (let i = 0; i < buf.length; i += 4) {
+    const lum = (0.2126 * buf[i] + 0.7152 * buf[i + 1] + 0.0722 * buf[i + 2]) / 255;
+    sum += lum;
+    if (buf[i] > 250 && buf[i + 1] > 250 && buf[i + 2] > 250) clip += 1;
+    if (lum < 8 / 255) dark += 1;
+  }
+  const n = bw * bh;
+  document.title = `t=${t} mean:${(sum / n).toFixed(4)} clip:${(clip / n).toFixed(4)} dark:${(dark / n).toFixed(4)}`;
+}, undefined, (err) => {
+  document.title = "LOAD FAILED: " + err.message;
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${err.message}</pre>`);
+});
+}
+</script></body></html>

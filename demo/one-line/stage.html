@@ -1,0 +1,369 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>html,body{margin:0;background:#000;overflow:hidden}canvas{display:block}</style>
+<script type="importmap">
+{ "imports": {
+  "three": "/three/build/three.module.js",
+  "three/addons/": "/three/examples/jsm/"
+} }
+</script>
+</head>
+<body><canvas id="c"></canvas>
+<script type="module">
+// One-line Drawing, frame 0. The whole picture is one continuous ink path on warm
+// paper: the sea, a leaping fish (the only accent colour), a swell rising into a
+// curl, and the nib still resting at the centre of the curl. The path never lifts.
+// Paper, ink physics and the pen's shadow are 2D material, so they are drawn on
+// Canvas 2D and carried by an orthographic camera. Sculta supplies the real sheet.
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+
+const W = 1280, H = 720;
+const p = new URLSearchParams(location.search);
+const t = Number(p.get("t") || 0);
+const set = p.get("set") || "/film/sets/demo-one-line.glb";
+
+// deterministic: frame 0 is the same drawing on every run
+let seed = 0x1b0a7e5;
+function rand() { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; }
+function hash2(ix, iy) { const n = Math.sin(ix * 127.1 + iy * 311.7 + 13.7) * 43758.5453123; return n - Math.floor(n); }
+function vnoise(x, y = 0) {
+  const xi = Math.floor(x), yi = Math.floor(y), xf = x - xi, yf = y - yi;
+  const u = xf * xf * (3 - 2 * xf), v = yf * yf * (3 - 2 * yf);
+  const a = hash2(xi, yi), b = hash2(xi + 1, yi), c = hash2(xi, yi + 1), d = hash2(xi + 1, yi + 1);
+  return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
+}
+function fbm(x, y, oct = 3) { let a = 0, amp = 0.5, f = 1; for (let i = 0; i < oct; i++) { a += amp * vnoise(x * f, y * f); f *= 2; amp *= 0.5; } return a; }
+const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
+const smoothstep = (a, b, x) => { const k = clamp((x - a) / (b - a), 0, 1); return k * k * (3 - 2 * k); };
+const band = (s, a, b, soft) => smoothstep(a - soft, a + soft, s) * (1 - smoothstep(b - soft, b + soft, s));
+const TAU = Math.PI * 2;
+
+// ------------------------------------------------------------------ paper
+const PAPER = [244, 239, 228];
+const INK = [29, 26, 23];
+const ACCENT = [178, 60, 40];
+const page = document.createElement("canvas"); page.width = W; page.height = H;
+const g = page.getContext("2d");
+
+g.fillStyle = `rgb(${PAPER.join(",")})`; g.fillRect(0, 0, W, H);
+
+// large soft mottling, the kind that sits in the sheet rather than on it
+{
+  const m = document.createElement("canvas"); m.width = 160; m.height = 90;
+  const mx = m.getContext("2d"); const id = mx.createImageData(160, 90);
+  for (let y = 0; y < 90; y++) for (let x = 0; x < 160; x++) {
+    const n = fbm(x / 15, y / 15, 3); const v = Math.round(128 + (n - 0.5) * 52);
+    const i = (y * 160 + x) * 4;
+    id.data[i] = v + 5; id.data[i + 1] = v + 1; id.data[i + 2] = v - 7; id.data[i + 3] = 255;
+  }
+  mx.putImageData(id, 0, 0);
+  g.save(); g.globalAlpha = 0.68; g.globalCompositeOperation = "soft-light";
+  g.imageSmoothingEnabled = true; g.drawImage(m, 0, 0, W, H); g.restore();
+}
+// long fibres, faded so they read as paper rather than scratches
+for (let i = 0; i < 620; i++) {
+  const x = rand() * W, y = rand() * H, len = 14 + rand() * 120, a = (rand() - 0.5) * 0.16;
+  const light = rand() > 0.45;
+  g.strokeStyle = light ? `rgba(255,252,244,${0.022 + rand() * 0.045})` : `rgba(126,106,78,${0.018 + rand() * 0.04})`;
+  g.lineWidth = 0.5 + rand() * 0.7;
+  g.beginPath(); g.moveTo(x, y);
+  g.quadraticCurveTo(x + Math.cos(a) * len * 0.5, y + Math.sin(a) * len * 0.5 + (rand() - 0.5) * 2, x + Math.cos(a) * len, y + Math.sin(a) * len);
+  g.stroke();
+}
+// tooth: sparse flecks, plus a mask that breaks the ink edge at close view
+const tooth = document.createElement("canvas"); tooth.width = W; tooth.height = H;
+const tx = tooth.getContext("2d"); tx.fillStyle = "#fff";
+for (let i = 0; i < 9000; i++) {
+  const x = rand() * W, y = rand() * H, a = 0.02 + rand() * 0.055;
+  g.fillStyle = rand() > 0.5 ? `rgba(255,253,246,${a})` : `rgba(138,118,88,${a})`;
+  g.fillRect(x, y, 1 + (rand() > 0.85 ? 1 : 0), 1);
+}
+for (let i = 0; i < 11000; i++) {
+  tx.globalAlpha = 0.25 + rand() * 0.65;
+  tx.fillRect(rand() * W, rand() * H, 1, 1 + (rand() > 0.7 ? 1 : 0));
+}
+// warm vignette and a little light from the upper left
+{
+  const vg = g.createRadialGradient(W * 0.5, H * 0.46, H * 0.35, W * 0.5, H * 0.46, H * 0.95);
+  vg.addColorStop(0, "rgba(92,72,46,0)"); vg.addColorStop(1, "rgba(92,72,46,0.11)");
+  g.fillStyle = vg; g.fillRect(0, 0, W, H);
+  const hl = g.createRadialGradient(W * 0.30, H * 0.18, 0, W * 0.30, H * 0.18, H * 0.72);
+  hl.addColorStop(0, "rgba(255,253,246,0.20)"); hl.addColorStop(1, "rgba(255,253,246,0)");
+  g.fillStyle = hl; g.fillRect(0, 0, W, H);
+}
+
+// ------------------------------------------------------------------ the one path
+// Sampled by arc length through hand-placed anchors, then joined to an analytic
+// the curl: the swell does not stop at the lip, it becomes it and rolls inward.
+const ANCHORS = [
+  [110, 616], [160, 607], [215, 621], [250, 612],              // the first touch, then sea
+  [272, 609], [292, 604], [302, 600],                          // into the narrow tail base
+  [330, 609], [365, 611], [400, 607], [425, 598],              // fish: belly toward head
+  [440, 590], [450, 580], [447, 568], [434, 560],              // the head turns
+  [415, 552], [400, 550], [388, 534], [376, 526],              // the dorsal fin goes up
+  [366, 538], [356, 552], [340, 558], [320, 566], [300, 578],  // fin down, back to the tail
+  [280, 562], [258, 540],                                      // upper fluke
+  [280, 566], [288, 574],                                      // the notch of the tail
+  [270, 590], [252, 602],                                      // lower fluke
+  [270, 612], [298, 618], [330, 620],                          // crossing, back to the sea
+  [400, 620], [470, 618], [540, 612], [600, 604],              // sea again
+  [640, 586], [668, 552], [688, 514], [702, 476],              // the swell rises
+  [714, 446], [728, 422], [744, 408], [758, 398],
+  [772, 392], [786, 390], [798, 392],                          // crest of the swell
+  [810, 378], [822, 356], [834, 331], [846, 307],              // the face climbs
+  [858, 284], [872, 264], [884, 250], [893, 240]               // into the curl's left rim
+];
+
+function crPoint(p0, p1, p2, p3, u) {
+  const u2 = u * u, u3 = u2 * u;
+  return [0.5 * ((2 * p1[0]) + (-p0[0] + p2[0]) * u + (2 * p0[0] - 5 * p1[0] + 4 * p2[0] - p3[0]) * u2 + (-p0[0] + 3 * p1[0] - 3 * p2[0] + p3[0]) * u3),
+          0.5 * ((2 * p1[1]) + (-p0[1] + p2[1]) * u + (2 * p0[1] - 5 * p1[1] + 4 * p2[1] - p3[1]) * u2 + (-p0[1] + 3 * p1[1] - 3 * p2[1] + p3[1]) * u3)];
+}
+const pts = [];
+{
+  const P = [ANCHORS[0], ...ANCHORS, ANCHORS[ANCHORS.length - 1]];
+  for (let i = 1; i < P.length - 2; i++) {
+    const p0 = P[i - 1], p1 = P[i], p2 = P[i + 1], p3 = P[i + 2];
+    const n = Math.max(2, Math.ceil(Math.hypot(p2[0] - p1[0], p2[1] - p1[1]) / 1.5));
+    for (let j = 0; j < n; j++) pts.push(crPoint(p0, p1, p2, p3, j / n));
+  }
+  pts.push([ANCHORS[ANCHORS.length - 1][0], ANCHORS[ANCHORS.length - 1][1]]);
+}
+// the curl: the swell enters the left rim of the circle moving up, then rolls
+// over the top to the right, down, and inward. One gesture, no pen lift.
+const SUN = [978, 240], RA = 85, TURNS = 3.5, NS = 900;
+for (let k = 1; k <= NS; k++) {
+  const u = k / NS, th = Math.PI + u * TURNS * Math.PI;
+  const r = RA - (RA - 4) * Math.pow(u, 3);
+  const wob = 1.3 * Math.sin(th * 2.1 + 0.7) + 0.7 * Math.sin(th * 5.3 + 2.1);
+  pts.push([SUN[0] + Math.cos(th) * (r + wob), SUN[1] + Math.sin(th) * (r + wob) * 0.955]);
+}
+
+const N = pts.length;
+const S = new Float64Array(N);
+for (let i = 1; i < N; i++) S[i] = S[i - 1] + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+const TOTAL = S[N - 1];
+
+function nearestS(x, y) {
+  let best = 0, bd = 1e18;
+  for (let i = 0; i < N; i++) { const dx = pts[i][0] - x, dy = pts[i][1] - y, d = dx * dx + dy * dy; if (d < bd) { bd = d; best = i; } }
+  return S[best];
+}
+const sFish0 = nearestS(250, 612), sFish1 = nearestS(330, 620);
+const sWave0 = nearestS(600, 604), sWave1 = nearestS(893, 240);
+const sCurl0 = sWave1;
+
+// tangents, normals, curvature
+const TX = new Float64Array(N), TY = new Float64Array(N), AN = new Float64Array(N);
+for (let i = 0; i < N; i++) {
+  const a = Math.max(0, i - 3), b = Math.min(N - 1, i + 3);
+  let dx = pts[b][0] - pts[a][0], dy = pts[b][1] - pts[a][1];
+  const l = Math.hypot(dx, dy) || 1; dx /= l; dy /= l;
+  TX[i] = dx; TY[i] = dy; AN[i] = Math.atan2(dy, dx);
+}
+const KC = new Float64Array(N);
+for (let i = 0; i < N; i++) {
+  const a = Math.max(0, i - 7), b = Math.min(N - 1, i + 7);
+  let d = AN[b] - AN[a]; while (d > Math.PI) d -= TAU; while (d < -Math.PI) d += TAU;
+  KC[i] = Math.abs(d) / Math.max(0.001, S[b] - S[a]);
+}
+
+// width per point: base "voice" x pressure (from speed) x fine noise
+const WID = new Float64Array(N);
+for (let i = 0; i < N; i++) {
+  const si = S[i];
+  const kn = clamp(KC[i] / 0.026, 0, 1);
+  let base = 4.0;
+  base += (3.0 - base) * band(si, sFish0, sFish1, 26);
+  base += (5.0 - base) * band(si, sWave0, sWave1, 52);
+  base += (3.1 - base) * smoothstep(sCurl0 - 34, sCurl0 + 10, si);
+  base *= smoothstep(0, 13, si);
+  let v = 520 * (1 - 0.55 * kn) * (0.82 + 0.36 * vnoise(si * 0.006, 3.7));
+  v *= 1 - 0.86 * smoothstep(TOTAL - 55, TOTAL, si);
+  v = Math.max(26, v);
+  const pressure = 0.66 + 0.8 * Math.exp(-v / 300);
+  const fine = 0.90 + 0.20 * vnoise(si * 0.34, 8.1);
+  WID[i] = Math.max(1.1, base * pressure * fine);
+}
+
+// tremble plus slightly different left/right edge jitter; a hand, not a pen plotter
+const LX = new Float64Array(N), LY = new Float64Array(N), RX = new Float64Array(N), RY = new Float64Array(N);
+const CX = new Float64Array(N), CY = new Float64Array(N);
+for (let i = 0; i < N; i++) {
+  const si = S[i], nx = -TY[i], ny = TX[i];
+  const tremble = (vnoise(si * 0.048, 5.5) * 2 - 1) * 1.05 + (vnoise(si * 0.33, 9.9) * 2 - 1) * 0.32;
+  const cx = pts[i][0] + nx * tremble, cy = pts[i][1] + ny * tremble;
+  CX[i] = cx; CY[i] = cy;
+  const hw = WID[i] * 0.5;
+  const jl = (vnoise(si * 0.26, 2.2) * 2 - 1) * 0.3, jr = (vnoise(si * 0.26, 7.7) * 2 - 1) * 0.3;
+  LX[i] = cx + nx * (hw + jl); LY[i] = cy + ny * (hw + jl);
+  RX[i] = cx - nx * (hw + jr); RY[i] = cy - ny * (hw + jr);
+}
+
+// the fish is the only colour in the film, and it returns to ink afterwards
+const ACC = new Float64Array(N);
+for (let i = 0; i < N; i++) ACC[i] = band(S[i], sFish0, sFish1, 30) * 0.97;
+const CR = new Float64Array(N), CG = new Float64Array(N), CB = new Float64Array(N), AL = new Float64Array(N);
+for (let i = 0; i < N; i++) {
+  CR[i] = INK[0] * (1 - ACC[i]) + ACCENT[0] * ACC[i];
+  CG[i] = INK[1] * (1 - ACC[i]) + ACCENT[1] * ACC[i];
+  CB[i] = INK[2] * (1 - ACC[i]) + ACCENT[2] * ACC[i];
+  const dry = vnoise(S[i] * 0.009, 21.7);
+  let a = 0.945 * (0.86 + 0.14 * smoothstep(0.10, 0.30, dry));
+  if (dry < 0.07) a *= 0.55;
+  AL[i] = a;
+}
+
+function drawRibbon(ctx, wm, am) {
+  for (let i = 0; i < N - 1; i++) {
+    const mx = (CX[i] + CX[i + 1]) * 0.5, my = (CY[i] + CY[i + 1]) * 0.5;
+    let tx = CX[i + 1] - CX[i], ty = CY[i + 1] - CY[i];
+    const tl = Math.hypot(tx, ty) || 1; tx /= tl; ty /= tl;
+    const e = 0.5;
+    const l0x = CX[i] + (LX[i] - CX[i]) * wm, l0y = CY[i] + (LY[i] - CY[i]) * wm;
+    const r0x = CX[i] + (RX[i] - CX[i]) * wm, r0y = CY[i] + (RY[i] - CY[i]) * wm;
+    const l1x = CX[i + 1] + (LX[i + 1] - CX[i + 1]) * wm, l1y = CY[i + 1] + (LY[i + 1] - CY[i + 1]) * wm;
+    const r1x = CX[i + 1] + (RX[i + 1] - CX[i + 1]) * wm, r1y = CY[i + 1] + (RY[i + 1] - CY[i + 1]) * wm;
+    const a = ((AL[i] + AL[i + 1]) * 0.5) * am;
+    const r = ((CR[i] + CR[i + 1]) * 0.5) | 0, gg = ((CG[i] + CG[i + 1]) * 0.5) | 0, b = ((CB[i] + CB[i + 1]) * 0.5) | 0;
+    ctx.fillStyle = `rgba(${r},${gg},${b},${a.toFixed(3)})`;
+    ctx.beginPath();
+    ctx.moveTo(l0x - tx * e, l0y - ty * e);
+    ctx.lineTo(l1x + tx * e, l1y + ty * e);
+    ctx.lineTo(r1x + tx * e, r1y + ty * e);
+    ctx.lineTo(r0x - tx * e, r0y - ty * e);
+    ctx.closePath(); ctx.fill();
+  }
+}
+
+// ink bleed: the same ribbon a little wider, blurred and laid under the ink
+{
+  const bleed = document.createElement("canvas"); bleed.width = W; bleed.height = H;
+  const bx = bleed.getContext("2d");
+  drawRibbon(bx, 1.85, 1);
+  g.save(); g.globalAlpha = 0.20; g.filter = "blur(2.6px)";
+  g.drawImage(bleed, 0, 0); g.filter = "none"; g.restore();
+}
+
+// pen shadow: the only thing from the real world above the paper
+const nib = [pts[N - 1][0], pts[N - 1][1]];
+{
+  const sh = document.createElement("canvas"); sh.width = W; sh.height = H;
+  const sx = sh.getContext("2d");
+  sx.filter = "blur(7px)";
+  for (const [len, w0, w1, al] of [[175, 3, 24, 0.32], [88, 6, 34, 0.28]]) {
+    const ang = 0.66, dx = Math.cos(ang), dy = Math.sin(ang);
+    const px = -dy, py = dx;
+    sx.fillStyle = `rgba(80,66,48,${al})`;
+    sx.beginPath();
+    sx.moveTo(nib[0] + px * w0, nib[1] + py * w0);
+    sx.lineTo(nib[0] + dx * len + px * w1, nib[1] + dy * len + py * w1);
+    sx.lineTo(nib[0] + dx * len - px * w1 * 0.45, nib[1] + dy * len - py * w1 * 0.45);
+    sx.lineTo(nib[0] - px * w0 * 0.5, nib[1] - py * w0 * 0.5);
+    sx.closePath(); sx.fill();
+  }
+  // the nib's contact shadow, small and hard, directly under the blot
+  sx.filter = "blur(2px)"; sx.fillStyle = "rgba(70,58,44,0.35)";
+  sx.beginPath(); sx.arc(nib[0] + 1.2, nib[1] + 1.2, 2.6, 0, TAU); sx.fill();
+  g.save(); g.globalAlpha = 0.42; g.drawImage(sh, 0, 0); g.restore();
+}
+
+// ink layer: drawn alone so the paper tooth can bite into it
+{
+  const ink = document.createElement("canvas"); ink.width = W; ink.height = H;
+  const ix = ink.getContext("2d");
+  drawRibbon(ix, 1, 1);
+
+  // pooling where the hand slowed: first touch, tail notch, the nib's rest
+  for (const [x, y, r] of [[110, 616, 2.4], [258, 540, 2.8], [288, 574, 2.5], [252, 602, 2.4]]) {
+    let acc = 0; for (let i = 0; i < N; i++) { const d = (pts[i][0] - x) ** 2 + (pts[i][1] - y) ** 2; if (d < 40) { acc = Math.max(acc, ACC[i]); } }
+    ix.fillStyle = `rgba(${INK[0] * (1 - acc) + ACCENT[0] * acc | 0},${INK[1] * (1 - acc) + ACCENT[1] * acc | 0},${INK[2] * (1 - acc) + ACCENT[2] * acc | 0},0.92)`;
+    ix.beginPath(); ix.arc(x, y, r, 0, TAU); ix.fill();
+  }
+  // a few thin bristle hairs inside the stroke, faintly darker
+  ix.strokeStyle = "rgba(12,10,8,0.16)"; ix.lineWidth = 0.7;
+  for (const off of [-0.26, 0.22]) {
+    ix.beginPath();
+    for (let i = 0; i < N; i += 3) {
+      const nx = -TY[i], ny = TX[i], o = WID[i] * 0.5 * off;
+      const x = CX[i] + nx * o, y = CY[i] + ny * o;
+      i === 0 ? ix.moveTo(x, y) : ix.lineTo(x, y);
+    }
+    ix.stroke();
+  }
+  // toothpaste-like speckle erodes the ink at paper-tooth scale
+  ix.save(); ix.globalCompositeOperation = "destination-out"; ix.globalAlpha = 0.30;
+  ix.drawImage(tooth, 0, 0); ix.restore();
+
+  // the stop blot: tip at the nib, belly sagging down, darker tide line at the rim
+  const bx0 = nib[0], by0 = nib[1], bw = 7.0, bh = 10.0;
+  ix.beginPath();
+  ix.moveTo(bx0, by0 - 2.0);
+  ix.bezierCurveTo(bx0 + bw * 0.95, by0 + bh * 0.10, bx0 + bw * 0.82, by0 + bh * 1.10, bx0, by0 + bh * 1.24);
+  ix.bezierCurveTo(bx0 - bw * 0.82, by0 + bh * 1.10, bx0 - bw * 0.95, by0 + bh * 0.10, bx0, by0 - 2.0);
+  ix.closePath();
+  ix.fillStyle = "rgba(24,21,19,0.97)"; ix.fill();
+  ix.strokeStyle = "rgba(8,7,6,0.55)"; ix.lineWidth = 0.9; ix.stroke();
+
+  g.drawImage(ink, 0, 0);
+}
+
+// ------------------------------------------------------------------ carry the page
+const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById("c"), antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1);
+renderer.setSize(W, H, false);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.NoToneMapping;
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0xf4efe4);
+const camera = new THREE.OrthographicCamera(-6.4, 6.4, 3.6, -3.6, 0.1, 100);
+camera.position.set(0, 0, 8);
+
+const tex = new THREE.CanvasTexture(page);
+tex.colorSpace = THREE.SRGBColorSpace;
+tex.minFilter = THREE.LinearFilter; tex.magFilter = THREE.LinearFilter; tex.generateMipmaps = false;
+const painting = new THREE.Mesh(
+  new THREE.PlaneGeometry(12.8, 7.2),
+  new THREE.MeshBasicMaterial({ map: tex, toneMapped: false, depthTest: false, depthWrite: false })
+);
+painting.renderOrder = 2;
+scene.add(painting);
+
+new GLTFLoader().load(set, (gltf) => {
+  // the compiled sheet is the substrate; the drawing rides just above it
+  gltf.scene.traverse((o) => {
+    if (!o.isMesh) return;
+    o.material = new THREE.MeshBasicMaterial({ color: 0xf4efe4, toneMapped: false, depthWrite: false });
+    o.renderOrder = -10;
+  });
+  gltf.scene.position.z = -0.6;
+  scene.add(gltf.scene);
+  finish();
+}, undefined, (err) => {
+  document.title = "LOAD FAILED: " + err.message;
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${err.message}</pre>`);
+});
+
+function finish() {
+  renderer.render(scene, camera);
+  const url = renderer.domElement.toDataURL("image/png");
+  const div = document.createElement("div");
+  div.id = "frame"; div.textContent = url;
+  document.body.appendChild(div);
+  const gl = renderer.getContext();
+  const bw = gl.drawingBufferWidth, bh = gl.drawingBufferHeight;
+  const buf = new Uint8Array(bw * bh * 4);
+  gl.readPixels(0, 0, bw, bh, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+  let sum = 0, clip = 0, dark = 0;
+  for (let i = 0; i < buf.length; i += 4) {
+    const lum = (0.2126 * buf[i] + 0.7152 * buf[i + 1] + 0.0722 * buf[i + 2]) / 255;
+    sum += lum;
+    if (buf[i] > 250 && buf[i + 1] > 250 && buf[i + 2] > 250) clip += 1;
+    if (lum < 8 / 255) dark += 1;
+  }
+  const n = bw * bh;
+  document.title = `t=${t} mean:${(sum / n).toFixed(4)} clip:${(clip / n).toFixed(4)} dark:${(dark / n).toFixed(4)}`;
+}
+</script></body></html>

@@ -1,0 +1,5 @@
+# Tablet Sketch Explainer, frame 0. The film is one cream page drawn flat in
+# web/stage.html (pencil, colour blocks, stylus); nothing here is really 3D.
+# Sculta supplies only the sheet, lying in XY and thin on Z, so the set compiles
+# and the exporter has a scene to carry.
+sheet = box(12.8, 7.2, 0.02) | align("z", "center", 0) | mat("paper", color=(0.953, 0.918, 0.859), metallic=0.0, roughness=0.98)

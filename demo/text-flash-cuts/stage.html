@@ -1,0 +1,250 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>html,body{margin:0;background:#000;overflow:hidden}canvas{display:block}</style>
+</head>
+<body>
+<script type="module">
+// ---------------------------------------------------------------------------
+// Text Flash Cuts, frame 0. This style is three flat layers colliding:
+// type as picture, symbolic architecture, and a character in silhouette.
+// It is genuinely two-dimensional, so the frame is painted on Canvas2D at 2x
+// and exported 1:1. No 3D camera, no gradients, no grain. The pipe only
+// declares the picture-plane substrate.
+// ---------------------------------------------------------------------------
+const W = 1280, H = 720, S = 2;
+window.addEventListener("error", (e) => {
+  document.title = "JS ERROR: " + (e.message || e.error);
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${e.message}</pre>`);
+});
+const p = new URLSearchParams(location.search);
+const t = Number(p.get("t") || 0);
+
+// Palette, exactly. Red is a film red, never pure #ff0000.
+const RED   = "#d4162b";
+const BLACK = "#0a0a0c";
+const PAPER = "#f2efe8";
+const GREY  = "#8d8a84";
+const DIM   = "#d8d4cc";
+const CHAR  = "#26262a";
+const SERIF = '"STSong","Noto Serif SC","SimSun",serif';
+const SANS  = '"Source Han Sans SC","Noto Sans SC","Microsoft YaHei",sans-serif';
+const LATIN = 'Georgia,serif';
+
+const cv = document.createElement("canvas");
+cv.width = W * S; cv.height = H * S;
+const g = cv.getContext("2d");
+g.scale(S, S);
+
+function heavyText(str, x, y, px, color, stroke) {
+  g.save();
+  g.font = `900 ${px}px ${SERIF}`;
+  g.fillStyle = color; g.strokeStyle = color;
+  g.lineWidth = stroke; g.lineJoin = "round";
+  g.textAlign = "left"; g.textBaseline = "alphabetic";
+  if (stroke) g.strokeText(str, x, y);
+  g.fillText(str, x, y);
+  g.restore();
+}
+function spaced(str, x, y, px, color, track, font = SANS) {
+  g.save();
+  g.font = `900 ${px}px ${font}`;
+  g.fillStyle = color; g.textBaseline = "alphabetic"; g.textAlign = "left";
+  if ("letterSpacing" in g) g.letterSpacing = track + "px";
+  g.fillText(str, x, y);
+  g.restore();
+}
+
+// ---------------------------------------------------------------------------
+// 1. Field. Everything is hard-edged from here on.
+// ---------------------------------------------------------------------------
+g.fillStyle = BLACK; g.fillRect(0, 0, W, H);
+
+// ---------------------------------------------------------------------------
+// 2. Symbolic architecture: a one-point window tunnel receding to a red door.
+//    Nested rectangles, flat white lines, no props and no texture.
+// ---------------------------------------------------------------------------
+const vx = 232, vy = 172;
+const L = -46, R = 552, T = 8, B = 342;
+// Four wall edges converge on the vanishing point, so the nested frames read
+// as a corridor rather than as concentric rectangles.
+g.strokeStyle = DIM; g.lineWidth = 2.5;
+for (const [cx, cy] of [[L,T],[R,T],[L,B],[R,B]]) {
+  g.beginPath(); g.moveTo(cx, cy); g.lineTo(vx, vy); g.stroke();
+}
+for (let k = 0; k <= 8; k++) {
+  const s = Math.pow(0.75, k);
+  const x0 = vx + (L - vx) * s, x1 = vx + (R - vx) * s;
+  const y0 = vy + (T - vy) * s, y1 = vy + (B - vy) * s;
+  g.strokeStyle = k < 5 ? PAPER : DIM;
+  g.lineWidth = 2.5 + 9 * Math.pow(0.82, k);
+  g.strokeRect(x0, y0, x1 - x0, y1 - y0);
+}
+// the far door is the only red inside the architecture
+const ds = Math.pow(0.75, 8);
+g.fillStyle = RED;
+g.fillRect(vx + (L - vx) * ds + 2, vy + (T - vy) * ds + 2,
+           (R - L) * ds - 4, (B - T) * ds - 4);
+g.fillStyle = BLACK;
+g.fillRect(vx - 2, vy - 2, 5, 74); // a black slit inside the red door
+g.fillStyle = PAPER;
+g.fillRect(vx - 1, vy + 8, 2, 54);
+
+// ---------------------------------------------------------------------------
+// 3. Type as picture: one Mincho glyph, 520 px, bleeding off left and bottom.
+//    It is not centred; it is cropped by two edges on purpose.
+// ---------------------------------------------------------------------------
+heavyText("倾", -118, 842, 700, RED, 6);
+
+// A vertical grey English line in the gap between the glyph and the window.
+g.save();
+g.translate(650, 640); g.rotate(-Math.PI / 2);
+g.font = `italic 600 17px ${LATIN}`; g.fillStyle = GREY; g.textBaseline = "alphabetic";
+if ("letterSpacing" in g) g.letterSpacing = "2px";
+g.fillText("CHAPTER ZERO - THE TILT", 0, 0);
+g.restore();
+
+// ---------------------------------------------------------------------------
+// 4. The lit window: paper white field with a dark grid. It is the doorway
+//    that keeps the black silhouette from disappearing into a black field.
+// ---------------------------------------------------------------------------
+const WX0 = 660, WX1 = 1062, WY0 = 58, WY1 = 720;
+g.fillStyle = PAPER; g.fillRect(WX0, WY0, WX1 - WX0, WY1 - WY0);
+g.fillStyle = RED;   g.fillRect(WX0, WY0, 10, WY1 - WY0);        // rail of light
+g.fillStyle = BLACK; g.fillRect(WX0, WY0 - 8, WX1 - WX0 + 12, 8); // top frame
+g.fillStyle = CHAR;                                              // window grid
+for (const x of [790, 940]) g.fillRect(x, WY0, 5, WY1 - WY0);
+for (const y of [176, 322]) g.fillRect(WX0 + 10, y, WX1 - WX0 - 10, 5);
+
+// ---------------------------------------------------------------------------
+// 5. Character, silhouette state only: back-turned head and shoulder filling
+//    the window. Pivot at the neck; the tilt is the signature.
+// ---------------------------------------------------------------------------
+const NX = 866, NY = 508;
+function headShape() {
+  g.beginPath();
+  g.moveTo(830, 520);
+  g.bezierCurveTo(792, 512, 762, 480, 750, 438);
+  g.bezierCurveTo(736, 392, 744, 338, 772, 300);
+  g.bezierCurveTo(794, 270, 826, 252, 862, 250);
+  g.bezierCurveTo(906, 248, 942, 272, 958, 312);
+  g.bezierCurveTo(974, 352, 972, 402, 954, 442);
+  g.bezierCurveTo(940, 474, 918, 500, 898, 520);
+  g.closePath(); g.fill();
+  // the tied bun and a short tail
+  g.beginPath(); g.arc(762, 292, 42, 0, Math.PI * 2); g.fill();
+  g.beginPath();
+  g.moveTo(742, 300);
+  g.bezierCurveTo(704, 334, 694, 386, 710, 432);
+  g.bezierCurveTo(716, 452, 730, 466, 744, 468);
+  g.bezierCurveTo(726, 436, 728, 390, 750, 358);
+  g.bezierCurveTo(758, 340, 764, 320, 766, 308);
+  g.closePath(); g.fill();
+  // two pointed hair ends at the base, not a smooth blob
+  g.beginPath(); g.moveTo(780, 496); g.lineTo(770, 542); g.lineTo(802, 514); g.closePath(); g.fill();
+  g.beginPath(); g.moveTo(936, 504); g.lineTo(946, 548); g.lineTo(916, 516); g.closePath(); g.fill();
+}
+function headLayer(rot, alpha, accents, dx = 0) {
+  g.save();
+  g.globalAlpha = alpha;
+  g.translate(dx, 0);
+  g.translate(NX, NY); g.rotate(rot); g.translate(-NX, -NY);
+  g.fillStyle = BLACK;
+  headShape();
+  if (accents) {
+    // the only saturated red on the character: a tie at the bun and one earring
+    g.save();
+    g.translate(766, 316); g.rotate(0.62);
+    g.fillStyle = RED; g.fillRect(-9, -17, 18, 34);
+    g.restore();
+    g.fillStyle = RED;
+    g.beginPath(); g.arc(958, 390, 7, 0, Math.PI * 2); g.fill();
+  }
+  g.restore();
+}
+
+// A still frame gets no ghost smear: in motion the 28% head copies read as
+// the whip, but frozen they read as a glow, which this style forbids.
+// shoulders / back: one flat black shape, no line
+g.fillStyle = BLACK;
+g.beginPath();
+g.moveTo(670, 720);
+g.bezierCurveTo(678, 650, 702, 610, 748, 588);
+g.bezierCurveTo(792, 568, 816, 550, 828, 520);
+g.lineTo(902, 520);
+g.bezierCurveTo(916, 552, 940, 570, 980, 588);
+g.bezierCurveTo(1030, 610, 1052, 656, 1058, 720);
+g.closePath(); g.fill();
+
+headLayer(-0.26, 1, true);
+
+// ---------------------------------------------------------------------------
+// 6. The speaker rail: protagonist owns red, so red field + black type.
+//    Vertical held line only; flash cards are not readable in one frame.
+// ---------------------------------------------------------------------------
+const RX = 1074;
+g.fillStyle = RED; g.fillRect(RX, 0, W - RX, H);
+g.fillStyle = BLACK; g.fillRect(RX, 0, 4, H);
+
+// speaker tag: a black plate with the paper glyph, never a centred caption
+g.fillStyle = BLACK; g.fillRect(1100, 46, 46, 46);
+g.save();
+g.font = `900 30px ${SANS}`; g.fillStyle = PAPER;
+g.textAlign = "center"; g.textBaseline = "middle";
+g.fillText("她", 1123, 71);
+g.restore();
+
+// vertical column, 118 px, with the full stop moved to the top-right corner
+const cells = ["别", "回", "头"];
+for (let i = 0; i < cells.length; i++) {
+  g.save();
+  g.font = `900 132px ${SERIF}`; g.fillStyle = BLACK; g.strokeStyle = BLACK;
+  g.lineWidth = 3; g.lineJoin = "round";
+  g.textAlign = "center"; g.textBaseline = "alphabetic";
+  const y = 210 + i * 140;
+  g.strokeText(cells[i], 1180, y);
+  g.fillText(cells[i], 1180, y);
+  g.restore();
+}
+g.fillStyle = BLACK;
+g.beginPath(); g.arc(1228, 536, 16, 0, Math.PI * 2); g.fill();
+
+// English, black on red, about a quarter of the Chinese size
+g.save();
+g.translate(1102, 700); g.rotate(-Math.PI / 2);
+g.font = `italic 600 25px ${LATIN}`; g.fillStyle = BLACK;
+if ("letterSpacing" in g) g.letterSpacing = "1px";
+g.fillText("DO NOT LOOK BACK.", 0, 0);
+g.restore();
+
+// frame counter, small and off in the corner
+g.save();
+g.font = `italic 600 17px ${LATIN}`; g.fillStyle = BLACK;
+g.textAlign = "right"; g.textBaseline = "alphabetic";
+if ("letterSpacing" in g) g.letterSpacing = "1px";
+g.fillText("00 / 30", 1258, 704);
+g.restore();
+
+// ---------------------------------------------------------------------------
+// 7. Export 1:1 and measure the frame from pixels, not opinion.
+// ---------------------------------------------------------------------------
+const out = document.createElement("canvas");
+out.width = W; out.height = H;
+const og = out.getContext("2d", { willReadFrequently: true });
+og.drawImage(cv, 0, 0, W, H);
+const url = out.toDataURL("image/png");
+const div = document.createElement("div");
+div.id = "frame";
+div.textContent = url;
+document.body.appendChild(div);
+
+const id = og.getImageData(0, 0, W, H).data;
+let sum = 0, clip = 0, dark = 0;
+for (let i = 0; i < id.length; i += 4) {
+  const lum = (0.2126 * id[i] + 0.7152 * id[i + 1] + 0.0722 * id[i + 2]) / 255;
+  sum += lum;
+  if (id[i] > 250 && id[i + 1] > 250 && id[i + 2] > 250) clip += 1;
+  if (lum < 8 / 255) dark += 1;
+}
+const n = W * H;
+document.title = `t=${t} mean:${(sum / n).toFixed(4)} clip:${(clip / n).toFixed(4)} dark:${(dark / n).toFixed(4)}`;
+</script></body></html>

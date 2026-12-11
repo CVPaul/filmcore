@@ -1,0 +1,286 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>html,body{margin:0;background:#000;overflow:hidden}canvas{display:block;width:1280px;height:720px}</style>
+<script type="importmap">
+{ "imports": {
+  "three": "/three/build/three.module.js",
+  "three/addons/": "/three/examples/jsm/"
+} }
+</script>
+</head>
+<body><canvas id="c"></canvas>
+<script type="module">
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+
+// ---------------------------------------------------------------------------
+// One-Bit Dither, frame 0. A real 3D pier shown in exactly two inks.
+// Three passes at 960x540:
+//   (1) shade  - ordinary lights and shadow maps into a half-float target
+//   (2) g-buffer - octahedral normal, raw view depth, and a Bayer threshold
+//       computed in OBJECT space, octave chosen from the screen footprint of
+//       that object-space coordinate, so the dots are welded to the surface
+//   (3) 1-bit  - luminance -> gamma -> smoothstep -> compared with threshold;
+//       one-pixel outlines from depth/normal breaks, inverted against the local
+//       tone so a black object against a black sky still gets a paper rim.
+// The result is upscaled 1280x720 with nearest neighbour: no grey ever ships.
+// ---------------------------------------------------------------------------
+const W = 1280, H = 720, IW = 960, IH = 540;
+window.addEventListener("error", (e) => {
+  document.title = "JS ERROR: " + (e.message || e.error);
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${e.message}</pre>`);
+});
+const p = new URLSearchParams(location.search);
+const t = Number(p.get("t") || 0);
+const set = p.get("set") || "/film/sets/demo-one-bit-dither.glb";
+
+const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById("c"), antialias: false, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1);
+renderer.setSize(W, H, false);
+renderer.outputColorSpace = THREE.LinearSRGBColorSpace; // we write ink/paper bytes ourselves
+renderer.toneMapping = THREE.NoToneMapping;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+const scene = new THREE.Scene();
+scene.background = null;               // sky is drawn in the 1-bit pass
+const camera = new THREE.PerspectiveCamera(36, IW / IH, 0.1, 400);
+camera.position.set(0.9, 2.5, 21.0);
+camera.lookAt(-0.6, 5.4, -14);
+
+// One low sun, almost no fill. Shadows are solid ink; lit faces are sparse dots.
+const sunDir = new THREE.Vector3(-0.327, 0.180, -0.928).normalize();
+const key = new THREE.DirectionalLight(0xfff4e2, 11.0);
+key.position.copy(sunDir).multiplyScalar(90).add(new THREE.Vector3(0, 2, -4));
+key.target.position.set(0, 2, -4);
+scene.add(key, key.target);
+key.castShadow = true;
+key.shadow.mapSize.set(2048, 2048);
+key.shadow.camera.near = 1;
+key.shadow.camera.far = 220;
+key.shadow.camera.left = -26; key.shadow.camera.right = 26;
+key.shadow.camera.top = 30; key.shadow.camera.bottom = -30;
+key.shadow.bias = -0.0012;
+key.shadow.normalBias = 0.06;
+const fill = new THREE.HemisphereLight(0x9aa2b0, 0x14161a, 0.30);
+scene.add(fill);
+
+// --- render targets -------------------------------------------------------
+const rtOpts = { type: THREE.HalfFloatType, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, depthBuffer: true, stencilBuffer: false };
+const shadeRT = new THREE.WebGLRenderTarget(IW, IH, rtOpts);
+const gbufRT = new THREE.WebGLRenderTarget(IW, IH, rtOpts);
+const lowRT = new THREE.WebGLRenderTarget(IW, IH, { type: THREE.UnsignedByteType, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, depthBuffer: false });
+
+// --- pass 2: the surface-attached threshold -------------------------------
+const gmat = new THREE.ShaderMaterial({
+  side: THREE.FrontSide,
+  vertexShader: /* glsl */`
+    varying vec3 vP;
+    varying vec3 vN;
+    varying float vD;
+    void main() {
+      vec4 wp = modelMatrix * vec4(position, 1.0);
+      vec4 vp = viewMatrix * wp;
+      vP = position;                 // object space: the dither is welded here
+      vN = normalize(normal);
+      vD = -vp.z;
+      gl_Position = projectionMatrix * vp;
+    }`,
+  fragmentShader: /* glsl */`
+    varying vec3 vP;
+    varying vec3 vN;
+    varying float vD;
+
+    float bayer2(vec2 a) { a = floor(a); return fract(a.x * 0.5 + a.y * a.y * 0.75); }
+    float bayer4(vec2 a) { return bayer2(0.5 * a) * 0.25 + bayer2(a); }
+    float bayer8(vec2 a) { return bayer4(0.5 * a) * 0.25 + bayer2(a); }
+
+    vec2 octWrap(vec2 v) { return (1.0 - abs(v.yx)) * (step(vec2(0.0), v.xy) * 2.0 - 1.0); }
+    vec2 octEncode(vec3 n) {
+      n /= (abs(n.x) + abs(n.y) + abs(n.z));
+      vec2 e = n.xy;
+      if (n.z < 0.0) e = octWrap(e);
+      return e * 0.5 + 0.5;
+    }
+
+    void main() {
+      vec3 n = normalize(vN);
+      vec3 an = abs(n);
+      // project the object-space position onto the two axes of the dominant face
+      vec2 uv = (an.x >= an.y && an.x >= an.z) ? vP.yz
+              : (an.y >= an.z)                  ? vP.xz
+                                                : vP.xy;
+      // one cell should be 1-2 screen pixels: pick the power-of-two octave
+      // under the screen footprint, then blend towards the next octave.
+      vec2 fw = fwidth(uv);
+      float foot = max(max(fw.x, fw.y), 1e-5);
+      float cells = 1.0 / (foot * 1.6);
+      float lc = log2(cells);
+      float f = lc - floor(lc);
+      float o0 = exp2(floor(lc));
+      float thr = mix(bayer8(uv * o0), bayer8(uv * o0 * 2.0), f);
+      gl_FragColor = vec4(octEncode(n), vD, thr);
+    }`
+});
+
+// --- pass 3: threshold to two inks ----------------------------------------
+const postMat = new THREE.ShaderMaterial({
+  uniforms: {
+    tShade: { value: shadeRT.texture },
+    tG: { value: gbufRT.texture },
+    uRes: { value: new THREE.Vector2(IW, IH) },
+    uInk: { value: new THREE.Color(0x16161a) },
+    uPaper: { value: new THREE.Color(0xe9e6d6) },
+    uSunDir: { value: sunDir },
+    uCam: { value: camera.position },
+    uInvVP: { value: new THREE.Matrix4() },
+    uFillA: { value: 0.0 },
+  },
+  vertexShader: /* glsl */`
+    varying vec2 vUv;
+    void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`,
+  fragmentShader: /* glsl */`
+    precision highp float;
+    varying vec2 vUv;
+    uniform sampler2D tShade, tG;
+    uniform vec2 uRes;
+    uniform vec3 uInk, uPaper, uSunDir, uCam;
+    uniform mat4 uInvVP;
+
+    float bayer2(vec2 a) { a = floor(a); return fract(a.x * 0.5 + a.y * a.y * 0.75); }
+    float bayer4(vec2 a) { return bayer2(0.5 * a) * 0.25 + bayer2(a); }
+    float bayer8(vec2 a) { return bayer4(0.5 * a) * 0.25 + bayer2(a); }
+
+    vec2 octWrap(vec2 v) { return (1.0 - abs(v.yx)) * (step(vec2(0.0), v.xy) * 2.0 - 1.0); }
+    vec3 octDecode(vec2 e) {
+      vec3 n = vec3(e * 2.0 - 1.0, 0.0);
+      n.z = 1.0 - abs(n.x) - abs(n.y);
+      if (n.z < 0.0) n.xy = octWrap(n.xy);
+      return normalize(n);
+    }
+
+    void main() {
+      vec4 g = texture2D(tG, vUv);
+      float d = g.b;
+      float tone, thr;
+
+      if (d <= 0.0001) {
+        // sky: infinitely far, so its screen-space dither cannot swim.
+        vec4 c = uInvVP * vec4(vUv * 2.0 - 1.0, 1.0, 1.0);
+        vec3 dir = normalize(c.xyz / c.w - uCam);
+        float sd = max(dot(dir, uSunDir), 0.0);
+        float disc = smoothstep(0.99978, 0.99986, sd);
+        float glow = pow(sd, 80.0) * 0.10 + pow(sd, 900.0) * 0.55;
+        float horizon = exp(-max(dir.y, 0.0) * 6.0);
+        tone = 0.030 + horizon * 0.16 + glow + disc * 1.6;
+        thr = bayer8(gl_FragCoord.xy);
+      } else {
+        vec3 sh = texture2D(tShade, vUv).rgb;
+        tone = dot(sh, vec3(0.2126, 0.7152, 0.0722));
+        thr = g.a;
+      }
+
+      // luminance -> gamma -> smoothstep, then one bit
+      float v = pow(max(tone, 0.0), 1.0 / 2.2);
+      v = smoothstep(0.12, 0.82, v);
+
+      // one-pixel lines at depth and normal breaks
+      float edge = 0.0;
+      if (d > 0.0001) {
+        vec3 n0 = octDecode(g.rg);
+        ivec2 px = ivec2(gl_FragCoord.xy);
+        for (int i = 0; i < 4; i++) {
+          ivec2 o = ivec2(i == 0 ? 1 : i == 1 ? -1 : 0, i == 2 ? 1 : i == 3 ? -1 : 0);
+          ivec2 q = clamp(px + o, ivec2(0), ivec2(uRes) - 1);
+          vec4 g2 = texelFetch(tG, q, 0);
+          if (g2.b <= 0.0001) { edge = 1.0; }
+          else {
+            if (abs(d - g2.b) > 0.045 + d * 0.012) edge = 1.0;
+            if (dot(n0, octDecode(g2.rg)) < 0.94) edge = 1.0;
+          }
+        }
+      }
+      if (edge > 0.0 && v < 0.985) {
+        // ink on light surfaces, paper on dark ones: the rim always flips the tone
+        float bitEdge = step(0.5, v);
+        gl_FragColor = vec4(bitEdge > 0.5 ? uPaper : uInk, 1.0);
+        return;
+      }
+
+      float bit = step(thr, v);
+      gl_FragColor = vec4(mix(uInk, uPaper, bit), 1.0);
+    }`
+});
+
+// nearest-neighbour upscale 960x540 -> 1280x720: the only scaling in the chain
+const upMat = new THREE.ShaderMaterial({
+  uniforms: { tLow: { value: lowRT.texture } },
+  vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`,
+  fragmentShader: `precision highp float; varying vec2 vUv; uniform sampler2D tLow;
+    void main(){ gl_FragColor = texture2D(tLow, vUv); }`
+});
+const postCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+const postScene = new THREE.Scene();
+postScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), postMat));
+const upScene = new THREE.Scene();
+upScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), upMat));
+
+new GLTFLoader().load(set, (gltf) => {
+  gltf.scene.traverse((o) => {
+    if (!o.isMesh) return;
+    o.castShadow = true;
+    // Tall curved drums self-shadow into a dotted moiré at this sun angle.
+    // They still cast onto the deck; they just don't sample their own shadow.
+    o.receiveShadow = !["lbase", "lshaft_lo", "lshaft_hi", "lantern", "cap", "mast"].includes(o.name);
+  });
+  scene.add(gltf.scene);
+
+  // the inverse view-projection gives the sky its view ray
+  camera.updateMatrixWorld();
+  postMat.uniforms.uInvVP.value.multiplyMatrices(camera.matrixWorld, camera.projectionMatrixInverse);
+  postMat.uniforms.uCam.value.copy(camera.position);
+
+  // 1. shade
+  renderer.setRenderTarget(shadeRT);
+  renderer.setClearColor(0x000000, 1);
+  renderer.clear();
+  renderer.render(scene, camera);
+
+  // 2. g-buffer (shadows already in hand, don't re-render them)
+  renderer.shadowMap.autoUpdate = false;
+  scene.overrideMaterial = gmat;
+  renderer.setRenderTarget(gbufRT);
+  renderer.clear();
+  renderer.render(scene, camera);
+  scene.overrideMaterial = null;
+
+  // 3. threshold at 960x540, then nearest upscale
+  renderer.setRenderTarget(lowRT);
+  renderer.render(postScene, postCam);
+  renderer.setRenderTarget(null);
+  renderer.render(upScene, postCam);
+
+  const url = renderer.domElement.toDataURL("image/png");
+  const div = document.createElement("div");
+  div.id = "frame";
+  div.textContent = url;
+  document.body.appendChild(div);
+
+  const gl = renderer.getContext();
+  const bw = gl.drawingBufferWidth, bh = gl.drawingBufferHeight;
+  const buf = new Uint8Array(bw * bh * 4);
+  gl.readPixels(0, 0, bw, bh, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+  let sum = 0, clip = 0, dark = 0;
+  for (let i = 0; i < buf.length; i += 4) {
+    const lum = (0.2126 * buf[i] + 0.7152 * buf[i + 1] + 0.0722 * buf[i + 2]) / 255;
+    sum += lum;
+    if (buf[i] > 250 && buf[i + 1] > 250 && buf[i + 2] > 250) clip += 1;
+    if (lum < 8 / 255) dark += 1;
+  }
+  const n = bw * bh;
+  document.title = `t=${t} mean:${(sum / n).toFixed(4)} clip:${(clip / n).toFixed(4)} dark:${(dark / n).toFixed(4)}`;
+}, undefined, (err) => {
+  document.title = "LOAD FAILED: " + err.message;
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${err.message}</pre>`);
+});
+</script></body></html>

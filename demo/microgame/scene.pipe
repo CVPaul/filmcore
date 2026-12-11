@@ -1,0 +1,8 @@
+# Microgame Frenzy - the home stage, frame 0. Flat toon is two-dimensional
+# material: thick ink outlines, flat fills and one hard shade. Every mark is drawn
+# in web/stage.html on a Canvas 2D layer carried by an orthographic camera; Sculta
+# supplies the physical stage backing and apron those marks sit on.
+# Sculta is Z-up: x is width, y is depth, z is height. A backdrop stands upright
+# facing +Y, so it is thin in y. The exporter rotates it to glTF Y-up.
+backing = box(16, 0.20, 9) | move(0, 0.6, 4.5) | mat("backing", color=(0.165, 0.059, 0.361), metallic=0, roughness=0.92)
+apron = box(16, 1.8, 0.30) | move(0, 0.1, 0.15) | mat("apron", color=(1.0, 0.180, 0.533), metallic=0, roughness=0.92)

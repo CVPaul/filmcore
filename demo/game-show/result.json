@@ -1,0 +1,22 @@
+{
+  "style": "Rhythm Game Show",
+  "zh": "节奏综艺",
+  "category": "电子游戏 Games",
+  "taskId": "e4c62e84",
+  "status": "ok",
+  "costUsd": 1.3564056,
+  "turns": 21,
+  "ms": 143462,
+  "violations": [],
+  "frames": [
+    {
+      "t": 0,
+      "pixels": {
+        "mean": 0.6156,
+        "clip": 0.0015,
+        "dark": 0
+      }
+    }
+  ],
+  "report": "完成。帧在 `out/frames/t0.png`，我看过了。\n\n## 做了什么\n\n- **`film/sets/demo-game-show.pipe`（7 行）**：只为舞台提供背板和地台两个部件。风格是纯二维的，所以没有用三维去硬造角色或道具；需要成百上千个重复元素（条纹、节拍格、音符）都由 Canvas 循环画出，不需要生成脚本。\n- **`web/stage.html`**：整幅画面用 Canvas 2D 画在正交相机铺满的平面上，再用 `CanvasTexture` 贴到 16:9 平面上渲染。\n  - 舞台：橘色 `#FFB870` 底 + 同色系斜条纹，深橘色地台压一道墨线；\n  - 角色：同一套“豆形身体 + 短臂连指手套 + 椭圆眼带高光 + 换嘴型”的玩具构造，靠体色、肚皮补丁、头饰和名字牌区分——PIP（天蓝、黄肚皮、音符、天线）对 MOMO（粉、奶油肚皮、星星、耳机）；\n  - 语法：左边 CALL `HEY!`、右边 ANSWER `HO!`；底部 8 拍 tempo grid 用蓝/粉音符分成前半与后半，第 8 拍有播放头；\n  - 判定词：`PERFECT!` 黄字厚墨描边 + 粉色硬投影，压在粉色/奶油色爆裂星与速度线上；\n  - 边角 UI：ROUND 1 拍手回合卡、SCORE/COMBO 计分板、底部 telop 字幕“跟着节拍，一起拍！”；\n  - 所有深度都是硬偏移阴影，没有渐变、模糊或贴图。\n\n## 验证\n\n```\nnpx sculta eval --scene --out film/sets/demo-game-show.glb film/sets/demo-game-show.pipe\n# OK [12.07ms] parts=2；apron WT=ok，backing WT=ok\n\nMSYS_NO_PATHCONV=1 node engine/render.mjs /film/sets/demo-game-show.glb 0\n# t=0  319412 bytes  1634 ms  mean=0.6156 clip=0.0015 dark=0\n```\n\n`clip=0.15%`（阈值 4%）、`dark=0`，没有过曝或死黑。\n\n## 看图是什么感觉\n\n第一眼是“节目已经开演”：巨大的 `PERFECT!` 从上方砸下来，两个糖果色玩具人一左一右把画面撑开，橘色斜纹背景把整个场子烘得很亮。第二眼顺着 `CALL → ANSWER` 两个气泡读，再落到下方的 8 拍格和播放头，才意识到这是一个固定节拍上的 call-and-response 回合。计分板、回合卡和 4/4 小贴纸提供了综艺节目的“包装感”，但都没有抢过判定词。\n\n## 还有什么不满意\n\n1. **判定词的内层星形改成了奶油色后，黄色字更清楚了，但爆裂星的整体轮廓被奶油区块吃掉一部分**，现在更像一朵花；如果继续做，我会把内层星缩小、让粉色尖角露出更多。\n2. **两个角色的区分主要靠颜色和头饰**，身体轮廓完全相同是风格要求，但没有做出“同一套骨架的不同姿态”更明显的差别；右手的“回应”姿态略含糊，像在挥手而不是接拍。\n3. **脚是简化成两个深色圆角块**，能读成站姿，但不够玩具感；理想情况应该有更清楚的鞋形或重心线。\n4. **右角色的耳机弧形偏大**，在静帧里像一个黄色头箍悬在头顶，耳罩和头的连接关系不够紧。\n5. **第 8 拍的播放头和星星略有挤压**，播放头竖条压住了最后一格左侧，细看有点拥挤。\n6. **字体是系统回退**：拉丁用 Arial Black / Arial Rounded，CJK 用 Microsoft YaHei 900，没有 Fredoka / Noto Sans SC 900 的字形；风格接近，但不是点名的字体。\n7. **静帧无法真正证明“每个点都在节拍上”**，只能靠播放头、音符分布和判定词去暗示；这需要运动和声音才能验证。\n8. 底部字幕离画面下缘较近，做安全边距时会再上移 8–10 px。\n\n只改了 `film/sets/demo-game-show.pipe` 和 `web/stage.html`；`demo-game-show.glb` 是编译产物。没有动 `hall.pipe`、其它 demo 或 `check.mjs`，没有做运动、剪辑和声音。"
+}

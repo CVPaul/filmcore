@@ -1,0 +1,343 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>html,body{margin:0;background:#0B0F15;overflow:hidden}canvas{display:block}</style>
+</head>
+<body><canvas id="c" width="1280" height="720"></canvas>
+<script type="module">
+// ---------------------------------------------------------------------------
+// Mascot Screencast, frame 0. The style is a screen recording of a real dev
+// tool: a hi-res UI floating on a wallpaper, with a low-res square-pixel mascot
+// standing on the top edge of a code line it is reading. It is genuinely 2D, so
+// the frame is rebuilt 1:1 in Canvas2D (no textures, no image assets) at 2x and
+// downsampled once. The pipe declares the same monitor and pixel grid.
+// Screen = p. 1280 px = 60 cm; 1 px = 0.0469 cm. All layout edges are named and
+// the mascot's feet are derived from the added line's top edge, not hand-placed.
+// ---------------------------------------------------------------------------
+const W = 1280, H = 720, S = 2, TAU = Math.PI * 2;
+window.addEventListener("error", (e) => {
+  document.title = "JS ERROR: " + (e.message || e.error);
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${e.message}</pre>`);
+});
+const t = Number(new URLSearchParams(location.search).get("t") || 0);
+
+const cv = document.createElement("canvas");
+cv.width = W * S; cv.height = H * S;
+const g = cv.getContext("2d");
+g.scale(S, S);
+
+// --- palette: the product's dark theme, one accent, one mascot hue ----------
+const WALL_A = "#1A2433", WALL_B = "#0A0E15";
+const WIN = "#161A20", TITLE = "#22272E", SIDEBAR = "#1B2027", GUTTER = "#12161B";
+const TERM = "#0E1217", STATUS = "#1B2733";
+const INK = "#C3CCD9", DIM = "#6B7482", FAINT = "#4A5563", WHITE = "#EEF2F7";
+const ACCENT = "#3B82F6", GREEN = "#3FB950", AMBER = "#D29922", RED = "#F85149";
+const KW = "#C792EA", FN = "#82AAFF", STR = "#A5D6A7", NUM = "#F78C6C", CMT = "#5F6B7A", TYPE = "#FFCB6B";
+const LIME = "#B7F04A", LIME_D = "#7FB52F";
+const SANS = '"Segoe UI","Microsoft YaHei",sans-serif';
+const HAN = '"Microsoft YaHei","Noto Sans SC",sans-serif';
+const MONO = 'Consolas,"Cascadia Mono","JetBrains Mono",monospace';
+
+function rr(x, y, w, h, r) {
+  g.beginPath(); g.roundRect(x, y, w, h, r);
+}
+function fillRR(x, y, w, h, r, fill, stroke) {
+  rr(x, y, w, h, r);
+  if (fill) { g.fillStyle = fill; g.fill(); }
+  if (stroke) { g.strokeStyle = stroke; g.lineWidth = 1; g.stroke(); }
+}
+function label(str, x, y, font, color, align = "left", baseline = "alphabetic") {
+  g.font = font; g.fillStyle = color; g.textAlign = align; g.textBaseline = baseline;
+  g.fillText(str, x, y);
+}
+function glass(x, y, w, h, r, a = 0.08, b = 0.16) {
+  g.save(); g.shadowColor = "rgba(0,0,0,0.35)"; g.shadowBlur = 18; g.shadowOffsetY = 6;
+  fillRR(x, y, w, h, r, `rgba(255,255,255,${a})`);
+  g.restore();
+  fillRR(x, y, w, h, r, null, `rgba(255,255,255,${b})`);
+}
+
+// --- 1. wallpaper: a dark desktop, soft light, vignette, fine grain ---------
+const wall = g.createLinearGradient(0, 0, W, H);
+wall.addColorStop(0, WALL_A); wall.addColorStop(0.55, "#121A26"); wall.addColorStop(1, WALL_B);
+g.fillStyle = wall; g.fillRect(0, 0, W, H);
+let glow = g.createRadialGradient(300, 120, 0, 300, 120, 620);
+glow.addColorStop(0, "rgba(84,138,170,0.22)"); glow.addColorStop(1, "rgba(84,138,170,0)");
+g.fillStyle = glow; g.fillRect(0, 0, W, H);
+glow = g.createRadialGradient(1010, 640, 0, 1010, 640, 520);
+glow.addColorStop(0, "rgba(104,80,160,0.18)"); glow.addColorStop(1, "rgba(104,80,160,0)");
+g.fillStyle = glow; g.fillRect(0, 0, W, H);
+const vig = g.createRadialGradient(640, 340, 260, 640, 360, 820);
+vig.addColorStop(0, "rgba(0,0,0,0)"); vig.addColorStop(1, "rgba(0,0,0,0.42)");
+g.fillStyle = vig; g.fillRect(0, 0, W, H);
+let seed = 20261211;
+const rnd = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296);
+for (let i = 0; i < 2600; i++) {
+  g.fillStyle = rnd() > 0.5 ? "rgba(255,255,255,0.022)" : "rgba(0,0,0,0.05)";
+  g.fillRect(Math.floor(rnd() * W), Math.floor(rnd() * H), 1, 1);
+}
+
+// --- 2. the floating window: soft shadow, 12 px corners ----------------------
+const WX = 96, WY = 64, WW = 1088, WH = 592, RAD = 12;
+g.save();
+g.shadowColor = "rgba(0,0,0,0.62)"; g.shadowBlur = 52; g.shadowOffsetY = 22;
+fillRR(WX, WY, WW, WH, RAD, WIN);
+g.restore();
+fillRR(WX, WY, WW, WH, RAD, null, "rgba(255,255,255,0.09)");
+g.save(); rr(WX, WY, WW, WH, RAD); g.clip();
+
+// title bar 40 px
+g.fillStyle = TITLE; g.fillRect(WX, WY, WW, 40);
+g.fillStyle = "rgba(0,0,0,0.22)"; g.fillRect(WX, WY + 39, WW, 1);
+const lights = ["#FF5F57", "#FEBC2E", "#28C840"];
+lights.forEach((c, i) => {
+  g.fillStyle = c; g.beginPath(); g.arc(WX + 22 + i * 17, WY + 20, 5.5, 0, TAU); g.fill();
+  g.fillStyle = "rgba(0,0,0,0.12)"; g.beginPath(); g.arc(WX + 22 + i * 17, WY + 21, 5.2, 0.2, Math.PI - 0.2); g.fill();
+});
+label("Cadence", WX + 80, WY + 24.5, `600 12px ${SANS}`, "#AEB8C6");
+label("— checkout-flow.test.ts", WX + 138, WY + 24.5, `12px ${SANS}`, "#78838F");
+// branch chip and run control
+fillRR(WX + WW - 268, WY + 9, 78, 22, 6, "rgba(255,255,255,0.05)", "rgba(255,255,255,0.08)");
+g.strokeStyle = "#8B97A6"; g.lineWidth = 1.2;
+g.beginPath(); g.arc(WX + WW - 251, WY + 17, 2.6, 0, TAU); g.stroke();
+g.beginPath(); g.arc(WX + WW - 251, WY + 24, 2.6, 0, TAU); g.stroke();
+g.beginPath(); g.moveTo(WX + WW - 251, WY + 19.6); g.lineTo(WX + WW - 251, WY + 21.4); g.stroke();
+label("main", WX + WW - 244, WY + 24, `11.5px ${SANS}`, "#B9C4D2");
+const RX = WX + WW - 182, RY = WY + 8, RW = 166, RH = 24;
+g.save();
+g.shadowColor = "rgba(59,130,246,0.55)"; g.shadowBlur = 14;
+fillRR(RX, RY, RW, RH, 6, ACCENT);
+g.restore();
+g.fillStyle = "rgba(255,255,255,0.92)";
+g.beginPath(); g.moveTo(RX + 14, RY + 8); g.lineTo(RX + 14, RY + 16); g.lineTo(RX + 20.5, RY + 12); g.closePath(); g.fill();
+label("Run", RX + 28, RY + 16.5, `600 11.5px ${SANS}`, "#F5F9FF");
+label("⌘↵", RX + RW - 14, RY + 16.5, `11.5px ${SANS}`, "rgba(255,255,255,0.72)", "right");
+
+// sidebar 210 px, full body height
+const SX = WX, SY = WY + 40, SW = 210, SH = WH - 40 - 24;
+g.fillStyle = SIDEBAR; g.fillRect(SX, SY, SW, SH);
+g.fillStyle = "rgba(255,255,255,0.05)"; g.fillRect(SX + SW - 1, SY, 1, SH);
+g.font = `600 10px ${SANS}`;
+if ("letterSpacing" in g) g.letterSpacing = "1.4px";
+g.fillStyle = "#6B7482"; g.textAlign = "left"; g.fillText("TESTS", SX + 16, SY + 24);
+if ("letterSpacing" in g) g.letterSpacing = "0px";
+label("4 files", SX + SW - 16, SY + 24, `10px ${SANS}`, "#566070", "right");
+const tests = [
+  ["checkout-flow.test.ts", "13", GREEN], ["cart.test.ts", "8", GREEN],
+  ["coupons.test.ts", "6", AMBER], ["invoice.test.ts", "4", GREEN],
+  ["auth.test.ts", "9", GREEN], ["smoke.test.ts", "3", GREEN],
+];
+tests.forEach(([name, count, dot], i) => {
+  const y = SY + 40 + i * 32;
+  if (i === 0) {
+    g.fillStyle = "rgba(59,130,246,0.14)"; g.fillRect(SX, y, SW, 32);
+    g.fillStyle = ACCENT; g.fillRect(SX, y, 2, 32);
+  }
+  g.fillStyle = dot; g.beginPath(); g.arc(SX + 20, y + 16, 3.4, 0, TAU); g.fill();
+  label(name, SX + 32, y + 20, `11.5px ${SANS}`, i === 0 ? "#DCE4EF" : "#9AA6B4");
+  label(count, SX + SW - 16, y + 20, `10px ${SANS}`, "#5C6774", "right");
+});
+g.fillStyle = "rgba(255,255,255,0.05)"; g.fillRect(SX + 16, SY + 244, SW - 32, 1);
+label("WATCH MODE", SX + 16, SY + 268, `600 9.5px ${SANS}`, "#5C6774");
+fillRR(SX + 104, SY + 257, 34, 16, 8, "rgba(63,185,80,0.16)", "rgba(63,185,80,0.35)");
+label("ON", SX + 121, SY + 268.5, `600 9px ${SANS}`, GREEN, "center");
+label("last run 2s ago", SX + 16, SY + 290, `10px ${SANS}`, "#5C6774");
+label("branch  main*", SX + 16, SH + SY - 16, `10px ${MONO}`, "#5C6774");
+
+// tab bar 32 px over the editor
+const EX = WX + SW, EY = SY, EW = WW - SW;
+g.fillStyle = SIDEBAR; g.fillRect(EX, EY, EW, 32);
+g.fillStyle = "rgba(255,255,255,0.05)"; g.fillRect(EX, EY + 31, EW, 1);
+fillRR(EX, EY, 196, 32, 0, WIN);
+g.fillStyle = ACCENT; g.fillRect(EX, EY, 196, 2);
+label("checkout-flow.test.ts", EX + 18, EY + 21, `11.5px ${SANS}`, "#DCE4EF");
+g.fillStyle = AMBER; g.beginPath(); g.arc(EX + 158, EY + 16, 3, 0, TAU); g.fill();
+label("flow.ts", EX + 214, EY + 21, `11.5px ${SANS}`, "#7B8694");
+
+// editor surface
+const EDY = EY + 32, EDH = 456 - EDY;
+g.fillStyle = WIN; g.fillRect(EX, EDY, EW, EDH);
+g.fillStyle = GUTTER; g.fillRect(EX, EDY, 44, EDH);
+g.fillStyle = "rgba(255,255,255,0.04)"; g.fillRect(EX + 44, EDY, 1, EDH);
+label("TS", EX + 12, EDY + 20, `600 9px ${SANS}`, "#4A5563");
+
+// --- 3. code: the real diff the software is reading --------------------------
+const CODE_X = EX + 58, CODE_TOP = EDY + 28, LH = 22;
+const P = (s) => [s, "#C3CCD9"], K = (s) => [s, KW], F = (s) => [s, FN], S_ = (s) => [s, STR];
+const N_ = (s) => [s, NUM], C = (s) => [s, CMT], T_ = (s) => [s, TYPE], X = (s) => [s, "#9AA7B8"];
+const code = [
+  { s: [K("import"), P(" { "), P("expect"), P(", "), P("test"), P(" } "), K("from"), P(" "), S_('"@cadence/runner"'), P(";")] },
+  { s: [K("import"), P(" { "), P("checkout"), P(" } "), K("from"), P(" "), S_('"../src/checkout"'), P(";")] },
+  { s: [] },
+  { s: [F("test"), X("("), S_('"applies coupon at checkout"'), P(", "), K("async"), P(" () => {")] },
+  { s: [P("  "), K("const"), P(" cart = "), K("await"), P(" checkout."), F("add"), X("("), S_('"sku_1842"'), P(", "), N_("2"), P(");")] },
+  { s: [P("  "), K("const"), P(" priced = "), K("await"), P(" checkout."), F("price"), X("(cart);")] },
+  { s: [] },
+  { s: [P("  "), P("expect"), X("(priced.total)."), F("toBe"), X("("), N_("48.00"), X(");")], kind: "del" },
+  { s: [P("  "), P("expect"), X("(priced.total)."), F("toBe"), X("("), N_("43.20"), X(");   "), C("// SPRING −10%")], kind: "add" },
+  { s: [] },
+  { s: [P("  "), P("expect"), X("(priced.items)."), F("toHaveLength"), X("("), N_("2"), X(");")] },
+  { s: [P("});")] },
+  { s: [] },
+];
+g.font = `13px ${MONO}`;
+const cw = g.measureText("M").width;
+code.forEach((line, i) => {
+  const y = CODE_TOP + i * LH;
+  if (line.kind === "add") { g.fillStyle = "rgba(63,185,80,0.13)"; g.fillRect(EX, y, EW, LH); }
+  if (line.kind === "del") { g.fillStyle = "rgba(248,81,73,0.12)"; g.fillRect(EX, y, EW, LH); }
+  const numCol = line.kind === "add" ? GREEN : line.kind === "del" ? RED : (i === 8 ? "#8B97A6" : FAINT);
+  label(String(i + 1), EX + 38, y + 15, `11px ${MONO}`, numCol, "right");
+  if (line.kind) label(line.kind === "add" ? "+" : "−", EX + 8, y + 15.5, `600 13px ${MONO}`, line.kind === "add" ? GREEN : RED);
+  let x = CODE_X;
+  for (const [txt, col] of line.s) { label(txt, x, y + 15.5, `13px ${MONO}`, col); x += g.measureText(txt).width; }
+  if (i === 8) { g.fillStyle = ACCENT; g.fillRect(x + 1, y + 4, 1.5, 15); }
+});
+// scrollbar thumb
+fillRR(EX + EW - 10, EDY + 12, 5, 118, 2.5, "rgba(255,255,255,0.10)");
+
+// --- 4. terminal: a run in progress, one line changed -----------------------
+const TY = 456;
+g.fillStyle = TERM; g.fillRect(WX, TY, WW, 632 - TY);
+g.fillStyle = "rgba(255,255,255,0.06)"; g.fillRect(WX, TY, WW, 1);
+const tabs = ["TERMINAL", "PROBLEMS 1", "OUTPUT", "DEBUG CONSOLE"];
+let tx = WX + 20;
+tabs.forEach((s, i) => {
+  label(s, tx, TY + 20, `600 9.5px ${SANS}`, i === 0 ? "#E6EDF3" : "#66717F");
+  if (i === 0) { g.fillStyle = "#E6EDF3"; g.fillRect(tx, TY + 27, g.measureText(s).width, 1.5); }
+  tx += g.measureText(s).width + 26;
+});
+label("⌘J", WX + WW - 26, TY + 20, `10px ${MONO}`, "#566070", "right");
+const TL = WX + 20;
+label("$", TL, TY + 52, `12px ${MONO}`, GREEN);
+label("pnpm cadence run checkout-flow --watch", TL + 14, TY + 52, `12px ${MONO}`, "#D7DEE8");
+label("❯", TL, TY + 76, `600 12px ${MONO}`, AMBER);
+label("checkout-flow.test.ts", TL + 18, TY + 76, `600 12px ${MONO}`, "#E6EDF3");
+fillRR(TL + 178, TY + 64, 66, 16, 4, "rgba(210,153,34,0.14)", "rgba(210,153,34,0.35)");
+label("RUNNING", TL + 211, TY + 75, `600 8.5px ${SANS}`, AMBER, "center");
+label("12 / 13", TL + 262, TY + 76, `12px ${MONO}`, "#8B97A6");
+g.strokeStyle = AMBER; g.lineWidth = 1.8; g.lineCap = "round";
+g.beginPath(); g.arc(TL + 320, TY + 72, 5, 0.4, 0.4 + TAU * 0.72); g.stroke();
+const results = [
+  ["✓", "applies coupon at checkout", "12ms", GREEN],
+  ["✓", "rejects expired coupon", "3ms", GREEN],
+  ["✓", "keeps line items unique", "2ms", GREEN],
+];
+results.forEach(([mark, name, ms, col], i) => {
+  const y = TY + 102 + i * 19;
+  label(mark, TL + 4, y, `12px ${MONO}`, col);
+  label(name, TL + 22, y, `12px ${MONO}`, "#B9C4D2");
+  label(ms, TL + 300, y, `11px ${MONO}`, "#66717F", "right");
+});
+label("↳", TL, TY + 166, `12px ${MONO}`, "#66717F");
+label("diff read: 1 line added, 1 removed", TL + 18, TY + 166, `11.5px ${MONO}`, "#66717F");
+
+// --- 5. status bar 24 px ----------------------------------------------------
+const BY = 632;
+g.fillStyle = STATUS; g.fillRect(WX, BY, WW, 24);
+g.fillStyle = "rgba(255,255,255,0.06)"; g.fillRect(WX, BY, WW, 1);
+label("⑂ main*", WX + 16, BY + 16, `10.5px ${SANS}`, "#D5DEE9");
+label("0 errors", WX + 116, BY + 16, `10.5px ${SANS}`, "#93A1B0");
+g.fillStyle = AMBER; g.beginPath(); g.arc(WX + 178, BY + 12, 3, 0, TAU); g.fill();
+label("1 warning", WX + 186, BY + 16, `10.5px ${SANS}`, "#93A1B0");
+label("Cadence 2.4.1", WX + 268, BY + 16, `10.5px ${SANS}`, "#6B7887");
+label("Ln 9, Col 32    Spaces: 2    UTF-8    TypeScript", WX + WW - 16, BY + 16, `10.5px ${SANS}`, "#8E9CAB", "right");
+
+// --- 6. mascot: 16x14 square pixels, feet on the added line's top edge ------
+// Gravity is measured from the layout: the line's top edge, not a guessed y.
+const MASK = [
+  "................",
+  ".....LLLLLL...PP",
+  "...LLLLLLLLLL.PP",
+  "..LLLLLLLLLLLLYY",
+  "..LLWWWLLWWWLLYY",
+  "..LLWKWLLWKWLLYY",
+  "..LLLLLLLLLLLLYY",
+  "..LLLDDDDDDLLLYY",
+  "..LLLLLLLLLLLLYY",
+  "...LLLLLLLLLL.TT",
+  "....LL....LL..TT",
+  "....FF....FF....",
+  "................",
+  "................",
+];
+const MC = { L: LIME, D: LIME_D, F: LIME_D, W: "#FFFFFF", K: "#12200A", Y: "#FFD166", P: "#FF8FA3", T: "#3A2A18" };
+const CELL = 5, MX = 790, MFY = CODE_TOP + 8 * LH; // line index 8 is the added row
+// The mask's last two rows are empty padding; put the last lit row (the feet) on
+// the measured top edge, not the padded bottom of the array.
+const MTY = MFY - 12 * CELL;
+// dust trail, same grid, behind the feet
+[[-18, -4, 3], [-28, 2, 2], [-35, -3, 2]].forEach(([dx, dy, s]) => {
+  g.fillStyle = LIME_D; g.fillRect(MX + dx, MFY + dy, s, s);
+});
+MASK.forEach((row, r) => {
+  for (let c = 0; c < row.length; c++) {
+    const k = row[c];
+    if (k === ".") continue;
+    g.fillStyle = MC[k];
+    g.fillRect(MX + c * CELL, MTY + r * CELL, CELL, CELL);
+  }
+});
+
+// --- 7. cursor: the user, hi-res vector, resting on Run ---------------------
+const CUX = 1086, CUY = 96;
+g.save();
+g.translate(CUX, CUY);
+g.shadowColor = "rgba(0,0,0,0.55)"; g.shadowBlur = 7; g.shadowOffsetY = 2;
+g.beginPath();
+g.moveTo(0, 0); g.lineTo(0, 18); g.lineTo(4.7, 13.8); g.lineTo(7.9, 21);
+g.lineTo(10.6, 19.8); g.lineTo(7.4, 12.7); g.lineTo(13.2, 12.7); g.closePath();
+g.fillStyle = "#FFFFFF"; g.fill();
+g.shadowColor = "transparent";
+g.strokeStyle = "#0B0F15"; g.lineWidth = 1.4; g.lineJoin = "round"; g.stroke();
+g.restore();
+
+// The window clip ends here: overlays live on the wallpaper, above the shadow.
+g.restore();
+
+// --- 8. information layers only: chapter, time tag, key HUD, caption --------
+glass(24, 20, 196, 34, 17);
+g.fillStyle = ACCENT; g.beginPath(); g.arc(44, 37, 3.5, 0, TAU); g.fill();
+label("01", 56, 41.5, `700 12.5px ${SANS}`, "#FFFFFF");
+g.fillStyle = "rgba(255,255,255,0.22)"; g.fillRect(80, 29, 1, 16);
+label("Read the diff", 92, 41.5, `12px ${SANS}`, "#CBD5E1");
+
+glass(1168, 20, 88, 30, 15);
+g.fillStyle = "#DBE4EF";
+g.beginPath(); g.moveTo(1182, 30); g.lineTo(1182, 40); g.lineTo(1188, 35); g.closePath(); g.fill();
+g.beginPath(); g.moveTo(1190, 30); g.lineTo(1190, 40); g.lineTo(1196, 35); g.closePath(); g.fill();
+label("4×", 1204, 40, `600 12px ${MONO}`, "#DBE4EF");
+
+glass(24, 662, 36, 32, 8, 0.10, 0.18);
+glass(64, 662, 36, 32, 8, 0.10, 0.18);
+label("⌘", 42, 684, `15px ${SANS}`, "#EEF2F7", "center");
+label("↵", 82, 684, `15px ${SANS}`, "#EEF2F7", "center");
+label("user", 24, 708, `9px ${SANS}`, "#7C8796");
+
+g.font = `17px ${HAN}`;
+const cap = "它读懂 diff 的方式，是一行一行踩过去。";
+const capW = g.measureText(cap).width + 56;
+const capX = (W - capW) / 2;
+glass(capX, 662, capW, 40, 20, 0.07, 0.14);
+label(cap, W / 2, 688, `17px ${HAN}`, "#EEF2F7", "center");
+
+// --- 9. export 1:1 and measure the real pixels ------------------------------
+const out = document.createElement("canvas");
+out.width = W; out.height = H;
+const og = out.getContext("2d", { willReadFrequently: true });
+og.drawImage(cv, 0, 0, W, H);
+const div = document.createElement("div");
+div.id = "frame";
+div.textContent = out.toDataURL("image/png");
+document.body.appendChild(div);
+
+const id = og.getImageData(0, 0, W, H).data;
+let sum = 0, clipN = 0, darkN = 0;
+for (let i = 0; i < id.length; i += 4) {
+  const lum = (0.2126 * id[i] + 0.7152 * id[i + 1] + 0.0722 * id[i + 2]) / 255;
+  sum += lum;
+  if (id[i] > 250 && id[i + 1] > 250 && id[i + 2] > 250) clipN++;
+  if (lum < 8 / 255) darkN++;
+}
+const npix = W * H;
+document.title = `t=${t} mean:${(sum / npix).toFixed(4)} clip:${(clipN / npix).toFixed(4)} dark:${(darkN / npix).toFixed(4)}`;
+</script></body></html>

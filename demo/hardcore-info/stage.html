@@ -1,0 +1,407 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>html,body{margin:0;background:#F6F5F0;overflow:hidden}canvas{display:block}</style>
+<script type="importmap">
+{ "imports": {
+  "three": "/three/build/three.module.js",
+  "three/addons/": "/three/examples/jsm/"
+} }
+</script>
+</head>
+<body><canvas id="c"></canvas>
+<script type="module">
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+
+// ---------------------------------------------------------------------------
+// Line-Art Cutaway, frame 0. The object is a real, dimensioned 3D model (the
+// pipe compiles to the GLB this file loads). It is drawn as a technical plate:
+// a value pass + a normal pass + a depth buffer, traced by a full-screen shader
+// into three line tiers (silhouette / occlusion / crease) on warm paper.
+// The 2D layer carries the leaders, dimensions and title block, projected from
+// 3D anchors every frame. No textures, no image assets, one accent colour.
+// ---------------------------------------------------------------------------
+const W = 1280, H = 720, SS = 2;
+const p = new URLSearchParams(location.search);
+const t = Number(p.get("t") || 0);
+const set = p.get("set") || "/film/sets/demo-hardcore-info.glb";
+
+window.addEventListener("error", (e) => {
+  document.title = "JS ERROR: " + (e.message || e.error);
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${e.message}</pre>`);
+});
+
+const PAPER = "#F6F5F0", INK = "#141414", GRAPHITE = "#5A5955", ACCENT = "#FF4D1A";
+const SANS = '"IBM Plex Sans","Segoe UI","Helvetica Neue",Arial,sans-serif';
+const MONO = '"IBM Plex Mono","Consolas","SFMono-Regular",monospace';
+const HAN = '"Noto Sans SC","Microsoft YaHei",sans-serif';
+
+THREE.ColorManagement.enabled = false;
+const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById("c"), antialias: false, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1);
+renderer.setSize(W, H, false);
+renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
+renderer.toneMapping = THREE.NoToneMapping;
+renderer.setClearColor(0xF6F5F0, 1);
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(30, W / H, 0.005, 0.5);
+// Sculta +Y is the open front and becomes three.js -Z; +Z is up, becomes +Y.
+camera.position.set(0.089, 0.062, -0.101);
+camera.lookAt(0, 0.011, 0);
+
+const SW = W * SS, SH = H * SS;
+const depthTex = new THREE.DepthTexture(SW, SH);
+depthTex.type = THREE.UnsignedIntType;
+const rtValue = new THREE.WebGLRenderTarget(SW, SH, { type: THREE.UnsignedByteType, depthTexture: depthTex });
+rtValue.texture.colorSpace = THREE.NoColorSpace;
+rtValue.texture.minFilter = rtValue.texture.magFilter = THREE.LinearFilter;
+const rtNormal = new THREE.WebGLRenderTarget(SW, SH, { type: THREE.UnsignedByteType });
+rtNormal.texture.colorSpace = THREE.NoColorSpace;
+rtNormal.texture.minFilter = rtNormal.texture.magFilter = THREE.LinearFilter;
+
+// Part values: light greys give the volume, dense parts are near-graphite.
+const GREY = {
+  shell_floor: 0xDEDCD4, shell_rim: 0xCFCDC6, shell_back: 0xE7E5DE, shell_left: 0xE7E5DE,
+  shell: 0xF4F3EF, pcb: 0xB9B8B2, transformer: 0xC9C8C2, cap: 0x4A4A49,
+  bridge: 0x4A4A49, port: 0xFF4D1A, prong: 0xBCBCB8, fuse: 0xDCDCD8, wire: 0x5A5955,
+};
+function greyFor(name) {
+  const n = String(name || "").toLowerCase();
+  for (const k of ["shell_floor", "shell_rim", "shell_back", "shell_left", "transformer", "shell", "prong", "fuse", "bridge", "cap", "port", "pcb", "wire"]) {
+    if (n.includes(k)) return GREY[k];
+  }
+  return 0xDCDCD8;
+}
+
+const normalMat = new THREE.MeshNormalMaterial();
+
+const quadScene = new THREE.Scene();
+const quadCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), null);
+quad.frustumCulled = false;
+quadScene.add(quad);
+
+const uniforms = {
+  tColor: { value: rtValue.texture },
+  tNormal: { value: rtNormal.texture },
+  tDepth: { value: depthTex },
+  uRes: { value: new THREE.Vector2(SW, SH) },
+  uPaper: { value: new THREE.Vector3(246 / 255, 245 / 255, 240 / 255) },
+  uInk: { value: new THREE.Vector3(20 / 255, 20 / 255, 20 / 255) },
+  uGraphite: { value: new THREE.Vector3(90 / 255, 89 / 255, 85 / 255) },
+  uNear: { value: camera.near },
+  uFar: { value: camera.far },
+};
+
+quad.material = new THREE.ShaderMaterial({
+  uniforms,
+  vertexShader: /* glsl */`
+    varying vec2 vUv;
+    void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }
+  `,
+  fragmentShader: /* glsl */`
+    precision highp float;
+    varying vec2 vUv;
+    uniform sampler2D tColor, tNormal, tDepth;
+    uniform vec2 uRes;
+    uniform vec3 uPaper, uInk, uGraphite;
+    uniform float uNear, uFar;
+
+    float linDepth(float d){
+      float z = d * 2.0 - 1.0;
+      return (2.0 * uNear * uFar) / (uFar + uNear - z * (uFar - uNear));
+    }
+    vec3 nrm(vec2 uv){ return normalize(texture2D(tNormal, uv).xyz * 2.0 - 1.0); }
+    float dep(vec2 uv){ return linDepth(texture2D(tDepth, uv).x); }
+
+    void main(){
+      vec2 px = vUv * uRes;
+      vec2 tex = 1.0 / uRes;
+      float d0 = dep(vUv);
+      float bg0 = step(0.9995, texture2D(tDepth, vUv).x);
+      vec3 albedo = texture2D(tColor, vUv).rgb;
+      float lum = dot(albedo, vec3(0.299, 0.587, 0.114));
+      vec3 nr = nrm(vUv);
+      vec3 ld = normalize(vec3(-0.32, 0.62, 0.72));
+      float lam = max(dot(nr, ld), 0.0);
+      // One soft directional term, plus a very quiet plane lift: no drama.
+      float shade = 0.74 + 0.32 * (0.55 + 0.45 * lam);
+      vec3 shadeCol = albedo * shade;
+
+      // ---- edge tiers, widths in screen pixels (2x supersampled here) ----
+      float sil = 0.0, occ = 0.0, crease = 0.0;
+      vec2 dirs[8];
+      dirs[0]=vec2(1,0); dirs[1]=vec2(-1,0); dirs[2]=vec2(0,1); dirs[3]=vec2(0,-1);
+      dirs[4]=vec2(0.707,0.707); dirs[5]=vec2(-0.707,0.707); dirs[6]=vec2(0.707,-0.707); dirs[7]=vec2(-0.707,-0.707);
+      for (int i = 0; i < 8; i++){
+        // silhouette: 2.7 px total -> radius 2.7 supersampled pixels
+        vec2 o = dirs[i] * tex * 3.1;
+        float bgN = step(0.9995, texture2D(tDepth, vUv + o).x);
+        sil = max(sil, abs(bg0 - bgN));
+        // occlusion: large relative depth jump, 1.7 px total
+        vec2 o2 = dirs[i] * tex * 1.9;
+        float dN = dep(vUv + o2);
+        float bg2 = step(0.9995, texture2D(tDepth, vUv + o2).x);
+        occ = max(occ, (1.0 - bg0) * (1.0 - bg2) * step(0.012, abs(d0 - dN) / max(d0, 0.001)));
+        // crease: normal break, 1.0 px total
+        vec2 o3 = dirs[i] * tex * 1.0;
+        float dotN = dot(nr, nrm(vUv + o3));
+        crease = max(crease, (1.0 - bg0) * step(0.995, bg2) * step(dotN, 0.80));
+      }
+
+      // ---- paper: warm white, 40 px grid, crosses every 200 px ----
+      float gx = abs(fract(px.x / 80.0 + 0.5) - 0.5) * 80.0;
+      float gy = abs(fract(px.y / 80.0 + 0.5) - 0.5) * 80.0;
+      float grid = 1.0 - smoothstep(0.45, 1.45, min(gx, gy));
+      vec2 cr = abs(fract(px / 400.0 + 0.5) - 0.5) * 400.0;
+      float cross = (1.0 - smoothstep(0.5, 1.2, cr.x)) * step(cr.y, 6.0)
+                  + (1.0 - smoothstep(0.5, 1.2, cr.y)) * step(cr.x, 6.0);
+      cross = clamp(cross, 0.0, 1.0);
+      vec3 paper = uPaper * (0.992 + 0.012 * fract(sin(dot(floor(px), vec2(12.9898,78.233))) * 43758.5453));
+      paper = mix(paper, uInk, grid * 0.050 * bg0);
+      paper = mix(paper, uInk, cross * 0.085 * bg0);
+
+      vec3 col = mix(paper, shadeCol, 1.0 - bg0);
+      // Lines: ink for silhouette, slightly softer ink for occlusion, graphite for creases.
+      float darkPart = 1.0 - smoothstep(0.16, 0.34, lum);
+      vec3 creaseInk = mix(uGraphite, uPaper, darkPart * 0.55);
+      col = mix(col, uGraphite, crease * 0.62);
+      col = mix(col, uInk, occ * 0.92);
+      col = mix(col, uInk, sil);
+      col = mix(col, creaseInk, crease * 0.30);
+      gl_FragColor = vec4(col, 1.0);
+    }
+  `,
+});
+
+// ---------- load the model, split materials into value and normal passes ----------
+function applyValue(mat) {
+  const m = new THREE.MeshBasicMaterial({ color: greyFor(mat.name), side: THREE.DoubleSide });
+  m.name = mat.name;
+  return m;
+}
+function prep(sceneRoot) {
+  sceneRoot.traverse((o) => {
+    if (!o.isMesh) return;
+    const mats = Array.isArray(o.material) ? o.material : [o.material];
+    o.userData.wasArray = Array.isArray(o.material);
+    o.userData.valueMat = mats.map(applyValue);
+    o.userData.normalMat = mats.map(() => normalMat);
+    o.material = o.userData.wasArray ? o.userData.valueMat : o.userData.valueMat[0];
+  });
+  scene.add(sceneRoot);
+}
+
+let loaded = false;
+new GLTFLoader().load(set, (gltf) => {
+  prep(gltf.scene);
+  loaded = true;
+  draw();
+}, undefined, (err) => {
+  document.title = "LOAD FAILED: " + err.message;
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${err.message}</pre>`);
+});
+
+// ---------- 2D plate layer ----------
+const out = document.createElement("canvas");
+out.width = W; out.height = H;
+const g = out.getContext("2d");
+
+// sculta (x,y,z) -> three (x,z,-y) -> screen px
+function proj(x, y, z) {
+  const v = new THREE.Vector3(x, z, -y).project(camera);
+  return [(v.x * 0.5 + 0.5) * W, (1 - (v.y * 0.5 + 0.5)) * H];
+}
+function line(x1, y1, x2, y2, color = INK, w = 1) {
+  g.strokeStyle = color; g.lineWidth = w; g.lineCap = "butt";
+  g.beginPath(); g.moveTo(x1, y1); g.lineTo(x2, y2); g.stroke();
+}
+function dot(x, y, color = INK, r = 2.4) {
+  g.fillStyle = color; g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill();
+}
+function arrow(x, y, ang, color = INK, s = 7) {
+  g.fillStyle = color; g.beginPath();
+  g.moveTo(x, y);
+  g.lineTo(x - Math.cos(ang - 0.34) * s, y - Math.sin(ang - 0.34) * s);
+  g.lineTo(x - Math.cos(ang + 0.34) * s, y - Math.sin(ang + 0.34) * s);
+  g.closePath(); g.fill();
+}
+function label(sx, sy, tx, ty, name, spec, accent = false) {
+  const col = accent ? ACCENT : INK;
+  const gcol = accent ? ACCENT : GRAPHITE;
+  // elbow: dot -> along a straight leader -> short horizontal shelf -> text
+  const dy = ty - sy;
+  line(sx, sy, tx, ty, accent ? ACCENT : GRAPHITE, accent ? 1.6 : 1.1);
+  line(tx, ty, tx + 22, ty, accent ? ACCENT : GRAPHITE, accent ? 1.6 : 1.1);
+  dot(sx, sy, col, 2.6);
+  g.textBaseline = "alphabetic";
+  g.fillStyle = col;
+  g.font = `600 15px ${SANS}`;
+  g.letterSpacing = "1.4px";
+  g.fillText(name.toUpperCase(), tx + 30, ty + 5);
+  g.letterSpacing = "0px";
+  if (spec) {
+    g.fillStyle = gcol;
+    g.font = `11px ${MONO}`;
+    g.fillText(spec, tx + 30, ty + 21);
+  }
+}
+
+function dimension(a, b, offset, text) {
+  // a, b are screen points; the dimension line runs parallel to AB, offset outward.
+  const dx = b[0] - a[0], dy = b[1] - a[1];
+  const L = Math.hypot(dx, dy) || 1;
+  const nx = -dy / L, ny = dx / L;
+  const A = [a[0] + nx * offset, a[1] + ny * offset];
+  const B = [b[0] + nx * offset, b[1] + ny * offset];
+  g.setLineDash([]);
+  line(a[0], a[1], A[0] + nx * 8, A[1] + ny * 8, GRAPHITE, 0.9);
+  line(b[0], b[1], B[0] + nx * 8, B[1] + ny * 8, GRAPHITE, 0.9);
+  line(A[0], A[1], B[0], B[1], INK, 1.1);
+  const ang = Math.atan2(dy, dx);
+  arrow(A[0], A[1], ang + Math.PI, INK, 7);
+  arrow(B[0], B[1], ang, INK, 7);
+  const mx = (A[0] + B[0]) / 2, my = (A[1] + B[1]) / 2;
+  g.font = `600 15px ${MONO}`;
+  const tw = g.measureText(text).width + 12;
+  const tx = mx + nx * 17, ty = my + ny * 17;
+  g.fillStyle = PAPER; g.fillRect(tx - tw / 2, ty - 9, tw, 18);
+  g.fillStyle = INK;
+  g.textAlign = "center"; g.textBaseline = "middle";
+  g.fillText(text, tx, ty);
+  g.textAlign = "left"; g.textBaseline = "alphabetic";
+}
+
+function drawOverlay() {
+  g.clearRect(0, 0, W, H);
+  g.drawImage(renderer.domElement, 0, 0, W, H);
+  g.lineCap = "round"; g.lineJoin = "round";
+
+  // ---- header ----
+  g.fillStyle = GRAPHITE;
+  g.font = `12px ${MONO}`;
+  g.letterSpacing = "2.2px";
+  g.fillText("TEARDOWN 01 · NANO CHARGER", 64, 62);
+  g.letterSpacing = "0px";
+  g.fillStyle = INK;
+  g.font = `600 43px ${SANS}`;
+  g.letterSpacing = "0.6px";
+  g.fillText("30 W GaN WALL CHARGER", 62, 108);
+  g.letterSpacing = "0px";
+  g.fillStyle = GRAPHITE;
+  g.font = `13px ${MONO}`;
+  g.fillText("SECTION A–A  ·  CUTAWAY  ·  REAL SIZE 31 × 31 × 32 mm", 64, 132);
+  line(64, 146, 424, 146, INK, 1.4);
+
+  // ---- labels ----
+  const l1 = proj(0.012, -0.006, 0.0314);
+  label(l1[0], l1[1], 748, 190, "Polycarbonate shell", "1.2 mm · UL94 V-0");
+  const l2 = proj(-0.0055, 0.0053, 0.020);
+  label(l2[0], l2[1], 168, 280, "Planar transformer", "100 kHz · 30 W");
+  const l3 = proj(0.0095, 0.0092, 0.014);
+  label(l3[0], l3[1], 858, 344, "Output capacitor", "470 µF · 16 V");
+  const l4 = proj(-0.0095, 0.0032, 0.009);
+  label(l4[0], l4[1], 148, 430, "Bridge rectifier", "GBU4J · 4 A");
+  const l5 = proj(0.000, 0.0150, 0.0055);
+  label(l5[0], l5[1], 860, 468, "USB-C receptacle", "5–20 V · 3 A out", true);
+  const l6 = proj(-0.0095, -0.003, 0.023);
+  label(l6[0], l6[1], 126, 356, "Fuse + input stage", "2 A · 250 V");
+
+  // ---- dimensions ----
+  const wA = proj(0.0155, 0.0155, 0);
+  const wB = proj(-0.0155, 0.0155, 0);
+  dimension(wA, wB, 54, "31.0 mm");
+
+  // ---- accent: the one path the film explains (input -> conversion -> output) ----
+  const path = [
+    [-0.006, -0.012, 0.024], [-0.0105, -0.004, 0.023], [-0.0105, -0.004, 0.011],
+    [-0.0095, 0.002, 0.009], [-0.006, 0.005, 0.012], [-0.001, 0.006, 0.017],
+    [0.0095, 0.009, 0.012], [0.008, 0.012, 0.007], [0, 0.0148, 0.0055],
+  ].map((q) => proj(q[0], q[1], q[2]));
+  g.setLineDash([]);
+  g.strokeStyle = ACCENT; g.lineWidth = 2.4; g.globalAlpha = 0.95;
+  g.beginPath();
+  path.forEach((q, i) => (i ? g.lineTo(q[0], q[1]) : g.moveTo(q[0], q[1])));
+  g.stroke();
+  g.globalAlpha = 1;
+  for (const q of [path[0], path[path.length - 1]]) dot(q[0], q[1], ACCENT, 3.2);
+  const pe = path[path.length - 1], pp = path[path.length - 2];
+  arrow(pe[0], pe[1], Math.atan2(pe[1] - pp[1], pe[0] - pp[0]), ACCENT, 9);
+
+  // ---- title block ----
+  const bx = 912, by = 548, bw = 304, bh = 128;
+  g.fillStyle = PAPER; g.strokeStyle = INK; g.lineWidth = 1.4;
+  g.fillRect(bx, by, bw, bh); g.strokeRect(bx, by, bw, bh);
+  g.font = `600 11px ${MONO}`; g.fillStyle = INK;
+  g.fillText("PROJECT", bx + 12, by + 20);
+  g.font = `600 15px ${SANS}`; g.fillText("NANO CHARGER / 30 W", bx + 12, by + 40);
+  line(bx + 12, by + 50, bx + bw - 12, by + 50, GRAPHITE, 0.8);
+  g.font = `10px ${MONO}`; g.fillStyle = GRAPHITE;
+  g.fillText("SECTION", bx + 12, by + 68); g.fillText("SCALE", bx + 12, by + 86);
+  g.fillText("UNITS", bx + 12, by + 104); g.fillText("SHEET", bx + 12, by + 122);
+  g.fillStyle = INK; g.font = `600 11px ${MONO}`;
+  g.fillText("A–A", bx + 84, by + 68); g.fillText("2 : 1", bx + 84, by + 86);
+  g.fillText("mm", bx + 84, by + 104); g.fillText("01 / 01", bx + 84, by + 122);
+  g.fillStyle = GRAPHITE; g.font = `10px ${MONO}`;
+  g.fillText("FRAME 0.0 s", bx + 196, by + 68);
+  g.fillText("DWG FC-0031", bx + 196, by + 86);
+  g.fillText("REV 0", bx + 196, by + 104);
+  line(bx + 184, by + 58, bx + 184, by + 118, GRAPHITE, 0.6);
+
+  // ---- subtitle: paper plate, thin ink rule, Chinese at 34 px ----
+  const sx = 52, sy = 596, sw = 496, sh = 88;
+  g.fillStyle = PAPER; g.fillRect(sx, sy, sw, sh);
+  g.strokeStyle = INK; g.lineWidth = 3;
+  g.beginPath(); g.moveTo(sx, sy + 6); g.lineTo(sx, sy + sh - 6); g.stroke();
+  g.fillStyle = INK;
+  g.font = `600 34px ${HAN}`;
+  g.fillText("电，从 220 V 到 5 V。", sx + 18, sy + 46);
+  g.fillStyle = GRAPHITE;
+  g.font = `12px ${MONO}`;
+  g.letterSpacing = "0.8px";
+  g.fillText("It crosses four stages on one board.", sx + 20, sy + 70);
+  g.letterSpacing = "0px";
+}
+
+function draw() {
+  if (!loaded) return;
+  // value pass
+  scene.traverse((o) => { if (o.isMesh) o.material = o.userData.wasArray ? o.userData.valueMat : o.userData.valueMat[0]; });
+  renderer.setRenderTarget(rtValue);
+  renderer.setClearColor(0xF6F5F0, 1);
+  renderer.clear();
+  renderer.render(scene, camera);
+  // normal pass
+  scene.traverse((o) => { if (o.isMesh) o.material = o.userData.normalMat[0]; });
+  renderer.setRenderTarget(rtNormal);
+  renderer.setClearColor(0x8080ff, 1);
+  renderer.clear();
+  renderer.render(scene, camera);
+  renderer.setRenderTarget(null);
+  renderer.setClearColor(0xF6F5F0, 1);
+  quad.material.uniforms.tColor.value = rtValue.texture;
+  quad.material.uniforms.tNormal.value = rtNormal.texture;
+  quad.material.uniforms.tDepth.value = depthTex;
+  renderer.render(quadScene, quadCam);
+
+  drawOverlay();
+
+  const url = out.toDataURL("image/png");
+  const div = document.createElement("div");
+  div.id = "frame";
+  div.textContent = url;
+  document.body.appendChild(div);
+
+  const img = g.getImageData(0, 0, W, H).data;
+  let sum = 0, clip = 0, dark = 0;
+  for (let i = 0; i < img.length; i += 4) {
+    const l = (0.2126 * img[i] + 0.7152 * img[i + 1] + 0.0722 * img[i + 2]) / 255;
+    sum += l;
+    if (img[i] > 250 && img[i + 1] > 250 && img[i + 2] > 250) clip++;
+    if (l < 8 / 255) dark++;
+  }
+  const n = W * H;
+  document.title = `t=${t} mean:${(sum / n).toFixed(4)} clip:${(clip / n).toFixed(4)} dark:${(dark / n).toFixed(4)}`;
+}
+</script></body></html>
