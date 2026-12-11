@@ -129,7 +129,13 @@ for (const style of queue) {
     console.log(`\nbudget reached ($${state.spent.toFixed(2)} / $${budget}) - stopping cleanly`);
     break;
   }
-  const doc = await readFile(join(ROOT, "demo", "styles", `${style.folder}.md`), "utf-8");
+  const styleFile = join(ROOT, "demo", "styles", `${style.folder}.md`);
+  if (!existsSync(styleFile)) {
+    console.log(`\nmissing style brief for ${style.folder} - run: node scripts/fetch-styles.mjs`);
+    console.log("the briefs are CC-BY-NC-4.0 material and are not in this repository (see demo/NOTICE.md)");
+    break;
+  }
+  const doc = await readFile(styleFile, "utf-8");
   // Every demo starts from the same stage, otherwise demo 47 inherits demo 46's lighting.
   await copyFile(TEMPLATE, join(ROOT, "web", "stage.html"));
 
