@@ -1,5 +1,0 @@
-- insert:
-    - id: dailies
-      name: dailies
-      config:
-        root: "C:/Users/xqli/WorkSpace/dailies"

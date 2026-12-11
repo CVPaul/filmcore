@@ -1,1 +1,17 @@
-{"name":"dailies","private":true,"type":"module","version":"0.0.1","dependencies":{"sculta-3d":"^0.4.6","three":"^0.187.0"}}
+{
+  "name": "@xqli02/dailies",
+  "version": "0.0.2",
+  "private": false,
+  "type": "module",
+  "main": "index.js",
+  "exports": { ".": "./index.js", "./package.json": "./package.json" },
+  "files": ["index.js", "cordis.patch.yml", "engine", "web", "film/sets", "README.md"],
+  "description": "A DSH plugin that renders film frames from code-built sets: Sculta geometry, three.js lighting, deterministic PNGs.",
+  "keywords": ["dsh-plugin", "film", "threejs", "three", "webgl", "deterministic-rendering"],
+  "dependencies": {
+    "sculta-3d": "^0.4.6",
+    "three": "^0.187.0"
+  },
+  "dsh": { "bundle": { "patch": "./cordis.patch.yml" } },
+  "license": "MIT"
+}

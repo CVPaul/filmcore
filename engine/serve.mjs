@@ -2,8 +2,24 @@
 // Serves web/ at /, node_modules/ at /node_modules/, film/ at /film/.
 import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
-import { extname, join, normalize } from "node:path";
+import { existsSync } from "node:fs";
+import { dirname, extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
+
+const require = createRequire(import.meta.url);
+// pnpm may nest or hoist three, and "three/package.json" is not in its exports map:
+// resolve the entry point, then walk up to the directory that holds build/.
+function threeRoot() {
+  let dir = dirname(require.resolve("three"));
+  for (; ;) {
+    if (existsSync(join(dir, "build", "three.module.js"))) return dir;
+    const up = dirname(dir);
+    if (up === dir) throw new Error("dailies: cannot locate the three package");
+    dir = up;
+  }
+}
+const THREE_DIR = threeRoot();
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const TYPES = {
@@ -20,7 +36,8 @@ export function listen(port = 0) {
     const url = new URL(req.url, "http://x");
     // no traversal: normalize, then drop any leading ../
     const rel = normalize(decodeURIComponent(url.pathname)).replace(/^([/\\])+/, "");
-    const file = join(ROOT, rel);
+    // normalize() turns / into \ on Windows, so match either separator.
+    const file = /^three[\\/]/.test(rel) ? join(THREE_DIR, rel.slice(6)) : join(ROOT, rel);
     try {
       const body = await readFile(file);
       res.writeHead(200, {

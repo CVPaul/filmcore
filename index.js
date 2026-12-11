@@ -12,11 +12,30 @@
 
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { join, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+
+// Resolve the package itself: engine/, web/ and a starter set ship beside this file.
+const SELF = fileURLToPath(new URL(".", import.meta.url)).replace(/[\\/]$/, "");
 
 export const name = "dailies";
 export const inject = ["tools"];
 
+
+/** Find a dependency's bin shim, wherever the package manager put it. */
+function findBin(root, name) {
+  const names = [name + ".cmd", name + ".exe", name];
+  let dir = root;
+  for (; ;) {
+    for (const candidate of names) {
+      const file = join(dir, "node_modules", ".bin", candidate);
+      if (existsSync(file)) return file;
+    }
+    const up = dirname(dir);
+    if (up === dir) return null;
+    dir = up;
+  }
+}
 const PASS = { schema: { type: "object" }, render: (args, value) => value };
 
 function run(root, argv, timeout = 180_000) {
@@ -34,7 +53,7 @@ function run(root, argv, timeout = 180_000) {
 }
 
 export function apply(ctx, config = {}) {
-  const root = config.root || process.cwd();
+  const root = config.root || SELF;
   const engine = join(root, "engine", "render.mjs");
 
   ctx.tools.register({
@@ -82,9 +101,12 @@ export function apply(ctx, config = {}) {
     async execute(args) {
       const file = join(root, "film", "sets", `${args.name}.pipe`);
       const { writeFileSync } = await import("node:fs");
+      // The .bin shim is not inside this package when pnpm hoists it to the profile root.
+      const bin = findBin(root, "sculta-3d");
+      if (!bin) throw new Error("dailies: sculta-3d is not installed next to this package");
       writeFileSync(file, args.pipe, "utf-8");
       const stdout = run(root, [
-        join(root, "node_modules", ".bin", "sculta-3d.cmd"), "eval", "--scene",
+        bin, "eval", "--scene",
         "--out", join(root, "film", "sets", `${args.name}.glb`),
         "--render", join(root, "out", `${args.name}-preview.png`),
         "--view", "iso", "--size", "900", file,
