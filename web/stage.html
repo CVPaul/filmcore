@@ -25,7 +25,7 @@ renderer.setSize(W, H, false);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.7;
+renderer.toneMappingExposure = 1.05;
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 
 const scene = new THREE.Scene();
@@ -36,19 +36,20 @@ scene.fog = new THREE.FogExp2(0x05060a, 0.035);
 // the difference between "brass ring" and "black ring".
 const pmrem = new THREE.PMREMGenerator(renderer);
 scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environmentIntensity = 0.35;
 
 const camera = new THREE.PerspectiveCamera(32, W / H, 0.1, 200);
 
 // A slow dolly: the shot is the move, not the object.
-const z = 9.5 - t * 0.55;
+const z = 13.0 - t * 0.55;
 const y = 2.2 + t * 0.06;
 camera.position.set(Math.sin(t * 0.05) * 0.6, y, z);
-camera.lookAt(0, 3.2, 0);
+camera.lookAt(0, 2.9, 0);
 
 // Cold ambient fill, one warm key from behind the monolith, one cool rim from camera-left.
 scene.add(new THREE.HemisphereLight(0x3b4a63, 0x141018, 0.9));
 
-const key = new THREE.DirectionalLight(0xffb070, 3.2);
+const key = new THREE.DirectionalLight(0xffb070, 1.9);
 key.position.set(2.5, 7.5, -5.5);
 key.castShadow = true;
 key.shadow.mapSize.set(1024, 1024);
@@ -59,11 +60,11 @@ key.shadow.camera.top = 12; key.shadow.camera.bottom = -12;
 key.shadow.bias = -0.0012;
 scene.add(key);
 
-const rim = new THREE.DirectionalLight(0x6fa8ff, 1.5);
+const rim = new THREE.DirectionalLight(0x6fa8ff, 1.1);
 rim.position.set(-6, 4, 6);
 scene.add(rim);
 
-const bounce = new THREE.PointLight(0xff7a3c, 18, 22, 2);
+const bounce = new THREE.PointLight(0xff7a3c, 5, 18, 2);
 bounce.position.set(0, 1.4, 3.2);
 scene.add(bounce);
 
@@ -71,7 +72,7 @@ new GLTFLoader().load(set, (gltf) => {
   const stage = gltf.scene;
   // Sculta exports Z-up, three.js is Y-up. Without this the floor stands up as a wall
   // and fills the frame with one flat surface - a bug no error message reports.
-  stage.rotation.x = Math.PI / 2;
+  stage.rotation.x = 0; // Sculta exports glTF Y-up: the set is already oriented.
   stage.traverse((o) => {
     if (!o.isMesh) return;
     o.castShadow = true;
