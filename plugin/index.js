@@ -1,0 +1,95 @@
+/**
+ * dailies — a DSH plugin, not an MCP server.
+ *
+ * The point of a plugin here is the loop, not the packaging: rendering a frame is a
+ * two-second round trip, and a tool call is cheaper than shelling out. Everything
+ * real lives in the repository (engine/, web/, film/); this is a thin door onto it.
+ *
+ * No imports from @deepseek-ai packages on purpose. A profile plugin cannot resolve
+ * them (the profile's node_modules has no @deepseek-ai), and `defineTool` only
+ * converts parameters and validates — so the registered object is built literally.
+ */
+
+import { spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+
+export const name = "dailies";
+export const inject = ["tools"];
+
+const PASS = { schema: { type: "object" }, render: (args, value) => value };
+
+function run(root, argv, timeout = 180_000) {
+  const res = spawnSync(process.execPath, argv, {
+    cwd: root,
+    encoding: "utf-8",
+    timeout,
+    windowsHide: true,
+  });
+  if (res.error) throw new Error(`dailies: ${res.error.message}`);
+  if (res.status !== 0) {
+    throw new Error(`dailies: ${argv[0]} exited ${res.status}\n${(res.stderr || res.stdout || "").slice(-2000)}`);
+  }
+  return res.stdout || "";
+}
+
+export function apply(ctx, config = {}) {
+  const root = config.root || process.cwd();
+  const engine = join(root, "engine", "render.mjs");
+
+  ctx.tools.register({
+    name: "dailies_frame",
+    description:
+      "Render frames of a code-built set with headless Chrome at the given times (seconds), " +
+      "writing PNGs under out/frames/. Deterministic: the same time always yields the same frame.",
+    parameters: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        times: {
+          type: "array",
+          items: { type: "number" },
+          description: "Times in seconds to render, e.g. [0, 1.5, 3].",
+        },
+        set: { type: "string", description: "Set path under film/sets, default hall.glb." },
+      },
+      required: ["times"],
+    },
+    output: PASS,
+    async execute(args) {
+      if (!existsSync(engine)) throw new Error(`dailies: no engine at ${engine}`);
+      const set = args.set || "hall.glb";
+      const stdout = run(root, [engine, `/film/sets/${set}`, args.times.join(",")]);
+      return { frames: stdout.trim().split("\n").filter(Boolean) };
+    },
+  });
+
+  ctx.tools.register({
+    name: "dailies_set",
+    description:
+      "Compile a Sculta pipe script into a .glb set (and a technical preview), so the set can be " +
+      "modelled in code instead of by hand. Writes film/sets/<name>.pipe and .glb.",
+    parameters: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        name: { type: "string", description: "Set name without extension." },
+        pipe: { type: "string", description: "Sculta pipe source." },
+      },
+      required: ["name", "pipe"],
+    },
+    output: PASS,
+    async execute(args) {
+      const file = join(root, "film", "sets", `${args.name}.pipe`);
+      const { writeFileSync } = await import("node:fs");
+      writeFileSync(file, args.pipe, "utf-8");
+      const stdout = run(root, [
+        join(root, "node_modules", ".bin", "sculta-3d.cmd"), "eval", "--scene",
+        "--out", join(root, "film", "sets", `${args.name}.glb`),
+        "--render", join(root, "out", `${args.name}-preview.png`),
+        "--view", "iso", "--size", "900", file,
+      ]);
+      return { set: `${args.name}.glb`, log: stdout.trim().split("\n").slice(0, 6) };
+    },
+  });
+}

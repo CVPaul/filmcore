@@ -1,0 +1,62 @@
+// Render frames. One headless Chrome per frame, one frame per process: the browser
+// keeps no state between them, so frame 400 cannot differ from frame 400 re-run.
+import { spawn } from "node:child_process";
+import { writeFile, mkdir } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { listen } from "./serve.mjs";
+
+const ROOT = fileURLToPath(new URL("..", import.meta.url));
+const CHROME = [
+  "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+  "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+].find(existsSync);
+
+function chrome(args) {
+  return new Promise((resolve) => {
+    const child = spawn(CHROME, args, { windowsHide: true });
+    let out = "", err = "";
+    child.stdout.on("data", (d) => (out += d));
+    child.stderr.on("data", (d) => (err += d));
+    child.on("close", (code) => resolve({ code, out, err }));
+  });
+}
+
+/** Render one frame at time t, returning PNG bytes. */
+export async function frame(port, t, set, size = [1280, 720]) {
+  const url = `http://127.0.0.1:${port}/web/stage.html?t=${t}&set=${encodeURIComponent(set)}`;
+  const profile = join(process.env.TEMP || "/tmp", `dailies-${process.pid}-${Math.random().toString(36).slice(2, 8)}`);
+  const { out } = await chrome([
+    "--headless=new", "--no-first-run", "--disable-extensions", "--hide-scrollbars",
+    "--use-angle=default", "--enable-unsafe-swiftshader",
+    `--user-data-dir=${profile}`,
+    `--window-size=${size[0]},${size[1]}`,
+    "--virtual-time-budget=20000",
+    "--dump-dom", url,
+  ]);
+  const m = /<div id="frame">data:image\/png;base64,([A-Za-z0-9+/=]+)<\/div>/.exec(out);
+  const fail = /<title>LOAD FAILED: ([^<]*)<\/title>/.exec(out);
+  if (fail) throw new Error(`stage failed: ${fail[1]}`);
+  if (!m) throw new Error(`no frame in DOM (title: ${(/<title>([^<]*)<\/title>/.exec(out) || [])[1]})`);
+  return Buffer.from(m[1], "base64");
+}
+
+if (process.argv[1] && process.argv[1].endsWith("render.mjs")) {
+  const set = process.argv[2] || "/film/sets/hall.glb";
+  const times = (process.argv[3] || "0,1.5,3,4.5,6").split(",").map(Number);
+  const { server, port } = await listen(0);
+  const dir = join(ROOT, "out", "frames");
+  await mkdir(dir, { recursive: true });
+  try {
+    for (const t of times) {
+      const started = Date.now();
+      const png = await frame(port, t, set);
+      const file = join(dir, `t${String(t).replace(".", "p")}.png`);
+      await writeFile(file, png);
+      console.log(`t=${t}  ${png.length} bytes  ${Date.now() - started} ms  ${file.replace(ROOT, "")}`);
+    }
+  } finally {
+    server.close();
+  }
+}
