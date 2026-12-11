@@ -36,7 +36,13 @@ function findBin(root, name) {
     dir = up;
   }
 }
-const PASS = { schema: { type: "object" }, render: (args, value) => value };
+// render() must return content blocks, not the raw value: the harness calls .some() on it.
+const PASS = {
+  schema: { type: "object" },
+  render: (args, value) => [
+    { type: "text", text: typeof value === "string" ? value : JSON.stringify(value, null, 2) },
+  ],
+};
 
 function run(root, argv, timeout = 180_000) {
   const res = spawnSync(process.execPath, argv, {
