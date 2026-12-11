@@ -1,0 +1,2 @@
+floor = box(24, 0.3, 24) | mat("stone", color=(0.34,0.33,0.31), metallic=0.0, roughness=0.85) | align("y","center",0)
+mono  = box(1.1, 6.4, 1.1) | mat("basalt", color=(0.16,0.15,0.14), metallic=0.15, roughness=0.35) | align("y","min",0.15) | align("x","center",0) | align("z","center",0)

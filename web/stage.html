@@ -87,8 +87,22 @@ new GLTFLoader().load(set, (gltf) => {
   div.id = "frame";
   div.textContent = url;
   document.body.appendChild(div);
-  const box = new THREE.Box3().setFromObject(stage);
-  document.title = `t=${t} ${W}x${H} ${url.length} box=${box.min.toArray().map(n=>n.toFixed(1))}..${box.max.toArray().map(n=>n.toFixed(1))} cam=${camera.position.toArray().map(n=>n.toFixed(1))}`;
+  // Measure the frame from the drawing buffer, not from opinion: exposure errors are
+  // invisible in code and obvious in pixels. Reported through the title because a
+  // headless Chrome with --dump-dom has no other channel back.
+  const gl = renderer.getContext();
+  const bw = gl.drawingBufferWidth, bh = gl.drawingBufferHeight;
+  const buf = new Uint8Array(bw * bh * 4);
+  gl.readPixels(0, 0, bw, bh, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+  let sum = 0, clip = 0, dark = 0;
+  for (let i = 0; i < buf.length; i += 4) {
+    const lum = (0.2126 * buf[i] + 0.7152 * buf[i + 1] + 0.0722 * buf[i + 2]) / 255;
+    sum += lum;
+    if (buf[i] > 250 && buf[i + 1] > 250 && buf[i + 2] > 250) clip += 1;
+    if (lum < 8 / 255) dark += 1;
+  }
+  const n = bw * bh;
+  document.title = `t=${t} mean:${(sum / n).toFixed(4)} clip:${(clip / n).toFixed(4)} dark:${(dark / n).toFixed(4)}`;
 }, undefined, (err) => {
   document.title = "LOAD FAILED: " + err.message;
   document.body.insertAdjacentHTML("beforeend", `<pre id="err">${err.message}</pre>`);

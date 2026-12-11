@@ -1,9 +1,35 @@
 # Filmcore · 影核
 
-**A film frame renderer for AI agents: model in code, light in code, render to PNG.**
+**A film frame renderer for AI agents that gets better at its own mistakes.**
 No GPU, no video model, no stock footage.
 
-Filmcore is a DSH plugin plus the pipeline it drives. Installing the package installs both.
+Two halves, one loop:
+
+- **The renderer** turns a code-built set into deterministic PNG frames (~2–4 s each).
+- **The service** turns every failure into a check that runs before the next task, so
+  the same bug cannot be shipped twice by two different sessions.
+
+Read [docs/rsi.md](docs/rsi.md) for what the self-improvement actually is — and what it
+deliberately is not.
+
+## As a service
+
+```bash
+npm run service            # http://127.0.0.1:4319
+```
+
+| | |
+|---|---|
+| `POST /tasks` | `{kind, pipe?, set?, times?}` — compile the set, render frames, run every active check |
+| `GET /tasks/:id` | artifacts, pixel statistics, violations |
+| `POST /tasks/:id/feedback` | `{score, verdict, notes}` — the only thing that promotes a lesson to a skill |
+| `GET /skills` | every skill with status, fired, confirmed |
+| `GET /metrics` | first-pass rate per day, mean score, skill candidates |
+
+A task comes back `ok` or `violations`. A violation is not a warning: it is the reason
+the task did not pass, with the skill that would have prevented it and the fix.
+
+## As a DSH plugin
 
 ```bash
 dsh plugin --profile web add @xqli02/filmcore

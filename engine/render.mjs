@@ -37,9 +37,15 @@ export async function frame(port, t, set, size = [1280, 720]) {
   ]);
   const m = /<div id="frame">data:image\/png;base64,([A-Za-z0-9+/=]+)<\/div>/.exec(out);
   const fail = /<title>LOAD FAILED: ([^<]*)<\/title>/.exec(out);
+  const title = (/<title>([^<]*)<\/title>/.exec(out) || [])[1] || "";
   if (fail) throw new Error(`stage failed: ${fail[1]}`);
   if (!m) throw new Error(`no frame in DOM (title: ${(/<title>([^<]*)<\/title>/.exec(out) || [])[1]})`);
-  return Buffer.from(m[1], "base64");
+  const pixels = {
+    mean: Number((/mean:([\d.]+)/.exec(title) || [])[1] ?? NaN),
+    clip: Number((/clip:([\d.]+)/.exec(title) || [])[1] ?? NaN),
+    dark: Number((/dark:([\d.]+)/.exec(title) || [])[1] ?? NaN),
+  };
+  return { png: Buffer.from(m[1], "base64"), pixels, title };
 }
 
 if (process.argv[1] && process.argv[1].endsWith("render.mjs")) {
@@ -51,10 +57,10 @@ if (process.argv[1] && process.argv[1].endsWith("render.mjs")) {
   try {
     for (const t of times) {
       const started = Date.now();
-      const png = await frame(port, t, set);
+      const { png, pixels } = await frame(port, t, set);
       const file = join(dir, `t${String(t).replace(".", "p")}.png`);
       await writeFile(file, png);
-      console.log(`t=${t}  ${png.length} bytes  ${Date.now() - started} ms  ${file.replace(ROOT, "")}`);
+      console.log(`t=${t}  ${png.length} bytes  ${Date.now() - started} ms  mean=${pixels.mean} clip=${pixels.clip} dark=${pixels.dark}  ${file.replace(ROOT, "")}`);
     }
   } finally {
     server.close();

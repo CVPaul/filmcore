@@ -45,7 +45,9 @@ const PASS = {
 };
 
 function run(root, argv, timeout = 180_000) {
-  const res = spawnSync(process.execPath, argv, {
+  const [head, ...rest] = argv;
+  const isShim = /\.(cmd|bat)$/i.test(head);
+  const res = spawnSync(isShim ? (process.env.ComSpec ?? "cmd.exe") : process.execPath, isShim ? ["/c", head, ...rest] : argv, {
     cwd: root,
     encoding: "utf-8",
     timeout,

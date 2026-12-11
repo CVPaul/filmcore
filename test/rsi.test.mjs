@@ -1,0 +1,70 @@
+// These tests fix the behaviour that matters: a check must fire on the real failure and
+// stay quiet on the real fix. Both inputs are taken from set files that actually rendered.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { parseParts, check as thinAxis } from "../skills/thin-axis/check.mjs";
+import { check as exposure } from "../skills/exposure/check.mjs";
+import { check as metalEnv } from "../skills/metal-env/check.mjs";
+import { check as bundleSpecifier } from "../skills/bundle-specifier/check.mjs";
+import { parseSkill, serializeSkill } from "../service/skills.mjs";
+import { metrics } from "../service/store.mjs";
+
+const WALL_LOG = "- floor: V=8 F=6 WT=ok bbox=[-12.00,-0.15,-12.00]..[12.00,0.15,12.00] size=[24.00,0.30,24.00]";
+const FLOOR_LOG = "- floor: V=8 F=6 WT=ok bbox=[-30.00,-30.00,-0.15]..[30.00,30.00,0.15] size=[60.00,60.00,0.30]";
+
+test("parseParts reads real bounding boxes out of the eval log", () => {
+  const [part] = parseParts(FLOOR_LOG);
+  assert.equal(part.name, "floor");
+  assert.deepEqual(part.size, [60, 60, 0.3]);
+});
+
+test("thin-axis fires on the wall-as-floor and stays quiet on the fix", () => {
+  assert.match(thinAxis({ evalLog: WALL_LOG }).message, /walls: floor/);
+  assert.equal(thinAxis({ evalLog: FLOOR_LOG }), null);
+});
+
+test("thin-axis leaves a tall pillar alone", () => {
+  const pillar = "- mono: V=8 F=6 WT=ok bbox=[-0.55,-0.55,0.15]..[0.55,0.55,6.55] size=[1.10,1.10,6.40]";
+  assert.equal(thinAxis({ evalLog: pillar }), null);
+});
+
+test("exposure fires on a clipped or black frame", () => {
+  const clipped = exposure({ frames: [{ t: 0, pixels: { mean: 0.9, clip: 0.4, dark: 0 } }] });
+  assert.match(clipped.message, /1 of 1 frames are clipped/);
+  const black = exposure({ frames: [{ t: 0, pixels: { mean: 0.01, clip: 0, dark: 0.97 } }] });
+  assert.ok(black);
+  assert.equal(exposure({ frames: [{ t: 0, pixels: { mean: 0.14, clip: 0, dark: 0.49 } }] }), null);
+});
+
+test("metal-env needs both halves of the evidence", () => {
+  const pipe = 'ring = cyl(2.6, 0.22) | mat("brass", metallic=0.95, roughness=0.22)';
+  assert.ok(metalEnv({ pipe, stageHtml: "renderer.render(scene, camera)" }));
+  assert.equal(metalEnv({ pipe, stageHtml: "scene.environment = pmrem.fromScene(x).texture;" }), null);
+  assert.equal(metalEnv({ pipe: 'floor = box(1,1,1) | mat("stone", metallic=0.0)', stageHtml: "" }), null);
+});
+
+test("bundle-specifier catches a scoped package listed by its short name", () => {
+  const violation = bundleSpecifier({ bundles: ["mneme-guard", "filmcore"], packageName: "@xqli02/filmcore" });
+  assert.match(violation.message, /"filmcore"/);
+  assert.equal(bundleSpecifier({ bundles: ["@xqli02/filmcore"], packageName: "@xqli02/filmcore" }), null);
+});
+
+test("skill frontmatter survives a round trip", () => {
+  const source = "---\nslug: x\ntitle: X\nstatus: active\napplies: [set, render]\nfired: 2\nconfirmed: 1\n---\nbody\n";
+  const { meta, prose } = parseSkill(source);
+  assert.deepEqual(meta.applies, ["set", "render"]);
+  assert.equal(parseSkill(serializeSkill(meta, prose)).meta.fired, "2");
+});
+
+test("metrics reports first-pass rate per day, not a fake percentage", () => {
+  const tasks = [
+    { created: "2026-12-11T10:00:00Z", status: "ok", violations: [] },
+    { created: "2026-12-11T11:00:00Z", status: "violations", violations: [{ skill: "thin-axis" }] },
+  ];
+  const result = metrics(tasks, [{ score: 4 }, { score: 5 }]);
+  assert.equal(result.days[0].firstPass, 1);
+  assert.equal(result.days[0].tasks, 2);
+  assert.equal(result.days[0].firstPassRate, 0.5);
+  assert.equal(result.days[0].violations["thin-axis"], 1);
+  assert.equal(result.meanScore, 4.5);
+});
