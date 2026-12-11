@@ -40,6 +40,6 @@
     "license":  "MIT",
     "scripts":  {
                     "service":  "node service/server.mjs",
-                    "test":  "node --test test/"
+                    "test":  "node --test"
                 }
 }
