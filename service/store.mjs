@@ -4,7 +4,7 @@ import { appendFile, mkdir, readFile, readdir } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 
-const FILES = { tasks: "tasks.jsonl", lessons: "lessons.jsonl", feedback: "feedback.jsonl" };
+const FILES = { tasks: "tasks.jsonl", lessons: "lessons.jsonl", feedback: "feedback.jsonl", approvals: "approvals.jsonl" };
 
 export class Store {
   constructor(root) {

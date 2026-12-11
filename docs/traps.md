@@ -65,3 +65,22 @@ spawn(process.env.ComSpec ?? "cmd.exe", ["/c", bin, ...args], { cwd })
 ```
 
 这个坑藏在插件的 `filmcore_set` 里，一直到服务端第一次真的去调用它才暴露。
+
+## 7. 无头调用 Claude Code：三层权限，只有第三层能用
+
+让 Claude Code 在服务里干活，会让任务卡在"等待批准"上，而且**看起来像它在偷懒**——它会诚实地说"权限没批下来"，然后什么也不做。
+
+三层，逐个试过：
+
+| 写法 | 结果 |
+|---|---|
+| `--permission-mode acceptEdits` | 仍然弹权限提示，无头会话没法回答 → 拒绝 |
+| `--permission-mode bypassPermissions` | 同上，单独用不生效 |
+| `--permission-mode bypassPermissions --dangerously-skip-permissions` | 生效 |
+
+而且真正的元凶在更下面一层：**`.cmd` 垫片必须经过 `cmd.exe`，而 `cmd` 会重新解析整行**。`-p` 后面跟一段长 prompt 时，后面的标志位会被吞掉，于是"我明明加了绕过权限的参数"却毫无效果。直接调用 `bin/claude.exe` 才对。
+
+两个错叠在一起时表现完全一样：agent 说它被拦住了。所以排查顺序是先确认标志位真的到了进程手上，再怀疑权限策略。
+
+代价要写明白：`--dangerously-skip-permissions` 意味着**仓库内它什么都能写**。`.claude/settings.json` 里的 `deny` 规则在这个模式下不保证生效——所以 AGENTS.md 写死了"不许改 check.mjs 让自己通过"，最终靠人看 diff 兜底。
+

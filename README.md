@@ -18,13 +18,17 @@ npm run service            # http://127.0.0.1:4319
 
 | 接口 | 作用 |
 |---|---|
-| `POST /tasks` | `{kind, pipe?, set?, times?}`：编译场景、渲染帧、跑全部生效中的检查 |
-| `GET /tasks/:id` | 产物、像素统计、违规项 |
-| `POST /tasks/:id/feedback` | `{score, verdict, notes}`：唯一能让教训升级成技能的东西 |
+| `POST /tasks` | `{brief}` 交给 Claude Code 去做；或 `{pipe, set, times}` 直接提交 |
+| `GET /tasks/:id` | 产物、像素统计、违规、agent 自述与成本 |
+| `POST /tasks/:id/feedback` | `{score, verdict, notes}` |
+| `POST /tasks/:id/draft-skill` | 让 agent 把这次失败写成技能草稿 |
+| `GET /approvals` `POST /approvals/:id` | 草稿列表；`{approve:true}` 才会生效 |
 | `GET /skills` | 全部技能及其状态、触发次数、确认次数 |
-| `GET /metrics` | 每日首次通过率、平均分、技能候选 |
+| `GET /metrics` | 每日首次通过率、平均分、agent 成本、技能账 |
 
-任务返回两种状态：`ok` 或 `violations`。违规不是警告，它就是任务没通过的原因，附带本该拦住它的技能和修法。
+一个任务返回 `ok` 或 `violations`。违规不是警告，它就是任务没通过的原因，附带本该拦住它的技能和修法。
+
+**没被人批准过的技能不会生效**——它只躺在 `.state/approvals.jsonl` 里，既不阻止任何人，也读不到给 agent 看。
 
 ## 作为 DSH 插件使用
 

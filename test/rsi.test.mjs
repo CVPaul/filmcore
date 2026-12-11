@@ -2,10 +2,10 @@
 // stay quiet on the real fix. Both inputs are taken from set files that actually rendered.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parseParts, check as thinAxis } from "../skills/thin-axis/check.mjs";
-import { check as exposure } from "../skills/exposure/check.mjs";
-import { check as metalEnv } from "../skills/metal-env/check.mjs";
-import { check as bundleSpecifier } from "../skills/bundle-specifier/check.mjs";
+import { parseParts, check as thinAxis } from "../.claude/skills/thin-axis/check.mjs";
+import { check as exposure } from "../.claude/skills/exposure/check.mjs";
+import { check as metalEnv } from "../.claude/skills/metal-env/check.mjs";
+import { check as bundleSpecifier } from "../.claude/skills/bundle-specifier/check.mjs";
 import { parseSkill, serializeSkill } from "../service/skills.mjs";
 import { metrics } from "../service/store.mjs";
 
@@ -49,11 +49,14 @@ test("bundle-specifier catches a scoped package listed by its short name", () =>
   assert.equal(bundleSpecifier({ bundles: ["@xqli02/filmcore"], packageName: "@xqli02/filmcore" }), null);
 });
 
-test("skill frontmatter survives a round trip", () => {
-  const source = "---\nslug: x\ntitle: X\nstatus: active\napplies: [set, render]\nfired: 2\nconfirmed: 1\n---\nbody\n";
+test("SKILL.md carries only what the agent needs, and counters stay out of it", () => {
+  const source = "---\nname: x\ndescription: 什么时候用它\n---\n\n正文\n";
   const { meta, prose } = parseSkill(source);
-  assert.deepEqual(meta.applies, ["set", "render"]);
-  assert.equal(parseSkill(serializeSkill(meta, prose)).meta.fired, "2");
+  assert.equal(meta.description, "什么时候用它");
+  assert.equal(prose, "正文");
+  const again = serializeSkill({ name: "x", description: "y" }, "body");
+  assert.equal(parseSkill(again).meta.name, "x");
+  assert.ok(!again.includes("fired"));
 });
 
 test("metrics reports first-pass rate per day, not a fake percentage", () => {

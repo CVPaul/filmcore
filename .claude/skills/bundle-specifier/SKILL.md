@@ -1,10 +1,6 @@
 ---
-slug: bundle-specifier
-title: profile bundle 写的是模块名，不是插件 id
-status: active
-applies: [profile]
-fired: 0
-confirmed: 0
+name: bundle-specifier
+description: profile bundle 写的是模块名，不是插件 id。`dsh.profile.bundles` 收的是包名。一个发布为 `@xqli02/filmcore` 的插件，如果在列表里写成 `filmcore`，就解析不到：dsh 进程往 stderr 打一行 `skipping profile bundle "filmcore"`，然后什么也没加载。插件看起来装好了，配置看起来也没问题，工具就是不存在。
 ---
 
 `dsh.profile.bundles` 收的是包名。一个发布为 `@xqli02/filmcore` 的插件，如果在列表里写成 `filmcore`，就解析不到：dsh 进程往 stderr 打一行 `skipping profile bundle "filmcore"`，然后什么也没加载。插件看起来装好了，配置看起来也没问题，工具就是不存在。

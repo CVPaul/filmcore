@@ -1,10 +1,6 @@
 ---
-slug: thin-axis
-title: 地板薄在 z，不薄在 y
-status: active
-applies: [set]
-fired: 1
-confirmed: 1
+name: thin-axis
+description: 地板薄在 z，不薄在 y。Sculta 用 Z-up 建模。`box(24, 0.3, 24)` 的薄轴在 `y` 上，造出来的是一面竖板而不是地板；导出器只在最后转成 glTF 的 Y-up，所以这个错误能穿过每一层，最后在图里表现成一面墙。
 ---
 
 Sculta 用 Z-up 建模。`box(24, 0.3, 24)` 的薄轴在 `y` 上，造出来的是一面竖板而不是地板；导出器只在最后转成 glTF 的 Y-up，所以这个错误能穿过每一层，最后在图里表现成一面墙。

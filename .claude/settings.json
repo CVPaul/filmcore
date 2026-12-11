@@ -1,0 +1,32 @@
+{
+  "permissions": {
+    "allow": [
+      "Read",
+      "Glob",
+      "Grep",
+      "Edit(film/sets/**)",
+      "Write(film/sets/**)",
+      "Edit(web/**)",
+      "Write(web/**)",
+      "Edit(engine/**)",
+      "Write(engine/**)",
+      "Edit(docs/**)",
+      "Write(docs/**)",
+      "Write(.claude/skills/**)",
+      "Bash(node engine/render.mjs:*)",
+      "Bash(node --test:*)",
+      "Bash(npm test:*)",
+      "Bash(npx sculta-3d:*)",
+      "Bash(sculta:*)"
+    ],
+    "deny": [
+      "Edit(.claude/skills/*/check.mjs)",
+      "Write(.claude/skills/*/check.mjs)",
+      "Edit(.state/**)",
+      "Write(.state/**)",
+      "Bash(git push:*)",
+      "Read(**/xqli02.npm.tok)",
+      "Read(**/cvpaul.git.tok)"
+    ]
+  }
+}

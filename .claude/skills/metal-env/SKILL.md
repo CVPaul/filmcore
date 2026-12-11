@@ -1,10 +1,6 @@
 ---
-slug: metal-env
-title: 金属没有环境可反射，就是纯黑
-status: active
-applies: [render]
-fired: 0
-confirmed: 1
+name: metal-env
+description: 金属没有环境可反射，就是纯黑。在基于物理的渲染里，金属几乎没有漫反射；它的颜色几乎全部来自它反射到的东西。`metallic > 0.5` 又没有 `scene.environment`，材质就会渲成纯黑——物理上完全正确，画面上毫无用处。
 ---
 
 在基于物理的渲染里，金属几乎没有漫反射；它的颜色几乎全部来自它反射到的东西。`metallic > 0.5` 又没有 `scene.environment`，材质就会渲成纯黑——物理上完全正确，画面上毫无用处。

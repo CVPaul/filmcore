@@ -1,24 +1,56 @@
-// Filmcore as a service: you submit a task, the service produces artifacts and runs every
-// active check, you score the result. The score is what lets a lesson become a skill.
+// Filmcore as a service. A task can be a brief (Claude Code does the work) or a direct
+// pipe (the caller already wrote it). Either way the checks run, and a violation or a
+// review note can become a proposed skill — which does nothing until a human approves it.
 import { createServer } from "node:http";
+import { readFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Store, metrics } from "./store.mjs";
-import { loadSkills, runChecks, bumpSkill } from "./skills.mjs";
+import { loadSkills, runChecks, bumpSkill, writeSkill } from "./skills.mjs";
 import { compileSet, renderFrames, readStage } from "./runner.mjs";
+import { runAgent, draftSkill } from "./agent.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const store = new Store(ROOT);
-
 const now = () => new Date().toISOString();
+const id = () => randomUUID().slice(0, 8);
+
+async function propose(taskId, draft, reason) {
+  const record = {
+    id: id(),
+    created: now(),
+    taskId,
+    reason,
+    slug: draft.slug,
+    title: draft.title,
+    description: draft.description ?? draft.title,
+    prose: draft.prose,
+    applies: draft.applies ?? ["set", "render"],
+    status: "pending",
+  };
+  await store.append("approvals", record);
+  return record;
+}
 
 async function executeTask(task) {
-  const skills = await loadSkills(ROOT);
-  const record = { id: randomUUID().slice(0, 8), created: now(), ...task, violations: [], artifacts: {} };
+  const record = { id: id(), created: now(), kind: task.kind ?? "render", ...task, violations: [], artifacts: {} };
+
+  if (task.brief) {
+    const agent = await runAgent(ROOT, { brief: task.brief, model: task.model, timeoutMs: task.timeoutMs });
+    record.agent = {
+      ok: agent.ok, timedOut: agent.timedOut, ms: agent.ms, turns: agent.turns,
+      costUsd: agent.costUsd, sessionId: agent.sessionId, result: agent.result,
+    };
+    if (!agent.ok) {
+      record.status = "agent-failed";
+      record.error = agent.timedOut ? "the agent timed out" : (agent.result || agent.stderr);
+      return record;
+    }
+  }
 
   if (task.pipe) {
-    const compiled = await compileSet(ROOT, task.set ?? "task", task.pipe);
+    const compiled = await compileSet(ROOT, task.set ?? `task-${record.id}`, task.pipe);
     record.artifacts.set = compiled.glb ?? null;
     record.artifacts.evalLog = compiled.evalLog ?? "";
     if (!compiled.ok) {
@@ -28,36 +60,48 @@ async function executeTask(task) {
     }
   }
 
-  const set = `${task.set ?? "task"}.glb`;
-  const times = task.times ?? [0];
+  // An agent edits files directly, so the pipe never arrives in the request. Re-read it
+  // and compile it ourselves: without the eval log, the geometry checks are blind.
+  if (!task.pipe && task.set) {
+    const source = await readFile(join(ROOT, "film", "sets", `${task.set}.pipe`), "utf-8").catch(() => null);
+    if (source) {
+      const compiled = await compileSet(ROOT, task.set, source);
+      record.artifacts.evalLog = compiled.evalLog;
+      if (!compiled.ok) {
+        record.status = "error";
+        record.error = compiled.error ?? "the agent left a set that does not compile";
+        return record;
+      }
+    }
+  }
+
+  const set = task.set ? `${task.set}.glb` : "hall.glb";
+  const times = task.times ?? (task.brief ? [] : [0]);
   let frames = [];
-  try {
-    frames = await renderFrames(ROOT, set, times);
-    record.artifacts.frames = frames.map((f) => ({ t: f.t, file: f.file, pixels: f.pixels, bytes: f.bytes }));
-  } catch (error) {
-    record.status = "error";
-    record.error = `render failed: ${error.message}`;
-    return record;
+  if (times.length > 0) {
+    try {
+      frames = await renderFrames(ROOT, set, times);
+      record.artifacts.frames = frames.map((f) => ({ t: f.t, file: f.file, pixels: f.pixels, bytes: f.bytes }));
+    } catch (error) {
+      record.status = "error";
+      record.error = `render failed: ${error.message}`;
+      return record;
+    }
   }
 
   const stageHtml = await readStage(ROOT);
-  const ctx = { pipe: task.pipe ?? "", evalLog: record.artifacts.evalLog, frames, stageHtml, ...(task.ctx ?? {}) };
-  // Checks follow the artifacts, not the label: a task with a pipe has a set to validate.
-  const kinds = [task.kind ?? "render", ...(task.pipe ? ["set"] : [])];
-  const { violations, ran } = await runChecks(skills, kinds, ctx);
+  const kinds = [task.kind ?? "render", ...(task.pipe || record.artifacts.evalLog ? ["set"] : [])];
+  const ctx = { pipe: task.pipe ?? (await readFile(join(ROOT, "film", "sets", `${task.set}.pipe`), "utf-8").catch(() => "")), evalLog: record.artifacts.evalLog, frames: record.artifacts.frames ?? [], stageHtml };
+  const { violations, ran } = await runChecks(await loadSkills(ROOT), kinds, ctx);
   record.checksRun = ran;
   record.violations = violations;
   record.status = violations.length === 0 ? "ok" : "violations";
 
   for (const violation of violations) {
-    await bumpSkill(skills, violation.skill, { addFired: 1 });
+    await bumpSkill(ROOT, violation.skill, { addFired: 1 });
     await store.append("lessons", {
-      id: randomUUID().slice(0, 8),
-      created: now(),
-      taskId: record.id,
-      skill: violation.skill,
-      message: violation.message,
-      fix: violation.fix ?? null,
+      id: id(), created: now(), taskId: record.id, skill: violation.skill,
+      message: violation.message, fix: violation.fix ?? null,
     });
   }
   return record;
@@ -72,8 +116,7 @@ function send(response, status, body) {
 async function readBody(request) {
   let text = "";
   for await (const chunk of request) text += chunk;
-  if (text.trim().length === 0) return {};
-  return JSON.parse(text);
+  return text.trim() ? JSON.parse(text) : {};
 }
 
 const routes = [
@@ -81,12 +124,11 @@ const routes = [
 
   ["GET", /^\/skills$/, async () => {
     const skills = await loadSkills(ROOT);
-    return skills.map(({ slug, title, status, applies, fired, confirmed }) => ({ slug, title, status, applies, fired, confirmed }));
+    return skills.map(({ slug, title, status, applies, fired, confirmed, description }) => ({ slug, title, description, status, applies, fired, confirmed }));
   }],
 
   ["GET", /^\/skills\/([\w-]+)$/, async ([slug]) => {
-    const skills = await loadSkills(ROOT);
-    const skill = skills.find((s) => s.slug === slug);
+    const skill = (await loadSkills(ROOT)).find((s) => s.slug === slug);
     return skill ? { slug: skill.slug, title: skill.title, status: skill.status, fired: skill.fired, confirmed: skill.confirmed, prose: skill.prose } : null;
   }],
 
@@ -96,52 +138,91 @@ const routes = [
     return record;
   }],
 
-  ["GET", /^\/tasks$/, async () => (await store.latest("tasks")).map((t) => ({ id: t.id, created: t.created, kind: t.kind, status: t.status, violations: (t.violations ?? []).map((v) => v.skill) }))],
+  ["GET", /^\/tasks$/, async () => (await store.latest("tasks")).map((t) => ({
+    id: t.id, created: t.created, kind: t.kind, status: t.status,
+    costUsd: t.agent?.costUsd ?? null, violations: (t.violations ?? []).map((v) => v.skill),
+  }))],
 
-  ["GET", /^\/tasks\/([\w-]+)$/, async ([id]) => store.get("tasks", id)],
+  ["GET", /^\/tasks\/([\w-]+)$/, async ([taskId]) => store.get("tasks", taskId)],
 
-  ["POST", /^\/tasks\/([\w-]+)\/feedback$/, async ([id], body) => {
-    const task = await store.get("tasks", id);
+  ["POST", /^\/tasks\/([\w-]+)\/feedback$/, async ([taskId], body) => {
+    const task = await store.get("tasks", taskId);
     if (!task) return { error: "no such task" };
-    const feedback = {
-      id: randomUUID().slice(0, 8),
-      created: now(),
-      taskId: id,
-      score: body.score,
-      verdict: body.verdict ?? "note",
-      notes: body.notes ?? "",
-    };
+    const feedback = { id: id(), created: now(), taskId, score: body.score, verdict: body.verdict ?? "note", notes: body.notes ?? "" };
     await store.append("feedback", feedback);
 
-    const skills = await loadSkills(ROOT);
-    if (feedback.verdict === "accept" && Number(feedback.score) >= 4) {
-      for (const slug of task.checksRun ?? []) await bumpSkill(skills, slug, { addConfirmed: 1 });
+    for (const slug of task.checksRun ?? []) {
+      if (feedback.verdict === "accept" && Number(feedback.score) >= 4) await bumpSkill(ROOT, slug, { addConfirmed: 1 });
     }
-    if (feedback.verdict === "revise" && feedback.notes) {
-      await store.append("lessons", {
-        id: randomUUID().slice(0, 8),
-        created: now(),
-        taskId: id,
-        skill: null,
-        signature: feedback.notes.toLowerCase().replace(/[^a-z0-9 ]/g, "").trim().split(/\s+/).slice(0, 8).join(" "),
-        message: feedback.notes,
-        source: "feedback",
+
+    // A review note worth remembering becomes a *proposal*, never a live check.
+    if (body.draft === true && feedback.notes) {
+      const drafted = await draftSkill(ROOT, {
+        violation: { skill: "(review note)", message: feedback.notes, fix: null },
+        task,
+        pipe: task.pipe,
       });
+      if (drafted.ok) {
+        const record = await propose(taskId, drafted.draft, "from a review note");
+        feedback.proposal = record.id;
+      } else {
+        feedback.draftError = drafted.error;
+      }
     }
     return feedback;
+  }],
+
+  ["POST", /^\/tasks\/([\w-]+)\/draft-skill$/, async ([taskId]) => {
+    const task = await store.get("tasks", taskId);
+    if (!task) return { error: "no such task" };
+    const violation = task.violations?.[0];
+    if (!violation) return { error: "this task has no violation to learn from" };
+    const drafted = await draftSkill(ROOT, { violation, task, pipe: task.pipe });
+    if (!drafted.ok) return { error: drafted.error, raw: drafted.raw };
+    return propose(taskId, drafted.draft, `from violation of ${violation.skill}`);
+  }],
+
+  ["GET", /^\/approvals$/, async () => (await store.latest("approvals")).map((a) => ({
+    id: a.id, created: a.created, taskId: a.taskId, reason: a.reason,
+    slug: a.slug, title: a.title, status: a.status,
+  }))],
+
+  ["GET", /^\/approvals\/([\w-]+)$/, async ([approvalId]) => {
+    const record = await store.get("approvals", approvalId);
+    return record ? { ...record } : null;
+  }],
+
+  ["POST", /^\/approvals\/([\w-]+)$/, async ([approvalId], body) => {
+    const record = await store.get("approvals", approvalId);
+    if (!record) return { error: "no such proposal" };
+    const approve = body.approve === true;
+    await store.append("approvals", { ...record, supersedes: record.id, status: approve ? "approved" : "rejected", decided: now() });
+    if (!approve) return { id: record.id, status: "rejected" };
+    const written = await writeSkill(ROOT, {
+      slug: record.slug, title: record.title, description: record.description,
+      prose: record.prose, applies: record.applies, status: "active",
+    });
+    return { id: record.id, status: "approved", skill: written };
   }],
 
   ["GET", /^\/metrics$/, async () => {
     const tasks = await store.latest("tasks");
     const feedback = await store.latest("feedback");
     const lessons = await store.latest("lessons");
-    const bySignature = new Map();
-    for (const lesson of lessons) {
-      if (!lesson.signature) continue;
-      bySignature.set(lesson.signature, (bySignature.get(lesson.signature) ?? 0) + 1);
-    }
-    const candidates = [...bySignature.entries()].filter(([, count]) => count >= 2).map(([signature, count]) => ({ signature, count }));
-    return { ...metrics(tasks, feedback), lessons: lessons.length, skillCandidates: candidates };
+    const approvals = await store.latest("approvals");
+    const cost = tasks.reduce((sum, t) => sum + (t.agent?.costUsd ?? 0), 0);
+    const skills = await loadSkills(ROOT);
+    return {
+      ...metrics(tasks, feedback),
+      lessons: lessons.length,
+      costUsd: Number(cost.toFixed(4)),
+      skills: {
+        active: skills.filter((s) => s.status === "active").length,
+        pending: approvals.filter((a) => a.status === "pending").length,
+        approved: approvals.filter((a) => a.status === "approved").length,
+        rejected: approvals.filter((a) => a.status === "rejected").length,
+      },
+    };
   }],
 ];
 
@@ -165,7 +246,8 @@ export function start(port = Number(process.env.FILMCORE_PORT ?? 4319)) {
   });
   server.listen(port, "127.0.0.1", () => {
     console.log(`filmcore service: http://127.0.0.1:${port}`);
-    console.log(`  POST /tasks  GET /tasks  POST /tasks/:id/feedback  GET /skills  GET /metrics`);
+    console.log("  POST /tasks   GET /tasks/:id   POST /tasks/:id/feedback   POST /tasks/:id/draft-skill");
+    console.log("  GET /approvals   POST /approvals/:id   GET /skills   GET /metrics");
   });
   return server;
 }
