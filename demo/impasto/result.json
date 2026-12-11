@@ -1,0 +1,27 @@
+{
+  "style": "Impasto Oil Painting",
+  "zh": "油画厚涂",
+  "category": "绘画插画 Painting & Illustration",
+  "taskId": "b9736f9d",
+  "status": "violations",
+  "costUsd": 2.1508072000000005,
+  "turns": 72,
+  "ms": 398016,
+  "violations": [
+    {
+      "skill": "thin-axis",
+      "message": "these parts are wide plates thin in y, so they stand up as walls: board [19.60, 0.60, 11.20]; sun [1.00, 0.22, 1.00]; sun_ring [1.32, 0.12, 1.32]; tractor_glass_l [0.36, 0.06, 0.55]; tractor_glass_r [0.36, 0.06, 0.55]; under_far [19.60, 0.02, 1.20]; under_glow [19.60, 0.02, 1.90]; under_mid [19.60, 0.02, 2.60]; under_near [19.60, 0.02, 2.70]; under_sky [19.60, 0.02, 4.20]"
+    }
+  ],
+  "frames": [
+    {
+      "t": 0,
+      "pixels": {
+        "mean": 0.3405,
+        "clip": 0,
+        "dark": 0
+      }
+    }
+  ],
+  "report": "已完成。静帧已渲染并看过图。\n\n## 做了什么\n\n**场景（`film/sets/demo-impasto.pipe`，45 行，由生成脚本产出）**\n- 19.6×11.2 的画布墙上，652 笔真实几何刀痕，分 19 个颜色组，每笔是带斜面、抬边和收笔的薄片（`sheet` + `inst`），不是贴图。\n- 构图（原创）：雨后傍晚的麦田，地平线以下按三档明度铺开，钴蓝→桃粉→金的天空，一棵极小的深绿拖拉机作为唯一高纯度主体；太阳是一块奶油色厚涂加一圈金色底环。\n- 每笔都向镜头方向抬起（Z-up 里是 −y），所以光能扫过笔触的脊。深色底画（underpainting）藏在笔缝里，避免画布色露成描边。\n- 生成脚本 `scripts/gen-impasto.mjs` 负责 652 个实例、颜色抖动、行向、笔的长宽与浮雕高度；pipe 只保留可读的声明。\n\n**舞台（`web/stage.html`，只加了 impasto 分支，不动 hall/whiteboard 行为）**\n- 正交相机精确框满画布（±9.955 × ±5.6，中心 y=5.6），画面里看不到“墙边”。\n- 冷天光 + 右上方低角度暖主光（约 75° 掠射）+ 左侧冷补光；主光投下笔触自身的影子。\n- 笔触材质开 `flatShading`，让每一块刀面作为一个独立的切面接光，而不是被平滑成一个圆包。\n- 曝光 1.08，ACES。\n\n## 看图是什么感觉\n\n第一眼是一张能读的黄昏麦田：钴蓝天、桃金地平线、赭黄田垄、绿拖拉机，缩到 480 px 仍然成立（明度结构清楚）。放大后，笔触有厚度、有斜切边、有落影；天空是宽而平静的大刀面，田野是更短更碎的行笔，拖拉机保持硬边小笔——焦点硬、四周静，符合“clarity first”。\n\n数据：`mean=0.3405  clip=0  dark=0`，无过曝无死黑；编译日志里每个实体 `WT=ok`。\n\n## 离这个风格还差什么（不满意的地方）\n\n1. **拖拉机还是偏“低多边形道具”**：它保持了清晰剪影，但表面只有一两块亮边，缺少真正的刀痕平面，贴在麦田上有点像贴纸。应该再给它 3–5 块轻微错位的深浅绿刀面，以及轮毂/顶棚的厚涂边。\n2. **天空的笔触排列太整齐**：行距和宽度太均匀，像砌砖；真实的调色刀会更随意地重叠、留缝、拖色。每笔目前只有单色，没有 `c2` 那种两色相拖。\n3. **没有 2× 超采样**：舞台只开了 MSAA，风格依据要求 2× 超采样以保住刀锋边缘。要改需要先在离屏 2560×1440 渲染再缩回 1280×720，这次没时间做。\n4. 太阳仍偏简单（一块厚圆饼 + 4 个碎边），不是最有说服力的光源；但也正因为克制，没有抢走拖拉机的主体地位。\n\n## 命令与环境备注\n\n- 编译：`npx sculta eval --scene --out film/sets/demo-impasto.glb film/sets/demo-impasto.pipe` → 通过。\n- 渲染：`MSYS_NO_PATHCONV=1 node engine/render.mjs /film/sets/demo-impasto.glb 0` → `out/frames/t0.png`，3059 ms。\n- 在本机 Git Bash 里直接运行题目给的命令时，MSYS 会把 `/film/sets/...` 改写成 Windows 路径，导致 `Failed to fetch`；加 `MSYS_NO_PATHCONV=1` 后同一条命令正常。这是 shell 的参数转换问题，不是场景或舞台代码的问题。\n- 只改了 `film/sets/demo-impasto.pipe`（生成物）、`scripts/gen-impasto.mjs`、`web/stage.html`；没有动 `check.mjs`、`hall.pipe` 或其它 demo。`service/*.mjs` 的改动是本次会话开始前就存在的，不是我改的。"
+}

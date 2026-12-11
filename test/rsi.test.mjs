@@ -23,6 +23,21 @@ test("thin-axis fires on the wall-as-floor and stays quiet on the fix", () => {
   assert.equal(thinAxis({ evalLog: FLOOR_LOG }), null);
 });
 
+// A real impasto run produced these and the first version of the check blocked all of it.
+test("thin-axis does not fire on a deliberate vertical plate", () => {
+  const log = [
+    "- board: V=8 F=6 WT=ok bbox=[-9.80,-0.30,0.00]..[9.80,0.30,11.20] size=[19.60,0.60,11.20]",
+    "- sun: V=8 F=6 WT=ok bbox=[-0.50,-0.11,6.00]..[0.50,0.11,7.00] size=[1.00,0.22,1.00]",
+    "- under_far: V=8 F=6 WT=ok bbox=[-9.80,-0.01,1.00]..[9.80,0.01,2.20] size=[19.60,0.02,1.20]",
+  ].join("\n");
+  assert.equal(thinAxis({ evalLog: log }), null);
+});
+
+test("thin-axis still catches a floor that was built as a wall", () => {
+  const log = "- floor: V=8 F=6 WT=ok bbox=[-12.00,-0.15,-12.00]..[12.00,0.15,12.00] size=[24.00,0.30,24.00]";
+  assert.match(thinAxis({ evalLog: log }).message, /floor/);
+});
+
 test("thin-axis leaves a tall pillar alone", () => {
   const pillar = "- mono: V=8 F=6 WT=ok bbox=[-0.55,-0.55,0.15]..[0.55,0.55,6.55] size=[1.10,1.10,6.40]";
   assert.equal(thinAxis({ evalLog: pillar }), null);

@@ -37,16 +37,15 @@ async function executeTask(task, presetId) {
   const record = { id: presetId ?? id(), created: now(), kind: task.kind ?? "render", ...task, violations: [], artifacts: {} };
 
   if (task.brief) {
-    const agent = await runAgent(ROOT, { brief: task.brief, model: task.model, timeoutMs: task.timeoutMs });
+    const agent = await runAgent(ROOT, { brief: task.brief, model: task.model, timeoutMs: task.timeoutMs, maxTurns: task.maxTurns });
     record.agent = {
       ok: agent.ok, timedOut: agent.timedOut, ms: agent.ms, turns: agent.turns,
       costUsd: agent.costUsd, sessionId: agent.sessionId, result: agent.result,
     };
-    if (!agent.ok) {
-      record.status = "agent-failed";
-      record.error = agent.timedOut ? "the agent timed out" : (agent.result || agent.stderr);
-      return record;
-    }
+    // Do not bail out here: whatever the agent left on disk is evidence, and a check that
+    // fires on a half-finished attempt is worth more than a bare "it timed out".
+    record.agentOk = agent.ok;
+    if (!agent.ok) record.error = agent.timedOut ? "the agent timed out" : (agent.result || agent.stderr);
   }
 
   if (task.pipe) {
@@ -95,7 +94,7 @@ async function executeTask(task, presetId) {
   const { violations, ran } = await runChecks(await loadSkills(ROOT), kinds, ctx);
   record.checksRun = ran;
   record.violations = violations;
-  record.status = violations.length === 0 ? "ok" : "violations";
+  record.status = violations.length > 0 ? "violations" : (record.agentOk === false ? "agent-failed" : "ok");
 
   for (const violation of violations) {
     await bumpSkill(ROOT, violation.skill, { addFired: 1 });

@@ -1,0 +1,408 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>html,body{margin:0;background:#000;overflow:hidden}canvas{display:block}</style>
+<script type="importmap">
+{ "imports": {
+  "three": "/three/build/three.module.js",
+  "three/addons/": "/three/examples/jsm/"
+} }
+</script>
+</head>
+<body><canvas id="c"></canvas>
+<script type="module">
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+
+const W = 1280, H = 720;
+window.addEventListener("error", (e) => {
+  document.title = "JS ERROR: " + (e.message || e.error);
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${e.message}</pre>`);
+});
+const p = new URLSearchParams(location.search);
+const t = Number(p.get("t") || 0);
+const set = p.get("set") || "/film/sets/demo-whiteboard.glb";
+
+// ---------------------------------------------------------------------------
+// The board is a 2D surface, so it is painted in 2D. Marker, magnet and eraser
+// are real objects and come from the Sculta set.
+// ---------------------------------------------------------------------------
+const BW = 2560, BH = 1440;          // board canvas; board is 16.6 x 9.6 units
+const INK_BLACK = "#23262c", INK_BLUE = "#2a5cb3", INK_ORANGE = "#d97757";
+const boardCanvas = document.createElement("canvas");
+boardCanvas.width = BW; boardCanvas.height = BH;
+const bg = boardCanvas.getContext("2d");
+const ink = document.createElement("canvas");
+ink.width = BW; ink.height = BH;
+const ic = ink.getContext("2d");
+
+function mulberry32(a) {
+  return function () {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    let r = Math.imul(a ^ (a >>> 15), 1 | a);
+    r = (r + Math.imul(r ^ (r >>> 7), 61 | r)) ^ r;
+    return ((r ^ (r >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+// A marker stroke: resampled, hand-wobbled along the normal, chisel-width,
+// pressure ramp at the start, taper at the end, optional pooled start dot.
+function strokePath(ctx, pts, width, color, seed, opt = {}) {
+  const rnd = mulberry32(seed);
+  const step = Math.max(2.2, width * 0.34);
+  const dense = [];
+  for (let i = 0; i < pts.length - 1; i++) {
+    const [x0, y0] = pts[i], [x1, y1] = pts[i + 1];
+    const d = Math.hypot(x1 - x0, y1 - y0), n = Math.max(1, Math.ceil(d / step));
+    for (let k = 0; k < n; k++) {
+      const u = k / n;
+      dense.push([x0 + (x1 - x0) * u, y0 + (y1 - y0) * u]);
+    }
+  }
+  dense.push(pts[pts.length - 1]);
+  const ph1 = rnd() * 6.283, ph2 = rnd() * 6.283;
+  const N = dense.length;
+  ctx.save();
+  ctx.fillStyle = color;
+  ctx.globalAlpha = opt.alpha ?? 0.94;
+  for (let i = 0; i < N; i++) {
+    const [x, y] = dense[i];
+    const a = dense[Math.max(0, i - 1)], b = dense[Math.min(N - 1, i + 1)];
+    let nx = -(b[1] - a[1]), ny = b[0] - a[0];
+    const nl = Math.hypot(nx, ny) || 1; nx /= nl; ny /= nl;
+    const s = i * step;
+    const wob = Math.sin(s * 0.010 + ph1) * width * 0.42
+              + Math.sin(s * 0.043 + ph2) * width * 0.15
+              + (rnd() - 0.5) * width * 0.10;
+    const u = i / (N - 1);
+    const ramp = Math.min(1, u / 0.05) * (1 - 0.55 * Math.max(0, (u - 0.86) / 0.14));
+    const ang = Math.atan2(b[1] - a[1], b[0] - a[0]);
+    const chisel = 0.80 + 0.20 * Math.abs(Math.sin(ang + 0.7));
+    const r = width * 0.5 * ramp * chisel;
+    ctx.beginPath();
+    ctx.arc(x + nx * wob, y + ny * wob, Math.max(0.6, r), 0, 6.2832);
+    ctx.fill();
+  }
+  if (opt.pool) {                       // ink pools where the nib lands
+    ctx.globalAlpha = 0.95;
+    ctx.beginPath();
+    ctx.arc(pts[0][0], pts[0][1], width * 0.60, 0, 6.2832);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+function line(ctx, x0, y0, x1, y1, w, color, seed, opt) {
+  strokePath(ctx, [[x0, y0], [x1, y1]], w, color, seed, opt);
+}
+function circleStroke(ctx, cx, cy, rx, ry, w, color, seed, start = -2.1, over = 0.45) {
+  const pts = [], n = 90;
+  for (let i = 0; i <= n; i++) {
+    const a = start + (6.2832 + over) * i / n;
+    const wob = 1 + 0.012 * Math.sin(a * 3.1 + seed);
+    pts.push([cx + Math.cos(a) * rx * wob, cy + Math.sin(a) * ry * wob]);
+  }
+  strokePath(ctx, pts, w, color, seed);
+}
+function rectStroke(ctx, x, y, w, h, wid, color, seed) {
+  const o = 7;
+  line(ctx, x - o, y, x + w + o, y, wid, color, seed + 1);
+  line(ctx, x + w, y - o, x + w, y + h + o, wid, color, seed + 2);
+  line(ctx, x + w + o, y + h, x - o, y + h, wid, color, seed + 3);
+  line(ctx, x, y + h + o, x, y - o, wid, color, seed + 4);
+}
+function arrow(ctx, x0, y0, x1, y1, w, color, seed) {
+  line(ctx, x0, y0, x1, y1, w, color, seed);
+  const a = Math.atan2(y1 - y0, x1 - x0), d = w * 3.4;
+  line(ctx, x1, y1, x1 - Math.cos(a - 0.42) * d, y1 - Math.sin(a - 0.42) * d, w, color, seed + 9);
+  line(ctx, x1, y1, x1 - Math.cos(a + 0.42) * d, y1 - Math.sin(a + 0.42) * d, w, color, seed + 10);
+}
+
+// Handwriting: one glyph at a time, with rotation, scale, baseline and kerning
+// jitter. Segoe Print is the single-line-ish hand available without assets.
+function textRun(ctx, runs, x, y, size, seed, opt = {}) {
+  const rnd = mulberry32(seed);
+  let cx = x;
+  const weight = opt.weight ?? 400;
+  for (const run of runs) {
+    ctx.font = `${weight} ${size}px "Segoe Print", "Bradley Hand", "Comic Sans MS", cursive`;
+    ctx.textBaseline = "alphabetic";
+    for (const ch of run.t) {
+      const cw = ctx.measureText(ch).width;
+      if (ch !== " ") {
+        ctx.save();
+        ctx.translate(cx + cw / 2, y + (rnd() - 0.5) * size * (opt.dy ?? 0.024));
+        ctx.rotate((rnd() - 0.5) * (opt.rot ?? 0.036));
+        ctx.scale(1, 0.985 + rnd() * 0.03);
+        ctx.fillStyle = run.c;
+        ctx.globalAlpha = opt.alpha ?? 0.94;
+        ctx.fillText(ch, -cw / 2, 0);
+        ctx.restore();
+      }
+      cx += cw * (0.985 + rnd() * 0.035);
+    }
+  }
+  return cx;
+}
+
+function boardBase() {
+  const g = bg.createLinearGradient(0, 0, BW, BH);
+  g.addColorStop(0, "#fcfaf3");
+  g.addColorStop(0.55, "#f8f4e9");
+  g.addColorStop(1, "#efe9db");
+  bg.fillStyle = g; bg.fillRect(0, 0, BW, BH);
+
+  // faint scuffs and micro-scratches
+  const rnd = mulberry32(7);
+  for (let i = 0; i < 90; i++) {
+    const x = rnd() * BW, y = rnd() * BH, L = 30 + rnd() * 240, a = rnd() * 6.28;
+    bg.strokeStyle = rnd() < 0.5 ? "rgba(120,110,92,0.020)" : "rgba(255,255,255,0.10)";
+    bg.lineWidth = 0.8 + rnd() * 1.6;
+    bg.beginPath(); bg.moveTo(x, y);
+    bg.quadraticCurveTo(x + Math.cos(a) * L * 0.5 + (rnd() - 0.5) * 20,
+                        y + Math.sin(a) * L * 0.5 + (rnd() - 0.5) * 14,
+                        x + Math.cos(a) * L, y + Math.sin(a) * L);
+    bg.stroke();
+  }
+  // soft unevenness of an old board
+  for (let i = 0; i < 7; i++) {
+    const x = rnd() * BW, y = rnd() * BH, r = 180 + rnd() * 420;
+    const rg = bg.createRadialGradient(x, y, 0, x, y, r);
+    rg.addColorStop(0, "rgba(190,180,158,0.030)");
+    rg.addColorStop(1, "rgba(190,180,158,0)");
+    bg.fillStyle = rg; bg.fillRect(x - r, y - r, r * 2, r * 2);
+  }
+
+  // ghosts of old lessons: 5-10 %, grey and pale blue
+  bg.save();
+  textRun(bg, [{ t: "v = f", c: "#6f6a60" }], 1720, 300, 200, 31, { alpha: 0.045, rot: 0.02 });
+  textRun(bg, [{ t: "λ", c: "#4a5568" }], 2160, 300, 200, 32, { alpha: 0.04, rot: 0.05 });
+  
+  bg.globalAlpha = 0.05;
+  arrow(bg, 880, 1130, 1260, 1080, 8, "#4a5568", 34);
+  line(bg, 300, 1110, 690, 1136, 6, "#6f6a60", 35);
+  textRun(bg, [{ t: "old idea", c: "#6f6a60" }], 360, 1100, 84, 36, { alpha: 0.05, rot: 0.03 });
+  bg.restore();
+}
+
+function boardInk() {
+  // title
+  textRun(ic, [{ t: "Waves", c: INK_BLACK }], 300, 432, 400, 101, { pool: true });
+  strokePath(ic, [[300, 486], [520, 481], [820, 489], [1110, 480], [1400, 487], [1500, 481]], 15, INK_BLACK, 102);
+
+  // one sentence = one drawing
+  textRun(ic, [{ t: "A wave carries ", c: INK_BLACK }, { t: "energy", c: INK_ORANGE }, { t: ",", c: INK_BLACK }],
+          305, 590, 108, 111);
+  textRun(ic, [{ t: "the rope only wobbles.", c: INK_BLACK }], 305, 710, 108, 112);
+
+  // two copies of one figure, one phase apart (black + blue)
+  const wave = (phase, yy) => {
+    const pts = [];
+    for (let x = 260; x <= 1520; x += 5) {
+      pts.push([x, yy - 118 * Math.sin((x - 260) / 420 * 6.2832 + phase)]);
+    }
+    return pts;
+  };
+  strokePath(ic, wave(0, 1005), 20, INK_BLACK, 121);
+  strokePath(ic, wave(1.38, 950), 12, INK_BLUE, 122, { alpha: 0.82 });
+
+  // lambda: the same figure measured once
+  const c1 = 260 + 105, c2 = c1 + 420;
+  line(ic, c1, 778, c1, 887, 7, INK_BLUE, 130);
+  line(ic, c2, 778, c2, 887, 7, INK_BLUE, 135);
+  line(ic, c1, 760, c1, 800, 11, INK_BLUE, 131);
+  line(ic, c2, 760, c2, 800, 11, INK_BLUE, 132);
+  line(ic, c1, 778, c2, 778, 11, INK_BLUE, 133);
+  line(ic, 262, 712, 296, 786, 14, INK_BLUE, 136);
+  line(ic, 282, 764, 240, 802, 14, INK_BLUE, 137);
+
+  // the rope moves up and down; the energy is the thing that travels
+  const dotX = 1010, dotY = 950 - 118 * Math.sin((dotX - 260) / 420 * 6.2832 + 1.38);
+  circleStroke(ic, dotX, dotY, 34, 33, 9, INK_ORANGE, 141, 1.2, 0.55);
+  ic.fillStyle = INK_ORANGE; ic.globalAlpha = 0.94;
+  ic.beginPath(); ic.arc(dotX, dotY, 17, 0, 6.2832); ic.fill(); ic.globalAlpha = 1;
+  arrow(ic, 1150, dotY - 92, 1046, dotY - 22, 10, INK_ORANGE, 142);
+  textRun(ic, [{ t: "energy", c: INK_ORANGE }], 1170, dotY - 96, 96, 143);
+
+  // right-hand region: a note held by a magnet, linked by an arrow
+  ic.save();
+  ic.translate(2010, 800); ic.rotate(-0.04);
+  rectStroke(ic, -320, -185, 640, 370, 17, INK_BLACK, 161);
+  textRun(ic, [{ t: "two copies", c: INK_BLACK }], -255, -45, 94, 162);
+  textRun(ic, [{ t: "one phase", c: INK_BLACK }], -255, 80, 94, 163);
+  textRun(ic, [{ t: "same figure", c: INK_BLUE }], -252, 168, 58, 164);
+  ic.restore();
+  arrow(ic, 1680, 945, 1560, 955, 9, INK_BLUE, 165);
+  textRun(ic, [{ t: "shift", c: INK_BLUE }], 1565, 885, 60, 166);
+}
+
+function finishBoard() {
+  // dry-marker texture: speckle + streaks subtracted from the ink layer only
+  const tile = document.createElement("canvas"); tile.width = 512; tile.height = 512;
+  const tc = tile.getContext("2d");
+  const rnd = mulberry32(3);
+  for (let i = 0; i < 1200; i++) {
+    tc.fillStyle = `rgba(255,255,255,${0.15 + rnd() * 0.65})`;
+    const r = 0.4 + rnd() * 1.7;
+    tc.fillRect(rnd() * 512, rnd() * 512, r, r);
+  }
+  for (let i = 0; i < 60; i++) {
+    tc.strokeStyle = `rgba(255,255,255,${0.10 + rnd() * 0.25})`;
+    tc.lineWidth = 0.6 + rnd() * 1.2;
+    const x = rnd() * 512, y = rnd() * 512, L = 25 + rnd() * 90, a = -0.25 + rnd() * 0.5;
+    tc.beginPath(); tc.moveTo(x, y); tc.lineTo(x + Math.cos(a) * L, y + Math.sin(a) * L); tc.stroke();
+  }
+  ic.save();
+  ic.globalCompositeOperation = "destination-out";
+  ic.globalAlpha = 0.22;
+  ic.fillStyle = ic.createPattern(tile, "repeat");
+  ic.fillRect(0, 0, BW, BH);
+  ic.restore();
+
+  // real marker ink is translucent and multiplies
+  bg.save();
+  bg.globalCompositeOperation = "multiply";
+  bg.drawImage(ink, 0, 0);
+  bg.restore();
+
+  // glossy window sheen: broad band + a tighter one, drifting slower than the camera
+  bg.save();
+  bg.translate(BW * 0.52, BH * 0.44); bg.rotate(-0.36);
+  const sheen = (x0, x1, a) => {
+    const g = bg.createLinearGradient(x0, 0, x1, 0);
+    g.addColorStop(0, "rgba(255,255,255,0)");
+    g.addColorStop(0.40, "rgba(255,255,255,0)");
+    g.addColorStop(0.50, `rgba(255,255,255,${a})`);
+    g.addColorStop(0.60, "rgba(255,255,255,0)");
+    g.addColorStop(1, "rgba(255,255,255,0)");
+    bg.fillStyle = g; bg.fillRect(x0, -1500, x1 - x0, 3000);
+  };
+  sheen(-1500, 900, 0.17);
+  sheen(900, 1900, 0.09);
+  bg.restore();
+  const glow = bg.createRadialGradient(420, 220, 0, 420, 220, 900);
+  glow.addColorStop(0, "rgba(255,255,255,0.10)");
+  glow.addColorStop(1, "rgba(255,255,255,0)");
+  bg.fillStyle = glow; bg.fillRect(0, 0, BW, BH);
+
+  // board edges darker: the glass sits in a frame
+  const edge = (x0, y0, x1, y1, rx, ry, rw, rh) => {
+    const g = bg.createLinearGradient(x0, y0, x1, y1);
+    g.addColorStop(0, "rgba(90,78,60,0.10)");
+    g.addColorStop(1, "rgba(90,78,60,0)");
+    bg.fillStyle = g; bg.fillRect(rx, ry, rw, rh);
+  };
+  edge(0, 0, 34, 0, 0, 0, 34, BH);
+  edge(0, 0, 0, 34, 0, 0, BW, 34);
+  edge(BW, BH, BW - 34, BH, BW - 34, 0, 34, BH);
+  edge(BW, BH, BW, BH - 34, 0, BH - 34, BW, 34);
+
+  // burned-in subtitle: off-white rounded label, handwriting, accent dash
+  bg.save();
+  bg.shadowColor = "rgba(40,30,20,0.35)";
+  bg.shadowBlur = 22; bg.shadowOffsetY = 7;
+  bg.fillStyle = "rgba(247,243,233,0.94)";
+  bg.beginPath(); bg.roundRect(405, 1170, 1750, 250, 26); bg.fill();
+  bg.restore();
+  bg.fillStyle = INK_ORANGE;
+  bg.beginPath(); bg.roundRect(468, 1212, 112, 10, 5); bg.fill();
+  textRun(bg, [{ t: "Energy moves through the rope —", c: "#2a2620" }], 632, 1258, 84, 201, { rot: 0.012, dy: 0.012 });
+  textRun(bg, [{ t: "the rope stays where it is.", c: "#2a2620" }], 632, 1368, 84, 202, { rot: 0.012, dy: 0.012 });
+}
+
+boardBase();
+boardInk();
+finishBoard();
+
+// ---------------------------------------------------------------------------
+const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById("c"), antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1);
+renderer.setSize(W, H, false);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.NoToneMapping;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.setClearColor(0x17130f, 1);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x17130f);
+
+// Metals reflect the room, never the void.
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environmentIntensity = 0.35;
+
+// Orthographic, full-board view: nothing is faked in perspective.
+const halfH = 5.3, halfW = halfH * W / H;
+const camera = new THREE.OrthographicCamera(-halfW, halfW, halfH, -halfH, 0.1, 100);
+camera.position.set(0, 0, 14);
+camera.lookAt(0, 0, 0);
+
+scene.add(new THREE.HemisphereLight(0xfff6e6, 0x241d16, 0.85));
+const key = new THREE.DirectionalLight(0xfff0d8, 1.7);
+key.position.set(-5.5, 6.5, 6.0);
+key.castShadow = true;
+key.shadow.mapSize.set(2048, 2048);
+key.shadow.camera.near = 0.5; key.shadow.camera.far = 30;
+key.shadow.camera.left = -11; key.shadow.camera.right = 11;
+key.shadow.camera.top = 9; key.shadow.camera.bottom = -9;
+key.shadow.bias = -0.0008;
+key.shadow.normalBias = 0.02;
+scene.add(key);
+const fill = new THREE.DirectionalLight(0xdce8ff, 0.5);
+fill.position.set(5, 2, 8);
+scene.add(fill);
+
+const tex = new THREE.CanvasTexture(boardCanvas);
+tex.colorSpace = THREE.SRGBColorSpace;
+tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+const boardPlane = new THREE.Mesh(
+  new THREE.PlaneGeometry(16.6, 9.6),
+  new THREE.MeshBasicMaterial({ map: tex, toneMapped: false })
+);
+boardPlane.position.z = 0.126;
+scene.add(boardPlane);
+
+const shadowCatcher = new THREE.Mesh(
+  new THREE.PlaneGeometry(16.6, 9.6),
+  new THREE.ShadowMaterial({ color: 0x241c14, opacity: 0.18, toneMapped: false })
+);
+shadowCatcher.position.z = 0.129;
+shadowCatcher.receiveShadow = true;
+scene.add(shadowCatcher);
+
+new GLTFLoader().load(set, (gltf) => {
+  const stage = gltf.scene;
+  stage.traverse((o) => {
+    if (!o.isMesh) return;
+    o.castShadow = true;
+    o.receiveShadow = true;
+    if (o.material) o.material.envMapIntensity = 1.1;
+  });
+  scene.add(stage);
+  renderer.render(scene, camera);
+
+  const url = renderer.domElement.toDataURL("image/png");
+  const div = document.createElement("div");
+  div.id = "frame";
+  div.textContent = url;
+  document.body.appendChild(div);
+
+  const gl = renderer.getContext();
+  const bw = gl.drawingBufferWidth, bh = gl.drawingBufferHeight;
+  const buf = new Uint8Array(bw * bh * 4);
+  gl.readPixels(0, 0, bw, bh, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+  let sum = 0, clip = 0, dark = 0;
+  for (let i = 0; i < buf.length; i += 4) {
+    const lum = (0.2126 * buf[i] + 0.7152 * buf[i + 1] + 0.0722 * buf[i + 2]) / 255;
+    sum += lum;
+    if (buf[i] > 250 && buf[i + 1] > 250 && buf[i + 2] > 250) clip += 1;
+    if (lum < 8 / 255) dark += 1;
+  }
+  const n = bw * bh;
+  document.title = `t=${t} mean:${(sum / n).toFixed(4)} clip:${(clip / n).toFixed(4)} dark:${(dark / n).toFixed(4)}`;
+}, undefined, (err) => {
+  document.title = "LOAD FAILED: " + err.message;
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${err.message}</pre>`);
+});
+</script></body></html>

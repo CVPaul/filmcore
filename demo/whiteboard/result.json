@@ -1,0 +1,22 @@
+{
+  "style": "Whiteboard Explainer",
+  "zh": "白板讲解",
+  "category": "速写板书 Sketch & Board",
+  "taskId": "8c8529a1",
+  "status": "ok",
+  "costUsd": 2.3036919999999994,
+  "turns": 63,
+  "ms": 412171,
+  "violations": [],
+  "frames": [
+    {
+      "t": 0,
+      "pixels": {
+        "mean": 0.7442,
+        "clip": 0.0005,
+        "dark": 0
+      }
+    }
+  ],
+  "report": "## 做了什么\n\n**`film/sets/demo-whiteboard.pipe`（17 行，上限 60）**\n- 四根画框条 + 悬浮白板笔（笔杆/黑帽/色环/笔尖四段）+ 橙色 hero 磁铁 + 板擦，共 11 个部件。\n- `npx sculta eval --scene` 一次通过：`OK [30ms] parts=11`，每个部件 `WT=ok`。\n- 板面本身没有做成 Sculta 板坯：这个风格的核心是二维表面，按硬性约束 2 放在 `stage.html` 的 canvas 里；pipe 只保留真正的三维物件。这样也避开了 thin-axis 检查把\"竖着的白板\"误判成\"地板做错了\"。\n\n**`web/stage.html`**\n- 2560×1440 的板面 canvas 贴到 1:1 的 board plane 上，正交相机 full-board 视角（无透视）。\n- 板面：暖白渐变、划痕、旧课残影（公式/圈/箭头，4–5%）、干擦笔纹理（destination-out 斑点+拉丝）、ink 以 alpha 0.94 + multiply 合成、斜向窗光反光带。\n- 笔画：重采样 + 法向长波手抖 + 细颤、宽窄变化、起笔加压收笔收锋、圈的起笔越过闭合点、起笔积墨点；句子里的 `energy` 是橙色单字。\n- 三色逻辑：黑 `#23262c` 结构、蓝 `#2a5cb3` 测量/过程、橙 `#d97757` 只给\"能量\"（句子里、波上、磁铁、字幕短杠）。\n- 字幕：off-white 圆角标签、手写字体、橙色短杠、两句分栏，底边留白。\n- 三维部分：Sculta 物件在正交场景里投真实阴影（ShadowMaterial 接收），`RoomEnvironment` + `PMREMGenerator`，`scene.environmentIntensity = 0.35`；金属磁铁有环境可反射。\n\n**渲染**\n```\nOK [30.67ms] parts=11\nt=0  709088 bytes  mean=0.7442  clip=0.0005  dark=0.0000\n```\n图已看过（`out/frames/t0.png`）。三个相关检查（thin-axis / metal-env / exposure）手动跑过，全部返回 null（通过）。只改了 `web/stage.html` 和 `demo-whiteboard.pipe`，没动 `check.mjs`。\n\n## 看图的感觉\n\n第一眼是\"白板\"，不是\"UI 里放了张白板图\"：暖白板面、粗黑手写标题、下划线、右下的板擦和悬浮笔各带自己的投影，右上磁铁压着便签，底部有烧录字幕。构图有区域感：左边标题+一句话+波图，右边便签区，中间用蓝箭头相连；橙色只落在\"能量\"上，视线有落点。\n\n## 还不满意 / 离风格差什么\n\n1. **不是真正的单行笔画字体。** 用的是 Segoe Print 逐字抖动（旋转、基线、字距），它像手写，但不像马克笔一笔一笔写出来的单线骨架。λ 是手画的两笔，因为字体里的 λ 位置/形态不可控。\n2. **两条波仍然有点缠。** \"two copies, one phase apart\" 在便签里比在图上更清楚；蓝色那条已经调细、调淡，但同周期相位差必然多次相交。\n3. **光泽偏弱。** 反光带看得出但不够\"玻璃白板\"；笔的投影还是略硬，磁铁在正对正交视角下更像一个橙色圆片，三维感主要靠投影撑着。\n4. **没有笔槽。** 正对镜头下笔槽只会变成一条横带，所以省了；代价是板擦和笔都更像悬浮道具。\n5. 静帧天生缺失这个风格最强的三件事：书写过程、镜头巡游、每笔的声音；这些只能由后续镜头承担。\n\n另外记了一个环境坑：这台机器的 Git Bash 会把 `/film/sets/...` 参数转成 `C:/Program Files/Git/...`，导致 `render.mjs` 报 `Failed to fetch`。本次渲染用了 `MSYS_NO_PATHCONV=1 node engine/render.mjs /film/sets/demo-whiteboard.glb 0`，与 GLB 本身无关。"
+}
