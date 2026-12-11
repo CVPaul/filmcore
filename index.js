@@ -1,5 +1,5 @@
 /**
- * dailies — a DSH plugin, not an MCP server.
+ * filmcore — a DSH plugin, not an MCP server.
  *
  * The point of a plugin here is the loop, not the packaging: rendering a frame is a
  * two-second round trip, and a tool call is cheaper than shelling out. Everything
@@ -18,7 +18,7 @@ import { fileURLToPath } from "node:url";
 // Resolve the package itself: engine/, web/ and a starter set ship beside this file.
 const SELF = fileURLToPath(new URL(".", import.meta.url)).replace(/[\\/]$/, "");
 
-export const name = "dailies";
+export const name = "filmcore";
 export const inject = ["tools"];
 
 
@@ -45,9 +45,9 @@ function run(root, argv, timeout = 180_000) {
     timeout,
     windowsHide: true,
   });
-  if (res.error) throw new Error(`dailies: ${res.error.message}`);
+  if (res.error) throw new Error(`filmcore: ${res.error.message}`);
   if (res.status !== 0) {
-    throw new Error(`dailies: ${argv[0]} exited ${res.status}\n${(res.stderr || res.stdout || "").slice(-2000)}`);
+    throw new Error(`filmcore: ${argv[0]} exited ${res.status}\n${(res.stderr || res.stdout || "").slice(-2000)}`);
   }
   return res.stdout || "";
 }
@@ -57,7 +57,7 @@ export function apply(ctx, config = {}) {
   const engine = join(root, "engine", "render.mjs");
 
   ctx.tools.register({
-    name: "dailies_frame",
+    name: "filmcore_frame",
     description:
       "Render frames of a code-built set with headless Chrome at the given times (seconds), " +
       "writing PNGs under out/frames/. Deterministic: the same time always yields the same frame.",
@@ -76,7 +76,7 @@ export function apply(ctx, config = {}) {
     },
     output: PASS,
     async execute(args) {
-      if (!existsSync(engine)) throw new Error(`dailies: no engine at ${engine}`);
+      if (!existsSync(engine)) throw new Error(`filmcore: no engine at ${engine}`);
       const set = args.set || "hall.glb";
       const stdout = run(root, [engine, `/film/sets/${set}`, args.times.join(",")]);
       return { frames: stdout.trim().split("\n").filter(Boolean) };
@@ -84,7 +84,7 @@ export function apply(ctx, config = {}) {
   });
 
   ctx.tools.register({
-    name: "dailies_set",
+    name: "filmcore_set",
     description:
       "Compile a Sculta pipe script into a .glb set (and a technical preview), so the set can be " +
       "modelled in code instead of by hand. Writes film/sets/<name>.pipe and .glb.",
@@ -103,7 +103,7 @@ export function apply(ctx, config = {}) {
       const { writeFileSync } = await import("node:fs");
       // The .bin shim is not inside this package when pnpm hoists it to the profile root.
       const bin = findBin(root, "sculta-3d");
-      if (!bin) throw new Error("dailies: sculta-3d is not installed next to this package");
+      if (!bin) throw new Error("filmcore: sculta-3d is not installed next to this package");
       writeFileSync(file, args.pipe, "utf-8");
       const stdout = run(root, [
         bin, "eval", "--scene",

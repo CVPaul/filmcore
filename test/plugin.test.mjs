@@ -10,7 +10,7 @@ function harness(config) {
 
 test("registers a frame tool and a set tool", () => {
   const tools = harness({ root: process.cwd() });
-  assert.deepEqual(tools.map((t) => t.name).sort(), ["dailies_frame", "dailies_set"]);
+  assert.deepEqual(tools.map((t) => t.name).sort(), ["filmcore_frame", "filmcore_set"]);
   for (const t of tools) {
     assert.equal(typeof t.output.render, "function");
     assert.equal(t.parameters.type, "object");
@@ -19,7 +19,7 @@ test("registers a frame tool and a set tool", () => {
 
 test("renders a frame through the tool", async () => {
   const tools = harness({ root: process.cwd() });
-  const frame = tools.find((t) => t.name === "dailies_frame");
+  const frame = tools.find((t) => t.name === "filmcore_frame");
   const out = await frame.execute({ times: [1.5] });
   assert.equal(out.frames.length, 1);
   assert.match(out.frames[0], /t1p5\.png/);
