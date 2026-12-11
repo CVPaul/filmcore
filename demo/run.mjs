@@ -137,7 +137,7 @@ for (const style of queue) {
   process.stdout.write(`[${style.n}/99] ${style.folder.padEnd(26)} `);
   let result;
   try {
-    result = await runTask({ brief: BRIEF(style, doc), set: `demo-${style.folder}`, times, maxTurns: 80 });
+    result = await runTask({ brief: BRIEF(style, doc), set: `demo-${style.folder}`, times, maxTurns: 90, timeoutMs: 1_200_000 });
   } catch (error) {
     console.log(`SERVICE ERROR ${error.message}`);
     continue;

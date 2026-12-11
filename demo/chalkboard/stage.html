@@ -1,0 +1,451 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>html,body{margin:0;background:#000;overflow:hidden}canvas{display:block}</style>
+<script type="importmap">
+{ "imports": {
+  "three": "/three/build/three.module.js",
+  "three/addons/": "/three/examples/jsm/"
+} }
+</script>
+</head>
+<body><canvas id="c"></canvas>
+<script type="module">
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+
+const W = 1280, H = 720;
+window.addEventListener("error", (e) => {
+  document.title = "JS ERROR: " + (e.message || e.error);
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${e.message}</pre>`);
+});
+const p = new URLSearchParams(location.search);
+const t = Number(p.get("t") || 0);
+const set = p.get("set") || "/film/sets/demo-chalkboard.glb";
+
+// ---------------------------------------------------------------------------
+// The slate is a surface, so it is painted in 2D at 2x. Chalk is deposited,
+// not typeset: every character below is centre-line stroke data written by hand.
+// Wood, tray and chalk sticks are real objects and come from Sculta.
+// ---------------------------------------------------------------------------
+const BW = 2560, BH = 1440;
+const WHITE = "#f2efe2", ORANGE = "#e8874a", YELLOW = "#e6d189";
+const boardCanvas = document.createElement("canvas");
+boardCanvas.width = BW; boardCanvas.height = BH;
+const bg = boardCanvas.getContext("2d");
+const chalk = document.createElement("canvas");
+chalk.width = BW; chalk.height = BH;
+const ck = chalk.getContext("2d");
+
+function mulberry32(a) {
+  return function () {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    let r = Math.imul(a ^ (a >>> 15), 1 | a);
+    r = (r + Math.imul(r ^ (r >>> 7), 61 | r)) ^ r;
+    return ((r ^ (r >>> 14)) >>> 0) / 4294967296;
+  };
+}
+function noiseTile(size, amp, seed) {
+  const c = document.createElement("canvas");
+  c.width = c.height = size;
+  const x = c.getContext("2d");
+  const id = x.createImageData(size, size), r = mulberry32(seed);
+  for (let i = 0; i < size * size; i++) {
+    const v = 128 + (r() - 0.5) * amp * 2;
+    id.data[i * 4] = id.data[i * 4 + 1] = id.data[i * 4 + 2] = v;
+    id.data[i * 4 + 3] = 255;
+  }
+  x.putImageData(id, 0, 0);
+  return c;
+}
+// A quiet wood grain for the frame and tray: the only surfaces with depth.
+function woodTexture() {
+  const c = document.createElement("canvas");
+  c.width = c.height = 512;
+  const x = c.getContext("2d"), r = mulberry32(303);
+  x.fillStyle = "#5c4027"; x.fillRect(0, 0, 512, 512);
+  for (let i = 0; i < 220; i++) {
+    const y = r() * 512, dark = r() < 0.6;
+    x.strokeStyle = dark ? `rgba(36,21,11,${0.05 + r() * 0.15})`
+                         : `rgba(146,104,64,${0.04 + r() * 0.10})`;
+    x.lineWidth = 0.6 + r() * 2.4;
+    x.beginPath(); x.moveTo(-10, y);
+    for (let k = 1; k <= 9; k++) {
+      x.lineTo(k / 9 * 532 - 10, y + Math.sin(k * 0.7 + y * 0.03) * 4 + (r() - 0.5) * 3);
+    }
+    x.stroke();
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  return t;
+}
+
+// --- slate -----------------------------------------------------------------
+function boardBase() {
+  const g = bg.createLinearGradient(0, 0, BW, BH);
+  g.addColorStop(0.00, "#20302a");
+  g.addColorStop(0.45, "#1c2a24");
+  g.addColorStop(1.00, "#17231e");
+  bg.fillStyle = g; bg.fillRect(0, 0, BW, BH);
+
+  // very slow mottling, no history on the slate
+  const rnd = mulberry32(11);
+  for (let i = 0; i < 16; i++) {
+    const x = rnd() * BW, y = rnd() * BH, r = 260 + rnd() * 620;
+    const rg = bg.createRadialGradient(x, y, 0, x, y, r);
+    const dark = rnd() < 0.5;
+    rg.addColorStop(0, dark ? "rgba(5,12,9,0.085)" : "rgba(92,120,102,0.070)");
+    rg.addColorStop(1, "rgba(0,0,0,0)");
+    bg.fillStyle = rg; bg.fillRect(x - r, y - r, r * 2, r * 2);
+  }
+
+  // one damp wipe on the right panel: one even pass, soft at both ends
+  bg.save();
+  bg.translate(2010, 720); bg.rotate(-0.12);
+  bg.filter = "blur(24px)";
+  let wg = bg.createLinearGradient(-240, 0, 240, 0);
+  wg.addColorStop(0.00, "rgba(7,15,11,0.01)");
+  wg.addColorStop(0.38, "rgba(7,15,11,0.17)");
+  wg.addColorStop(0.58, "rgba(7,15,11,0.21)");
+  wg.addColorStop(0.78, "rgba(7,15,11,0.16)");
+  wg.addColorStop(1.00, "rgba(7,15,11,0.01)");
+  bg.fillStyle = wg; bg.fillRect(-240, -520, 480, 1040);
+  bg.filter = "blur(16px)";
+  bg.fillStyle = "rgba(2,6,4,0.13)"; bg.fillRect(120, -520, 42, 1040);
+  bg.restore(); bg.filter = "none";
+
+  // fine slate grain, periodic in board space
+  const grain = noiseTile(512, 55, 23);
+  bg.save();
+  bg.globalAlpha = 0.80;
+  bg.globalCompositeOperation = "soft-light";
+  bg.fillStyle = bg.createPattern(grain, "repeat");
+  bg.fillRect(0, 0, BW, BH);
+  bg.restore();
+
+  // light falls away from the windows, upper-left to lower-right
+  const fall = bg.createLinearGradient(0, 0, BW, BH);
+  fall.addColorStop(0.00, "rgba(255,241,214,0.085)");
+  fall.addColorStop(0.42, "rgba(255,241,214,0.015)");
+  fall.addColorStop(1.00, "rgba(0,0,0,0.010)");
+  bg.fillStyle = fall; bg.fillRect(0, 0, BW, BH);
+}
+
+// --- painted grid and panel seam ------------------------------------------
+function paintedLine(ctx, x0, y0, x1, y1, w, color, seed) {
+  const r = mulberry32(seed), n = 26;
+  const dx = x1 - x0, dy = y1 - y0, len = Math.hypot(dx, dy) || 1;
+  const nx = -dy / len, ny = dx / len;
+  const ph = r() * 6.283;
+  ctx.save(); ctx.strokeStyle = color; ctx.lineWidth = w; ctx.lineCap = "round";
+  ctx.beginPath();
+  for (let i = 0; i <= n; i++) {
+    const u = i / n;
+    const wob = Math.sin(u * 9 + ph) * 2.0 + (r() - 0.5) * 1.6;
+    const x = x0 + dx * u + nx * wob, y = y0 + dy * u + ny * wob;
+    i ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+  }
+  ctx.stroke(); ctx.restore();
+}
+function tianzi(x, y, s) {
+  const col = "rgba(132,148,132,0.24)";
+  paintedLine(bg, x, y, x + s, y, 3, col, 71);
+  paintedLine(bg, x + s, y, x + s, y + s, 3, col, 72);
+  paintedLine(bg, x + s, y + s, x, y + s, 3, col, 73);
+  paintedLine(bg, x, y + s, x, y, 3, col, 74);
+  bg.save(); bg.setLineDash([24, 20]);
+  paintedLine(bg, x + s / 2, y, x + s / 2, y + s, 2.5, "rgba(132,148,132,0.17)", 75);
+  paintedLine(bg, x, y + s / 2, x + s, y + s / 2, 2.5, "rgba(132,148,132,0.17)", 76);
+  bg.restore();
+}
+function seam() {
+  const x = 1772;
+  const g = bg.createLinearGradient(x - 24, 0, x + 24, 0);
+  g.addColorStop(0.00, "rgba(4,9,7,0)");
+  g.addColorStop(0.38, "rgba(4,9,7,0.28)");
+  g.addColorStop(0.48, "rgba(2,5,4,0.62)");
+  g.addColorStop(0.53, "rgba(2,5,4,0.62)");
+  g.addColorStop(0.62, "rgba(4,9,7,0.26)");
+  g.addColorStop(1.00, "rgba(4,9,7,0)");
+  bg.fillStyle = g; bg.fillRect(x - 24, 90, 48, BH - 180);
+  bg.fillStyle = "rgba(150,168,151,0.07)";
+  bg.fillRect(x + 14, 90, 3, BH - 180);
+}
+
+// --- chalk engine ----------------------------------------------------------
+// Deposits along the centre line with a 2x2 supersample, a pressure profile,
+// and loose grains only at lift-off. Grain holes are punched afterwards.
+function chalkStroke(ctx, pts, width, color, seed, opt = {}) {
+  if (pts.length < 2) return;
+  const rnd = mulberry32(seed);
+  const dense = [];
+  for (let i = 0; i < pts.length - 1; i++) {
+    const [x0, y0] = pts[i], [x1, y1] = pts[i + 1];
+    const d = Math.hypot(x1 - x0, y1 - y0), n = Math.max(1, Math.ceil(d / 2.1));
+    for (let k = 0; k < n; k++) {
+      const u = k / n;
+      dense.push([x0 + (x1 - x0) * u, y0 + (y1 - y0) * u]);
+    }
+  }
+  dense.push(pts[pts.length - 1]);
+  const N = dense.length, type = opt.type || "line";
+  const ph1 = rnd() * 6.283, ph2 = rnd() * 6.283;
+  ctx.save();
+  ctx.fillStyle = color;
+  ctx.globalAlpha = opt.alpha ?? 0.70;
+  for (let i = 0; i < N; i++) {
+    const u = i / (N - 1), s = i * 2.1;
+    const a = dense[Math.max(0, i - 1)], b = dense[Math.min(N - 1, i + 1)];
+    let nx = -(b[1] - a[1]), ny = b[0] - a[0];
+    const nl = Math.hypot(nx, ny) || 1; nx /= nl; ny /= nl;
+    let prof = 1;
+    if (type === "pie") prof = 1 - 0.80 * Math.pow(u, 1.05);
+    else if (type === "na") prof = 0.70 + 0.42 * Math.pow(Math.max(0, (u - 0.25) / 0.75), 1.25) + 0.30 * Math.max(0, (u - 0.90) / 0.10);
+    else if (type === "shu") prof = 1 - 0.20 * Math.pow(u, 1.4);
+    else if (type === "heng") prof = 1 - 0.07 * u;
+    else if (type === "dian") prof = 1.15 - 0.45 * u;
+    const press = 0.86 + 0.16 * Math.exp(-u * 7) + 0.12 * Math.exp(-(1 - u) * 8);
+    const wob = Math.sin(s * 0.021 + ph1) * width * 0.22
+              + Math.sin(s * 0.083 + ph2) * width * 0.08
+              + (rnd() - 0.5) * width * 0.06;
+    const x = dense[i][0] + nx * wob, y = dense[i][1] + ny * wob;
+    const r = Math.max(0.7, width * 0.5 * prof * press);
+    for (let a2 = 0; a2 < 2; a2++) {
+      for (let b2 = 0; b2 < 2; b2++) {
+        ctx.beginPath();
+        ctx.arc(x + (a2 - 0.5) * 0.8, y + (b2 - 0.5) * 0.8, r * (0.94 + rnd() * 0.12), 0, 6.2832);
+        ctx.fill();
+      }
+    }
+  }
+  // two to five grains where the chalk lifts
+  const last = dense[N - 1];
+  const grains = 2 + Math.floor(rnd() * 4);
+  ctx.globalAlpha = 0.45;
+  for (let i = 0; i < grains; i++) {
+    ctx.beginPath();
+    ctx.arc(last[0] + (rnd() - 0.5) * width * 0.9,
+            last[1] + (rnd() - 0.5) * width * 0.9,
+            0.5 + rnd() * width * 0.045, 0, 6.2832);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+function entryTick(ctx, x, y, width, color, seed) {
+  chalkStroke(ctx, [[x - width * 0.75, y - width * 0.95],
+                    [x - width * 0.28, y - width * 0.34], [x, y]],
+              width * 0.52, color, seed, { type: "line", alpha: 0.62 });
+}
+function chalkEllipse(ctx, cx, cy, rx, ry, width, color, seed) {
+  const pts = [];
+  const start = -2.45, sweep = 6.2832 + 0.55;
+  for (let i = 0; i <= 130; i++) {
+    const a = start + sweep * i / 130;
+    const w = 1 + Math.sin(a * 3.1 + seed) * 0.030 + Math.sin(a * 7.3 + seed * 0.7) * 0.012;
+    pts.push([cx + Math.cos(a) * rx * w, cy + Math.sin(a) * ry * w]);
+  }
+  chalkStroke(ctx, pts, width, color, seed + 3, { type: "line", alpha: 0.72 });
+}
+function drawChar(strokes, x, y, size, color, seed, widthScale) {
+  strokes.forEach((st, i) => {
+    const pts = st.p.map(([u, v]) => [x + u * size, y + v * size]);
+    const w = size * widthScale * st.w;
+    if (st.tick) entryTick(ck, pts[0][0], pts[0][1], w, color, seed + i * 53);
+    chalkStroke(ck, pts, w, color, seed + i * 37, { type: st.t });
+  });
+}
+function chalkText(text, x, y, size, color, seed) {
+  const rnd = mulberry32(seed);
+  ck.save();
+  ck.font = `${size}px "Segoe Print", "Bradley Hand", "Comic Sans MS", cursive`;
+  ck.textBaseline = "alphabetic";
+  ck.fillStyle = color; ck.globalAlpha = 0.88;
+  let cx = x;
+  for (const ch of text) {
+    const cw = ck.measureText(ch).width;
+    if (ch !== " ") {
+      ck.save();
+      ck.translate(cx + cw / 2, y + (rnd() - 0.5) * size * 0.02);
+      ck.rotate((rnd() - 0.5) * 0.026);
+      ck.fillText(ch, -cw / 2, 0);
+      ck.restore();
+    }
+    cx += cw * (0.99 + rnd() * 0.022);
+  }
+  ck.restore();
+  return cx;
+}
+
+// 休: left-right. 亻 is the component the lesson tracks; 木 is the tree.
+const XIU = [
+  { t: "pie",  p: [[.30,.12],[.285,.17],[.255,.23],[.215,.29],[.175,.35],[.155,.395]], w: .95 },
+  { t: "shu",  p: [[.235,.26],[.230,.36],[.222,.46],[.216,.56],[.213,.66]], w: .92, tick: true },
+  { t: "heng", p: [[.40,.40],[.52,.395],[.65,.388],[.78,.382],[.92,.375]], w: 1.00, tick: true },
+  { t: "shu",  p: [[.655,.25],[.653,.36],[.650,.48],[.648,.60],[.646,.72],[.645,.82],[.648,.90]], w: 1.00, tick: true },
+  { t: "pie",  p: [[.652,.50],[.620,.57],[.575,.64],[.525,.71],[.475,.78],[.450,.82]], w: .90 },
+  { t: "na",   p: [[.655,.52],[.700,.60],[.750,.68],[.800,.75],[.850,.80],[.885,.835]], w: .95 },
+];
+const WOOD = [
+  { t: "heng", p: [[.14,.36],[.36,.35],[.60,.345],[.86,.335]], w: 1.10, tick: true },
+  { t: "shu",  p: [[.52,.10],[.515,.28],[.508,.48],[.502,.66],[.498,.82],[.500,.92]], w: 1.10, tick: true },
+  { t: "pie",  p: [[.510,.48],[.460,.56],[.400,.65],[.330,.75],[.260,.84],[.220,.88]], w: 1.00 },
+  { t: "na",   p: [[.515,.50],[.570,.60],[.640,.70],[.710,.79],[.780,.86],[.820,.89]], w: 1.05 },
+];
+
+function boardInk() {
+  // painted grid behind the big character, dull and thin
+  tianzi(300, 300, 720);
+  seam();
+
+  // the lesson: 休, white chalk, 620 px
+  drawChar(XIU, 350, 350, 620, WHITE, 101, 0.054);
+
+  // the one tracked component: 亻, circled in the accent chalk
+  chalkEllipse(ck, 492, 596, 134, 194, 19, ORANGE, 211);
+
+  // a pupil's second hand: 木 and its label, pale yellow, smaller and unsure
+  tianzi(1900, 310, 420);
+  drawChar(WOOD, 1930, 340, 300, YELLOW, 311, 0.070);
+  const end = chalkText("tree", 1912, 800, 78, YELLOW, 321);
+  chalkStroke(ck, [[1918, 822], [end - 24, 826], [end - 70, 820]], 6, YELLOW, 322, { type: "line", alpha: 0.62 });
+  // arrow from the second hand's note up to the character
+  chalkStroke(ck, [[2040, 752], [2044, 716], [2038, 690]], 7, YELLOW, 331, { type: "line", alpha: 0.70 });
+  chalkStroke(ck, [[2038, 690], [2024, 704]], 7, YELLOW, 332, { type: "line", alpha: 0.70 });
+  chalkStroke(ck, [[2038, 690], [2052, 703]], 7, YELLOW, 333, { type: "line", alpha: 0.70 });
+
+  // English line, one size smaller, and a teacher's underline under the word
+  chalkText("rest — a person by a tree", 300, 1140, 86, WHITE, 401);
+  chalkStroke(ck, [[304, 1172], [420, 1168], [540, 1173], [624, 1169]], 7, WHITE, 411, { type: "line", alpha: 0.70 });
+}
+
+// --- finish the slate ------------------------------------------------------
+function finishBoard() {
+  // chalk grain: the slate decides which grains take the chalk
+  const holes = document.createElement("canvas");
+  holes.width = holes.height = 256;
+  const hc = holes.getContext("2d"), id = hc.createImageData(256, 256), r = mulberry32(77);
+  for (let i = 0; i < 256 * 256; i++) {
+    id.data[i * 4 + 3] = Math.max(0, Math.floor((r() - 0.06) * 115));
+  }
+  hc.putImageData(id, 0, 0);
+  ck.save();
+  ck.globalCompositeOperation = "destination-out";
+  ck.fillStyle = ck.createPattern(holes, "repeat");
+  ck.fillRect(0, 0, BW, BH);
+  ck.restore();
+
+  bg.save();
+  bg.globalAlpha = 0.95;
+  bg.drawImage(chalk, 0, 0);
+  bg.restore();
+
+  // edges sit slightly darker in the frame; nothing draws shapes on the writing
+  const edge = (x0, y0, x1, y1, rx, ry, rw, rh) => {
+    const g = bg.createLinearGradient(x0, y0, x1, y1);
+    g.addColorStop(0, "rgba(2,6,4,0.30)");
+    g.addColorStop(1, "rgba(2,6,4,0)");
+    bg.fillStyle = g; bg.fillRect(rx, ry, rw, rh);
+  };
+  edge(0, 0, 46, 0, 0, 0, 46, BH);
+  edge(0, 0, 0, 46, 0, 0, BW, 46);
+  edge(BW, BH, BW - 46, BH, BW - 46, 0, 46, BH);
+  edge(BW, BH, BW, BH - 46, 0, BH - 46, BW, 46);
+}
+
+boardBase();
+boardInk();
+finishBoard();
+
+// ---------------------------------------------------------------------------
+const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById("c"), antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1);
+renderer.setSize(W, H, false);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.NoToneMapping;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.setClearColor(0x16120f, 1);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x16120f);
+
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environmentIntensity = 0.35;
+
+// Orthographic, facing the slate flat. The board is the subject, not the room.
+const halfH = 5.6, halfW = halfH * W / H;
+const camera = new THREE.OrthographicCamera(-halfW, halfW, halfH, -halfH, 0.1, 100);
+camera.position.set(0, 0, 14);
+camera.lookAt(0, 0, 0);
+
+scene.add(new THREE.HemisphereLight(0xfff2df, 0x241b12, 0.62));
+const key = new THREE.DirectionalLight(0xffe9cd, 1.3);
+key.position.set(-5.5, 7.0, 7.5);
+key.castShadow = true;
+key.shadow.mapSize.set(2048, 2048);
+key.shadow.camera.near = 0.5; key.shadow.camera.far = 40;
+key.shadow.camera.left = -12; key.shadow.camera.right = 12;
+key.shadow.camera.top = 8; key.shadow.camera.bottom = -8;
+key.shadow.bias = -0.0008;
+key.shadow.normalBias = 0.02;
+scene.add(key);
+const fill = new THREE.DirectionalLight(0xcfe0ff, 0.38);
+fill.position.set(6, 2, 8);
+scene.add(fill);
+
+const tex = new THREE.CanvasTexture(boardCanvas);
+tex.colorSpace = THREE.SRGBColorSpace;
+tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+const boardPlane = new THREE.Mesh(
+  new THREE.PlaneGeometry(16.6, 9.6),
+  new THREE.MeshBasicMaterial({ map: tex, toneMapped: false })
+);
+boardPlane.position.z = 0.126;
+scene.add(boardPlane);
+
+const woodTex = woodTexture();
+new GLTFLoader().load(set, (gltf) => {
+  const stage = gltf.scene;
+  stage.traverse((o) => {
+    if (!o.isMesh) return;
+    o.castShadow = true;
+    o.receiveShadow = true;
+    if (o.material) {
+      o.material.envMapIntensity = 1.0;
+      if (/^(wood|tray)$/.test(o.material.name || "")) {
+        o.material.map = woodTex;
+        o.material.color.set(0xffffff);
+        o.material.needsUpdate = true;
+      }
+    }
+  });
+  scene.add(stage);
+  renderer.render(scene, camera);
+
+  // Harvest the frame as a data URL: screenshots race the compositor, the canvas does not.
+  const url = renderer.domElement.toDataURL("image/png");
+  const div = document.createElement("div");
+  div.id = "frame";
+  div.textContent = url;
+  document.body.appendChild(div);
+
+  const gl = renderer.getContext();
+  const bw = gl.drawingBufferWidth, bh = gl.drawingBufferHeight;
+  const buf = new Uint8Array(bw * bh * 4);
+  gl.readPixels(0, 0, bw, bh, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+  let sum = 0, clip = 0, dark = 0;
+  for (let i = 0; i < buf.length; i += 4) {
+    const lum = (0.2126 * buf[i] + 0.7152 * buf[i + 1] + 0.0722 * buf[i + 2]) / 255;
+    sum += lum;
+    if (buf[i] > 250 && buf[i + 1] > 250 && buf[i + 2] > 250) clip += 1;
+    if (lum < 8 / 255) dark += 1;
+  }
+  const n = bw * bh;
+  document.title = `t=${t} mean:${(sum / n).toFixed(4)} clip:${(clip / n).toFixed(4)} dark:${(dark / n).toFixed(4)}`;
+}, undefined, (err) => {
+  document.title = "LOAD FAILED: " + err.message;
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${err.message}</pre>`);
+});
+</script></body></html>

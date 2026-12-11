@@ -18,16 +18,8 @@ const W = 1280, H = 720;
 const p = new URLSearchParams(location.search);
 const t = Number(p.get("t") || 0);        // seconds into the shot
 const set = p.get("set") || "/film/sets/hall.glb";
-// The whiteboard explainer is a flat surface, so its ink is 2D canvas over a real
-// 3D board. Only the floating marker and its cast shadow need to be 3D.
-const isWhiteboard = /whiteboard/i.test(set);
-// The impasto demo is a knife-painted canvas. Its paint is real relief, so the
-// camera stands square on to the canvas and light rakes across the ridges.
-const isImpasto = /impasto/i.test(set);
 
-if (isWhiteboard) {
-  renderWhiteboard();
-} else {
+const isImpasto = /impasto/.test(set);
 
 const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById("c"), antialias: true, preserveDrawingBuffer: true });
 renderer.setPixelRatio(1);
@@ -35,30 +27,27 @@ renderer.setSize(W, H, false);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = isImpasto ? 1.08 : 1.05;
+renderer.toneMappingExposure = isImpasto ? 1.0 : 1.05;
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(isImpasto ? 0x0b0806 : 0x05060a);
+scene.background = new THREE.Color(isImpasto ? 0x140e0b : 0x05060a);
 if (!isImpasto) scene.fog = new THREE.FogExp2(0x05060a, 0.035);
 
 // A metal with no environment reflects nothing and renders black. This one line is
 // the difference between "brass ring" and "black ring".
 const pmrem = new THREE.PMREMGenerator(renderer);
 scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-scene.environmentIntensity = 0.35;
+scene.environmentIntensity = isImpasto ? 0.34 : 0.35;
 
-// The impasto canvas is 19.6 x 11.2 units: an orthographic frame that fills the
-// picture edge to edge, so the wall's silhouette never reads as a painted plate
-// hanging in a dark room.
-const camera = isImpasto
-  ? new THREE.OrthographicCamera(-9.955, 9.955, 5.6, -5.6, 0.1, 100)
-  : new THREE.PerspectiveCamera(32, W / H, 0.1, 200);
-
+let camera;
 if (isImpasto) {
-  camera.position.set(0, 5.6, 30);
-  camera.lookAt(0, 5.6, 0);
+  // The painting is a vertical wall in X-Z (Z-up): orthographic, framing it exactly.
+  camera = new THREE.OrthographicCamera(-9.85, 9.85, 5.54, -5.54, 0.1, 100);
+  camera.position.set(0, 5.54, 20);
+  camera.lookAt(0, 5.54, 0);
 } else {
+  camera = new THREE.PerspectiveCamera(32, W / H, 0.1, 200);
   // A slow dolly: the shot is the move, not the object.
   const z = 13.0 - t * 0.55;
   const y = 2.2 + t * 0.06;
@@ -67,34 +56,34 @@ if (isImpasto) {
 }
 
 if (isImpasto) {
-  // Value structure first: a cool fill keeps the shadows readable, one warm key
-  // rakes down from the upper right, and a cool back light separates the sky.
-  scene.environmentIntensity = 0.12;
-  scene.add(new THREE.HemisphereLight(0x9fb4dd, 0x2a1710, 0.34));
+  // Raking warm key from upper-left-front, so every knife ridge throws a small shadow.
+  // Cool ambient fills the shadow planes; no fog, because fog would flatten the paint.
+  scene.add(new THREE.HemisphereLight(0x8296c4, 0x3a3a46, 0.72));
+  // Shadowed paint keeps its colour; an oil painting does not go black in the shade.
+  scene.add(new THREE.AmbientLight(0x77809a, 0.32));
 
-  const key = new THREE.DirectionalLight(0xffd6a2, 3.4);
-  key.position.set(13, 8, 3.2);
-  key.target.position.set(-1, 4.5, 0);
+  const key = new THREE.DirectionalLight(0xffd2a0, 2.35);
+  key.position.set(-8, 8.2, 6.5);
+  key.target.position.set(0, 5.5, 0);
   key.castShadow = true;
   key.shadow.mapSize.set(2048, 2048);
-  key.shadow.camera.near = 1;
-  key.shadow.camera.far = 60;
-  key.shadow.camera.left = -14; key.shadow.camera.right = 14;
-  key.shadow.camera.top = 14; key.shadow.camera.bottom = -14;
+  key.shadow.camera.near = 0.5;
+  key.shadow.camera.far = 40;
+  key.shadow.camera.left = -11; key.shadow.camera.right = 11;
+  key.shadow.camera.top = 11; key.shadow.camera.bottom = -11;
   key.shadow.bias = -0.0006;
-  key.shadow.normalBias = 0.008;
-  key.shadow.radius = 1.2;
+  key.shadow.normalBias = 0.015;
   scene.add(key, key.target);
 
-  // A low graze from the right picks the ridge tops of the field; the cool fill
-  // from camera-left keeps the shadow side from going black.
-  const graze = new THREE.DirectionalLight(0xffb36a, 0.55);
-  graze.position.set(6, 1.2, 8);
-  scene.add(graze);
-
-  const cool = new THREE.DirectionalLight(0x7c9bd4, 0.5);
-  cool.position.set(-10, 9, 10);
+  const cool = new THREE.DirectionalLight(0x8fb6ff, 0.6);
+  cool.position.set(8.5, 3.5, 7);
   scene.add(cool);
+
+  // The sun's own warmth on nearby paint. Ships with a short falloff so it is a glow,
+  // not a second exposure.
+  const glow = new THREE.PointLight(0xffb45e, 9, 26, 2);
+  glow.position.set(4.3, 4.3, 4.2);
+  scene.add(glow);
 } else {
   // Cold ambient fill, one warm key from behind the monolith, one cool rim from camera-left.
   scene.add(new THREE.HemisphereLight(0x3b4a63, 0x141018, 0.9));
@@ -126,12 +115,12 @@ new GLTFLoader().load(set, (gltf) => {
   stage.rotation.x = 0; // Sculta exports glTF Y-up: the set is already oriented.
   stage.traverse((o) => {
     if (!o.isMesh) return;
-    o.castShadow = true;
+    // Paint strokes shade by their facets, but do not cast long shadows: each stroke
+    // shadowing the one behind turns a calm plane into camouflage.
+    const isPaint = o.name.startsWith("paint_");
+    o.castShadow = !isPaint;
     o.receiveShadow = true;
-    o.material.envMapIntensity = 1.0;
-    // Knife facets, not a smooth bump: flat normals make each plane of paint
-    // catch the rake as a separate cut.
-    if (isImpasto) { o.material.flatShading = true; o.material.needsUpdate = true; }
+    o.material.envMapIntensity = isImpasto ? 0.8 : 1.0;
   });
   scene.add(stage);
   renderer.render(scene, camera);
@@ -161,489 +150,4 @@ new GLTFLoader().load(set, (gltf) => {
   document.title = "LOAD FAILED: " + err.message;
   document.body.insertAdjacentHTML("beforeend", `<pre id="err">${err.message}</pre>`);
 });
-
-} // end studio paths
-
-// ---------------------------------------------------------------------------
-// Whiteboard explainer. The board is 16 x 9 units in an orthographic frame, so
-// board space maps to pixels linearly and 2D ink can be composited exactly over
-// the 3D board render.
-// ---------------------------------------------------------------------------
-function renderWhiteboard() {
-  const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById("c"), antialias: true, preserveDrawingBuffer: true });
-  renderer.setPixelRatio(1);
-  renderer.setSize(W, H, false);
-  renderer.shadowMap.enabled = true;
-  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-  renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.0;
-  renderer.outputColorSpace = THREE.SRGBColorSpace;
-
-  const scene = new THREE.Scene();
-  scene.background = new THREE.Color(0xf2ede2);
-
-  // Glossy plastic props need something to reflect; the board itself is diffuse.
-  const pmrem = new THREE.PMREMGenerator(renderer);
-  scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-  scene.environmentIntensity = 0.35;
-
-  // 16 x 9 board in a 1280 x 720 frame = exactly 80 px per unit.
-  const camera = new THREE.OrthographicCamera(-8, 8, 4.5, -4.5, 0.1, 100);
-  camera.position.set(0, 0, 20);
-  camera.lookAt(0, 0, 0);
-
-  scene.add(new THREE.HemisphereLight(0xfff8ec, 0xd9d2c2, 0.9));
-  const key = new THREE.DirectionalLight(0xfff2dd, 3.8);
-  key.position.set(-7, 7, 4.5);
-  key.castShadow = true;
-  key.shadow.mapSize.set(2048, 2048);
-  key.shadow.camera.near = 1; key.shadow.camera.far = 40;
-  key.shadow.camera.left = -10; key.shadow.camera.right = 10;
-  key.shadow.camera.top = 10; key.shadow.camera.bottom = -10;
-  key.shadow.bias = -0.0008;
-  key.shadow.radius = 7;
-  scene.add(key);
-  const fill = new THREE.DirectionalLight(0xe9f0ff, 0.25);
-  fill.position.set(7, -2, 6);
-  scene.add(fill);
-
-  new GLTFLoader().load(set, (gltf) => {
-    gltf.scene.traverse((o) => {
-      if (!o.isMesh) return;
-      o.castShadow = true;
-      o.receiveShadow = true;
-      o.material.envMapIntensity = 0.4;
-    });
-    scene.add(gltf.scene);
-    scene.add(makeMarker(NIB.x, NIB.y));
-    renderer.render(scene, camera);
-
-    // Ink is composited into the WebGL frame, then the whole still is harvested
-    // from one canvas: screenshots race the compositor, this does not.
-    const { url, stats } = composeWhiteboard(renderer.domElement);
-    const div = document.createElement("div");
-    div.id = "frame";
-    div.textContent = url;
-    document.body.appendChild(div);
-    document.title = `t=${t} mean:${stats.mean.toFixed(4)} clip:${stats.clip.toFixed(4)} dark:${stats.dark.toFixed(4)}`;
-  }, undefined, (err) => {
-    document.title = "LOAD FAILED: " + err.message;
-    document.body.insertAdjacentHTML("beforeend", `<pre id="err">${err.message}</pre>`);
-  });
-}
-
-// Board coords from screen pixels (the ortho frustum is exactly 1280 x 720).
-const NIB = { x: 1046, y: 439 };
-const bX = (px) => (px / W) * 16 - 8;
-const bY = (py) => 4.5 - (py / H) * 9;
-
-// A dry-erase marker with no hand. Nib at the origin, barrel up and leaning right.
-function makeMarker(px, py) {
-  const g = new THREE.Group();
-  const body = new THREE.MeshStandardMaterial({ color: 0xf3f0e8, roughness: 0.34, metalness: 0.0 });
-  const cap = new THREE.MeshStandardMaterial({ color: 0xd97757, roughness: 0.34, metalness: 0.0 });
-  const felt = new THREE.MeshStandardMaterial({ color: 0x3b3b3e, roughness: 0.8, metalness: 0.0 });
-  const add = (geo, mat, y) => {
-    const m = new THREE.Mesh(geo, mat);
-    m.position.y = y;
-    m.castShadow = true;
-    m.receiveShadow = true;
-    g.add(m);
-  };
-  add(new THREE.CylinderGeometry(0.018, 0.062, 0.11, 16), felt, 0.055);
-  add(new THREE.CylinderGeometry(0.068, 0.074, 0.92, 24), body, 0.57);
-  add(new THREE.CylinderGeometry(0.078, 0.078, 0.035, 24), cap, 0.66);
-  add(new THREE.CylinderGeometry(0.078, 0.077, 0.34, 24), cap, 0.92);
-  add(new THREE.SphereGeometry(0.077, 20, 10), cap, 1.09);
-  g.rotation.z = -0.5; // leans up-right; the nib keeps its board position
-  g.scale.setScalar(1.35);
-  g.position.set(bX(px), bY(py), 0.45); // floats off the board, so the shadow is cast offset
-  return g;
-}
-
-// ---------------------------------------------------------------------------
-// Canvas side of the whiteboard.
-// ---------------------------------------------------------------------------
-const BLACK = "#23262c", BLUE = "#2a5cb3", ORANGE = "#d97757";
-
-let seed = 0xC0FFEE;
-const rnd = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 2 ** 32);
-const rr = (a, b) => a + (b - a) * rnd();
-
-// --- single-line hand: glyphs are polylines in a 0..1 box, y down ---
-const arcPts = (cx, cy, rx, ry, a0, a1, n = 20) =>
-  Array.from({ length: n + 1 }, (_, i) => {
-    const a = a0 + ((a1 - a0) * i) / n;
-    return [cx + rx * Math.cos(a), cy + ry * Math.sin(a)];
-  });
-const GL = {
-  A: { s: [[[0, 1], [0.5, 0], [1, 1]], [[0.17, 0.66], [0.83, 0.66]]] },
-  B: { s: [[[0, 1], [0, 0]], [[0, 0], [0.66, 0.06], [0.8, 0.26], [0.62, 0.47], [0, 0.5]], [[0, 0.5], [0.7, 0.57], [0.84, 0.78], [0.6, 0.97], [0, 1]]] },
-  C: { s: [arcPts(0.54, 0.5, 0.44, 0.5, -0.95, -5.1, 20)] },
-  D: { s: [[[0, 1], [0, 0]], [[0, 0], [0.55, 0.06], [0.84, 0.3], [0.84, 0.7], [0.55, 0.95], [0, 1]]] },
-  E: { s: [[[0.84, 0], [0, 0], [0, 1], [0.86, 1]], [[0, 0.5], [0.62, 0.5]]] },
-  F: { s: [[[0.84, 0], [0, 0], [0, 1]], [[0, 0.5], [0.62, 0.5]]] },
-  G: { s: [arcPts(0.52, 0.5, 0.44, 0.5, -0.9, -5.15, 20), [[0.92, 0.47], [0.55, 0.47], [0.55, 0.62]]] },
-  H: { s: [[[0, 0], [0, 1]], [[1, 0], [1, 1]], [[0, 0.53], [1, 0.53]]] },
-  I: { w: 0.3, s: [[[0.5, 0], [0.5, 1]]] },
-  K: { s: [[[0, 0], [0, 1]], [[0.9, 0], [0.06, 0.62]], [[0.36, 0.44], [0.96, 1]]] },
-  L: { s: [[[0, 0], [0, 1], [0.82, 1]]] },
-  M: { s: [[[0, 1], [0, 0], [0.5, 0.56], [1, 0], [1, 1]]] },
-  N: { s: [[[0, 1], [0, 0], [1, 1], [1, 0]]] },
-  O: { s: [arcPts(0.5, 0.5, 0.46, 0.5, -1.7, -1.7 + 6.45, 24)] },
-  P: { s: [[[0, 1], [0, 0]], [[0, 0], [0.7, 0.05], [0.86, 0.28], [0.68, 0.51], [0, 0.53]]] },
-  R: { s: [[[0, 1], [0, 0]], [[0, 0], [0.7, 0.05], [0.86, 0.28], [0.68, 0.5], [0, 0.52]], [[0.42, 0.52], [0.95, 1]]] },
-  S: { s: [[[0.84, 0.12], [0.5, 0.02], [0.2, 0.13], [0.21, 0.38], [0.5, 0.5], [0.76, 0.6], [0.8, 0.81], [0.5, 0.98], [0.18, 0.9]]] },
-  T: { s: [[[0, 0.03], [1, 0.03]], [[0.5, 0], [0.5, 1]]] },
-  U: { s: [[[0, 0], [0, 0.7], [0.16, 0.94], [0.55, 1], [0.84, 0.9], [1, 0.68], [1, 0]]] },
-  V: { s: [[[0, 0], [0.5, 1], [1, 0]]] },
-  W: { s: [[[0, 0], [0.2, 1], [0.5, 0.35], [0.8, 1], [1, 0]]] },
-  X: { s: [[[0, 0], [1, 1]], [[1, 0], [0, 1]]] },
-  Y: { s: [[[0, 0], [0.5, 0.5], [1, 0]], [[0.5, 0.5], [0.5, 1]]] },
-  "0": { s: [arcPts(0.5, 0.5, 0.42, 0.5, -1.6, 4.9, 22)] },
-  "1": { w: 0.62, s: [[[0.16, 0.2], [0.52, 0], [0.52, 1]]] },
-  "2": { s: [[[0.14, 0.18], [0.36, 0.03], [0.7, 0.06], [0.8, 0.27], [0.64, 0.5], [0.14, 1], [0.86, 1]]] },
-  "3": { s: [[[0.14, 0.08], [0.7, 0.05], [0.78, 0.28], [0.45, 0.45], [0.76, 0.55], [0.8, 0.82], [0.5, 0.98], [0.16, 0.9]]] },
-  "4": { s: [[[0.64, 0.02], [0.12, 0.64], [0.9, 0.64]], [[0.66, 0.34], [0.66, 1]]] },
-  "5": { s: [[[0.8, 0.05], [0.25, 0.05], [0.2, 0.45], [0.55, 0.42], [0.8, 0.6], [0.75, 0.85], [0.45, 0.98], [0.14, 0.88]]] },
-  "7": { s: [[[0.14, 0.05], [0.86, 0.05], [0.4, 1]]] },
-  "8": { s: [arcPts(0.5, 0.26, 0.3, 0.25, 0.4, 0.4 + 5.6, 16), arcPts(0.5, 0.74, 0.36, 0.25, 4.0, 4.0 + 5.7, 16)] },
-  ".": { w: 0.28, s: [[[0.5, 0.94], [0.56, 0.96]]] },
-  ",": { w: 0.28, s: [[[0.58, 0.9], [0.42, 1.12]]] },
-  ":": { w: 0.28, s: [[[0.5, 0.42], [0.54, 0.44]], [[0.5, 0.92], [0.54, 0.94]]] },
-  "-": { w: 0.5, s: [[[0, 0.55], [1, 0.55]]] },
-  "+": { w: 0.7, s: [[[0, 0.55], [1, 0.55]], [[0.5, 0.05], [0.5, 1]]] },
-  "=": { w: 0.7, s: [[[0, 0.38], [1, 0.38]], [[0, 0.68], [1, 0.68]]] },
-  "×": { w: 0.7, s: [[[0.1, 0.2], [0.9, 0.8]], [[0.9, 0.2], [0.1, 0.8]]] },
-  "/": { w: 0.6, s: [[[0.1, 1.05], [0.9, -0.05]]] },
-  "?": { s: [[[0.15, 0.2], [0.4, 0.02], [0.72, 0.08], [0.8, 0.3], [0.55, 0.5], [0.5, 0.68]], [[0.48, 0.93], [0.52, 0.95]]] },
-};
-
-function resample(pts, step) {
-  const out = [];
-  for (let i = 0; i < pts.length - 1; i++) {
-    const a = pts[i], b = pts[i + 1];
-    const d = Math.hypot(b.x - a.x, b.y - a.y);
-    if (d < 1e-4) continue;
-    const n = Math.max(1, Math.ceil(d / step));
-    for (let k = 0; k < n; k++) {
-      const u = k / n;
-      out.push({ x: a.x + (b.x - a.x) * u, y: a.y + (b.y - a.y) * u });
-    }
-  }
-  out.push(pts[pts.length - 1]);
-  return out;
-}
-
-// Marker physics: resample, low-frequency wobble along the normal, finer tremor,
-// chisel width by direction, pressure ramp in and a short taper out.
-function inkStroke(ctx, pts, w, color, o = {}) {
-  const q = resample(pts, Math.max(1.15, w * 0.55));
-  if (q.length < 2) return;
-  const amp = o.wobble ?? w * 0.22;
-  const phase = o.seed ?? rnd() * 10;
-  const ramp = o.ramp ?? 0.075;
-  let prev = null;
-  for (let i = 0; i < q.length; i++) {
-    const u = i / (q.length - 1);
-    const a = q[Math.min(i + 1, q.length - 1)], b = q[Math.max(i - 1, 0)];
-    const dx = a.x - b.x, dy = a.y - b.y;
-    const l = Math.hypot(dx, dy) || 1;
-    const nx = -dy / l, ny = dx / l;
-    const wob = Math.sin(u * 13 + phase * 7) * amp + Math.sin(u * 63 + phase * 3) * amp * 0.18;
-    const px = q[i].x + nx * wob, py = q[i].y + ny * wob;
-    let press = 1;
-    if (u < ramp) press = 0.5 + 0.5 * (u / ramp);
-    if (u > 1 - ramp * 0.8) press = 0.4 + 0.6 * ((1 - u) / (ramp * 0.8));
-    const chisel = 1 + 0.16 * Math.cos(Math.atan2(dy, dx) * 2 + 0.8);
-    ctx.strokeStyle = color;
-    ctx.lineWidth = Math.max(0.6, w * press * chisel);
-    ctx.lineCap = "round";
-    ctx.lineJoin = "round";
-    if (prev) {
-      ctx.beginPath();
-      ctx.moveTo(prev.x, prev.y);
-      ctx.lineTo(px, py);
-      ctx.stroke();
-    }
-    prev = { x: px, y: py };
-  }
-}
-
-let pools = []; // pooled ink dots at the start of long strokes
-function write(ctx, text, x, baseline, cap, color, o = {}) {
-  const lw = cap * 0.125;
-  let cx = x;
-  for (const ch of text) {
-    if (ch === " ") { cx += cap * (o.space ?? 0.46); continue; }
-    const g = GL[ch];
-    if (!g) { cx += cap * 0.6; continue; }
-    const gw = g.w ?? 1;
-    const sx = cap * 0.74 * gw;
-    const rot = rr(-0.035, 0.035) * (o.jitter ?? 1);
-    const dy = rr(-0.018, 0.018) * cap * (o.jitter ?? 1);
-    const sc = 1 + rr(-0.025, 0.025) * (o.jitter ?? 1);
-    ctx.save();
-    ctx.translate(cx + sx * 0.42, baseline - cap * 0.5 + dy);
-    ctx.rotate(rot);
-    ctx.scale(sc, sc);
-    ctx.translate(-sx * 0.42, cap * 0.5);
-    for (const st of g.s) {
-      const pts = st.map(([gx, gy]) => ({ x: gx * sx, y: gy * cap }));
-      inkStroke(ctx, pts, lw, color, { seed: rnd() * 10, wobble: cap * 0.012, ramp: 0.12 });
-    }
-    ctx.restore();
-    cx += sx + cap * 0.19;
-  }
-  return cx;
-}
-
-function roughBox(ctx, x, y, w, h, lw, color) {
-  const o = 4 + rr(0, 4);
-  const bow = () => rr(-2, 2);
-  inkStroke(ctx, [{ x: x - o, y: y + bow() }, { x: x + w * 0.5, y: y + bow() }, { x: x + w + o, y: y + bow() }], lw, color, { wobble: 1.6 });
-  inkStroke(ctx, [{ x: x + w + bow(), y: y - o }, { x: x + w + bow(), y: y + h * 0.5 }, { x: x + w + bow(), y: y + h + o }], lw, color, { wobble: 1.6 });
-  inkStroke(ctx, [{ x: x + w + o, y: y + h + bow() }, { x: x + w * 0.5, y: y + h + bow() }, { x: x - o, y: y + h + bow() }], lw, color, { wobble: 1.6 });
-  inkStroke(ctx, [{ x: x + bow(), y: y + h + o }, { x: x + bow(), y: y + h * 0.5 }, { x: x + bow(), y: y - o }], lw, color, { wobble: 1.6 });
-}
-
-function arrow(ctx, x1, y1, x2, y2, lw, color) {
-  const mx = (x1 + x2) / 2 + rr(-8, 8), my = (y1 + y2) / 2 + rr(-6, 6);
-  inkStroke(ctx, [{ x: x1, y: y1 }, { x: mx, y: my }, { x: x2, y: y2 }], lw, color, { wobble: 1.4 });
-  const a = Math.atan2(y2 - y1, x2 - x1);
-  for (const s of [-0.5, 0.5]) {
-    inkStroke(ctx, [
-      { x: x2, y: y2 },
-      { x: x2 - Math.cos(a + s) * 16, y: y2 - Math.sin(a + s) * 16 },
-    ], lw * 0.9, color, { wobble: 0.8 });
-  }
-}
-
-function composeWhiteboard(glCanvas) {
-  const cv = document.createElement("canvas");
-  cv.width = W; cv.height = H;
-  const ctx = cv.getContext("2d");
-  ctx.drawImage(glCanvas, 0, 0, W, H);
-
-  // Board scuffs: a few dozen soft faint marks, locked to board space.
-  for (let i = 0; i < 46; i++) {
-    const x = rr(0, W), y = rr(0, H), r = rr(6, 60);
-    const g = ctx.createRadialGradient(x, y, 0, x, y, r);
-    g.addColorStop(0, `rgba(120,112,96,${rr(0.012, 0.035).toFixed(3)})`);
-    g.addColorStop(1, "rgba(120,112,96,0)");
-    ctx.fillStyle = g;
-    ctx.fillRect(x - r, y - r, r * 2, r * 2);
-  }
-  for (let i = 0; i < 26; i++) {
-    const x = rr(0, W), y = rr(0, H);
-    ctx.strokeStyle = `rgba(255,255,255,${rr(0.05, 0.16).toFixed(2)})`;
-    ctx.lineWidth = rr(0.4, 1.2);
-    ctx.beginPath();
-    ctx.moveTo(x, y);
-    ctx.lineTo(x + rr(-90, 90), y + rr(-24, 24));
-    ctx.stroke();
-  }
-
-  // Ghosts of old lessons at 5-10%: they are never part of this argument.
-  const ghost = (color, a, draw) => { ctx.save(); ctx.globalAlpha = a; ctx.strokeStyle = color; ctx.globalCompositeOperation = "multiply"; draw(ctx); ctx.restore(); };
-  ghost("#9aa3ac", 0.075, (c) => { c.lineWidth = 3; c.beginPath(); c.ellipse(1052, 590, 96, 30, -0.08, 0, Math.PI * 2); c.stroke(); });
-  ghost("#9aa3ac", 0.06, (c) => { c.lineWidth = 3; c.beginPath(); c.moveTo(700, 300); c.bezierCurveTo(760, 278, 820, 292, 842, 318); c.stroke(); c.beginPath(); c.moveTo(830, 302); c.lineTo(848, 320); c.lineTo(822, 326); c.stroke(); });
-  ghost("#a9b8cf", 0.055, (c) => { c.lineWidth = 3; c.strokeRect(78, 74, 148, 60); });
-  ghost("#9aa3ac", 0.07, (c) => { c.font = "italic 32px Georgia"; c.fillStyle = "#9aa3ac"; c.fillText("v0.9", 1140, 640); });
-  ghost("#a9b8cf", 0.05, (c) => { c.lineWidth = 3; c.beginPath(); c.moveTo(880, 250); c.lineTo(1120, 250); c.stroke(); });
-  ghost("#9aa3ac", 0.045, (c) => { c.lineWidth = 2; c.beginPath(); c.moveTo(420, 640); c.lineTo(560, 618); c.stroke(); });
-
-  // Fresh ink lives on its own layer so dry-marker texture can punch holes in it.
-  const ink = document.createElement("canvas");
-  ink.width = W; ink.height = H;
-  const ic = ink.getContext("2d");
-  pools = [];
-
-  const capTitle = 96;
-  write(ic, "HOW A FRAME", 82, 172, capTitle, BLACK);
-  write(ic, "IS MADE", 82, 292, capTitle, BLACK);
-
-  // Diagram: the simplest geometry that carries the sentence.
-  const by = 430, bh = 112;
-  roughBox(ic, 86, by, 180, bh, 7.5, BLACK);
-  roughBox(ic, 350, by, 170, bh, 7.5, BLACK);
-  roughBox(ic, 604, by, 188, bh, 7.5, BLACK);
-  roughBox(ic, 876, by, 160, bh, 7.5, BLACK);
-  write(ic, "SET", 121, by + 68, 44, BLACK);
-  write(ic, "LIGHT", 356, by + 68, 38, BLACK);
-  write(ic, "CAMERA", 626, by + 68, 30, BLACK);
-  write(ic, "PNG", 899, by + 68, 46, BLACK);
-
-  arrow(ic, 266, by + 56, 346, by + 56, 8, BLUE);
-  arrow(ic, 520, by + 56, 600, by + 56, 8, BLUE);
-  arrow(ic, 792, by + 56, 872, by + 56, 8, BLUE);
-
-  // The accent: one thing per region. The output is the only orange idea, and its
-  // ring is the stroke still being written at t=0; the nib is parked on its end.
-  pools.push({ x: 1023, y: 419, r: 5 });
-  inkStroke(ic, arcPts(956, by + 56, 108, 86, -0.9, -0.9 + 6.6, 60).map(([x, y]) => ({ x, y })), 8.5, ORANGE, { wobble: 1.3, ramp: 0.02, seed: 3.1 });
-
-  write(ic, "LIGHT IN, PIXELS OUT.", 90, 592, 25, BLUE, { jitter: 1.2 });
-
-  // Dry-marker texture: speckle and streaks subtracted from the ink, locked to
-  // board space. The camera is close, so it stays visible.
-  const tile = document.createElement("canvas");
-  tile.width = 256; tile.height = 256;
-  const tc = tile.getContext("2d");
-  for (let i = 0; i < 2600; i++) {
-    tc.fillStyle = `rgba(255,255,255,${rr(0.1, 0.5).toFixed(2)})`;
-    const s = rr(0.4, 1.7);
-    tc.fillRect(rr(0, 256), rr(0, 256), s, s);
-  }
-  for (let i = 0; i < 42; i++) {
-    tc.strokeStyle = `rgba(255,255,255,${rr(0.05, 0.16).toFixed(2)})`;
-    tc.lineWidth = rr(0.6, 2.4);
-    const x = rr(0, 256), y = rr(0, 256);
-    tc.beginPath(); tc.moveTo(x, y); tc.lineTo(x + rr(-60, 60), y + rr(-7, 7)); tc.stroke();
-  }
-  ic.globalCompositeOperation = "destination-out";
-  ic.globalAlpha = 0.5;
-  ic.fillStyle = ic.createPattern(tile, "repeat");
-  ic.fillRect(0, 0, W, H);
-  ic.globalCompositeOperation = "source-over";
-  ic.globalAlpha = 1;
-
-  // Real marker ink is ~0.94 alpha and multiply: overlaps darken, the board shows through.
-  ctx.globalCompositeOperation = "multiply";
-  ctx.globalAlpha = 0.94;
-  ctx.drawImage(ink, 0, 0);
-  ctx.globalAlpha = 1;
-  // Darker pool where the nib landed on long strokes.
-  for (const d of pools) {
-    ctx.beginPath();
-    ctx.fillStyle = BLACK;
-    ctx.arc(d.x, d.y, d.r, 0, Math.PI * 2);
-    ctx.fill();
-  }
-  ctx.globalCompositeOperation = "source-over";
-
-  // The magnet and its note are props: physical, so they sit above the ink.
-  drawCardAndMagnet(ctx);
-
-  // Warm room light pooling from the upper left: the board is lit, not printed.
-  const pool = ctx.createRadialGradient(210, 40, 20, 210, 40, 640);
-  pool.addColorStop(0, "rgba(255,250,232,0.2)");
-  pool.addColorStop(1, "rgba(255,250,232,0)");
-  ctx.globalCompositeOperation = "screen";
-  ctx.fillStyle = pool;
-  ctx.fillRect(0, 0, W, H);
-  ctx.globalCompositeOperation = "source-over";
-
-  // Window sheen: the one detail that sells "glossy". Two panes of a soft window,
-  // white bands over a diagonal.
-  const band = (shift, alpha, width) => {
-    const s = ctx.createLinearGradient(180 + shift, H + 120, 1050 + shift, -80);
-    s.addColorStop(0, "rgba(255,255,255,0)");
-    s.addColorStop(0.5 - width, "rgba(255,255,255,0)");
-    s.addColorStop(0.5, `rgba(255,255,255,${alpha})`);
-    s.addColorStop(0.5 + width, "rgba(255,255,255,0)");
-    s.addColorStop(1, "rgba(255,255,255,0)");
-    return s;
-  };
-  ctx.globalCompositeOperation = "screen";
-  ctx.fillStyle = band(0, 0.2, 0.12);
-  ctx.fillRect(0, 0, W, H);
-  ctx.fillStyle = band(150, 0.11, 0.04);
-  ctx.fillRect(0, 0, W, H);
-  ctx.globalCompositeOperation = "source-over";
-
-  // A soft warm fall-off keeps the board from reading as printer paper.
-  const vig = ctx.createRadialGradient(W * 0.48, H * 0.42, H * 0.2, W * 0.5, H * 0.5, H * 0.95);
-  vig.addColorStop(0, "rgba(80,66,46,0)");
-  vig.addColorStop(1, "rgba(80,66,46,0.13)");
-  ctx.globalCompositeOperation = "multiply";
-  ctx.fillStyle = vig;
-  ctx.fillRect(0, 0, W, H);
-  ctx.globalCompositeOperation = "source-over";
-
-  drawSubtitle(ctx);
-
-  // Measure the composited frame: exposure errors are obvious in pixels and
-  // invisible in code.
-  const img = ctx.getImageData(0, 0, W, H).data;
-  let sum = 0, clip = 0, dark = 0;
-  for (let i = 0; i < img.length; i += 4) {
-    const lum = (0.2126 * img[i] + 0.7152 * img[i + 1] + 0.0722 * img[i + 2]) / 255;
-    sum += lum;
-    if (img[i] > 250 && img[i + 1] > 250 && img[i + 2] > 250) clip++;
-    if (lum < 8 / 255) dark++;
-  }
-  const n = W * H;
-  return { url: cv.toDataURL("image/png"), stats: { mean: sum / n, clip: clip / n, dark: dark / n } };
-}
-
-function drawCardAndMagnet(ctx) {
-  ctx.save();
-  ctx.translate(1112, 128);
-  ctx.rotate(-0.055);
-  ctx.shadowColor = "rgba(52,44,30,0.30)";
-  ctx.shadowBlur = 16;
-  ctx.shadowOffsetX = 5;
-  ctx.shadowOffsetY = 7;
-  ctx.fillStyle = "#fcf8ec";
-  ctx.beginPath();
-  ctx.roundRect(-92, -54, 184, 108, 3);
-  ctx.fill();
-  ctx.shadowColor = "transparent";
-  ctx.strokeStyle = "rgba(120,110,90,0.18)";
-  ctx.lineWidth = 1.5;
-  ctx.stroke();
-  // A little handwritten note, pinned by the hero magnet.
-  const ink = document.createElement("canvas");
-  ink.width = 184; ink.height = 108;
-  const ic = ink.getContext("2d");
-  write(ic, "TAKE 01", 40, 46, 26, BLACK, { jitter: 1.3 });
-  inkStroke(ic, [{ x: 40, y: 60 }, { x: 142, y: 57 }], 2.5, BLUE, { wobble: 0.6 });
-  ctx.drawImage(ink, -92, -54);
-  // Glossy magnet: the accent is allowed here, on the hero magnet only.
-  ctx.shadowColor = "rgba(40,30,20,0.35)";
-  ctx.shadowBlur = 9;
-  ctx.shadowOffsetX = 2;
-  ctx.shadowOffsetY = 4;
-  const mg = ctx.createLinearGradient(0, -66, 0, -36);
-  mg.addColorStop(0, "#f2a888");
-  mg.addColorStop(0.45, "#d97757");
-  mg.addColorStop(1, "#ac4c31");
-  ctx.fillStyle = mg;
-  ctx.beginPath();
-  ctx.roundRect(-27, -66, 54, 30, 9);
-  ctx.fill();
-  ctx.shadowColor = "transparent";
-  ctx.fillStyle = "rgba(255,255,255,0.55)";
-  ctx.beginPath();
-  ctx.ellipse(-9, -58, 11, 4.5, -0.12, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.restore();
-}
-
-function drawSubtitle(ctx) {
-  const text = "Every frame is light, decided.";
-  ctx.save();
-  ctx.font = '40px "Segoe Print", "Comic Sans MS", cursive';
-  const tw = ctx.measureText(text).width;
-  const w = tw + 118, h = 58;
-  const x = (W - w) / 2, y = H - 74;
-  ctx.shadowColor = "rgba(40,34,24,0.22)";
-  ctx.shadowBlur = 12;
-  ctx.shadowOffsetY = 3;
-  ctx.fillStyle = "rgba(252,249,240,0.92)";
-  ctx.beginPath();
-  ctx.roundRect(x, y, w, h, 16);
-  ctx.fill();
-  ctx.shadowColor = "transparent";
-  // Short accent dash: the subtitle belongs to the accent idea.
-  ctx.fillStyle = ORANGE;
-  ctx.beginPath();
-  ctx.roundRect(x + 24, y + h / 2 - 3.5, 30, 7, 3.5);
-  ctx.fill();
-  ctx.fillStyle = "#242424";
-  ctx.textBaseline = "middle";
-  ctx.fillText(text, x + 70, y + h / 2 + 2);
-  ctx.restore();
-}
 </script></body></html>

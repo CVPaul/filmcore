@@ -53,7 +53,7 @@ function lastJson(text) {
  * Ask the agent to do one task in the repository.
  * Returns the agent's own report plus what it cost, which the service records per task.
  */
-export async function runAgent(root, { brief, timeoutMs = 600_000, model, maxTurns = 80, extraArgs = [] }) {
+export async function runAgent(root, { brief, timeoutMs = 1_200_000, model, maxTurns = 80, extraArgs = [] }) {
   const prompt = [
     brief,
     "",

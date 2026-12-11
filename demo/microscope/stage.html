@@ -1,0 +1,609 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>html,body{margin:0;background:#000;overflow:hidden}canvas{display:block}</style>
+<script type="importmap">
+{ "imports": {
+  "three": "/three/build/three.module.js",
+  "three/addons/": "/three/examples/jsm/"
+} }
+</script>
+</head>
+<body><canvas id="c"></canvas>
+<script type="module">
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+
+const W = 1280, H = 720;
+window.addEventListener("error", (e) => {
+  document.title = "JS ERROR: " + (e.message || e.error);
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${e.message}</pre>`);
+});
+const p = new URLSearchParams(location.search);
+const t = Number(p.get("t") || 0);
+const set = p.get("set") || "/film/sets/demo-microscope.glb";
+
+// ---------------------------------------------------------------------------
+// The section is a surface, so it is painted in 2D at 2x and lies on the slide
+// as a texture. The bench, the slide, its label and the coverslip have depth
+// and come from Sculta. Marks and readings are screen-space on a second plane.
+// ---------------------------------------------------------------------------
+const SW = 1440, SH = 608;                 // tissue plate (2x of 720 x 304 px)
+const HW = 2560, HH = 1440;                // HUD plane (2x of 1280 x 720 px)
+const GLASS = "#f4f1ec", INK = "#181b1f";
+const MINT = "rgb(120,240,205)", MINT_DIM = "rgb(0,122,99)";
+const WARM = "rgba(244,241,236,";
+
+function mulberry32(a) {
+  return function () {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    let r = Math.imul(a ^ (a >>> 15), 1 | a);
+    r = (r + Math.imul(r ^ (r >>> 7), 61 | r)) ^ r;
+    return ((r ^ (r >>> 14)) >>> 0) / 4294967296;
+  };
+}
+const rnd = mulberry32(197704);
+const rr = (a, b) => a + (b - a) * rnd();
+function gauss() {
+  let u = 0, v = 0;
+  while (!u) u = rnd();
+  while (!v) v = rnd();
+  return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v);
+}
+
+// ---- the stained section: an H&E tissue plate, not an illustration ----------
+const sc = document.createElement("canvas");
+sc.width = SW; sc.height = SH;
+const g = sc.getContext("2d");
+
+// warm glass, slightly uneven illumination
+let bg = g.createRadialGradient(SW * 0.42, SH * 0.38, 30, SW * 0.5, SH * 0.5, SW * 0.78);
+bg.addColorStop(0, "#f8f5ef");
+bg.addColorStop(0.62, "#f4f1ea");
+bg.addColorStop(1, "#e9e4d9");
+g.fillStyle = bg; g.fillRect(0, 0, SW, SH);
+
+// lobulated tissue boundary
+const TCX = 700, TCY = 312, TRX = 588, TRY = 238;
+const tissue = new Path2D();
+for (let i = 0; i <= 420; i++) {
+  const a = (i / 420) * Math.PI * 2;
+  let k = 1 + 0.052 * Math.sin(3 * a + 1.1) + 0.034 * Math.sin(7 * a + 0.2)
+            + 0.022 * Math.sin(13 * a + 2.4) + 0.013 * Math.sin(23 * a + 0.8);
+  const da = Math.atan2(Math.sin(a - 4.15), Math.cos(a - 4.15));
+  k -= 0.10 * Math.exp(-(da * da) / 0.05);
+  const x = TCX + Math.cos(a) * TRX * k, y = TCY + Math.sin(a) * TRY * k;
+  i ? tissue.lineTo(x, y) : tissue.moveTo(x, y);
+}
+tissue.closePath();
+
+g.save();
+g.clip(tissue);
+g.fillStyle = "rgba(227,190,195,0.92)"; g.fillRect(0, 0, SW, SH);
+
+// eosin washes
+for (let i = 0; i < 42; i++) {
+  const x = rr(110, 1330), y = rr(70, 570), r = rr(55, 230);
+  const grd = g.createRadialGradient(x, y, 0, x, y, r);
+  const dark = rnd() < 0.42;
+  grd.addColorStop(0, dark ? "rgba(176,104,124,0.15)" : "rgba(238,182,188,0.13)");
+  grd.addColorStop(1, dark ? "rgba(176,104,124,0)" : "rgba(238,182,188,0)");
+  g.fillStyle = grd; g.fillRect(x - r, y - r, r * 2, r * 2);
+}
+
+// pale oedema / loose stroma breaks the density into regions
+for (let i = 0; i < 10; i++) {
+  const x = rr(150, 1300), y = rr(80, 550), r = rr(50, 150);
+  const grd = g.createRadialGradient(x, y, 0, x, y, r);
+  grd.addColorStop(0, "rgba(247,240,236,0.38)");
+  grd.addColorStop(1, "rgba(247,240,236,0)");
+  g.fillStyle = grd; g.fillRect(x - r, y - r, r * 2, r * 2);
+}
+
+// collagen fibres
+for (let i = 0; i < 460; i++) {
+  const x = rr(100, 1340), y = rr(60, 580), len = rr(28, 105), ang = rr(0, Math.PI * 2);
+  const x2 = x + Math.cos(ang) * len, y2 = y + Math.sin(ang) * len;
+  const mx = (x + x2) / 2 + rr(-20, 20), my = (y + y2) / 2 + rr(-20, 20);
+  g.beginPath(); g.moveTo(x, y); g.quadraticCurveTo(mx, my, x2, y2);
+  g.strokeStyle = rnd() < 0.56
+    ? `rgba(164,96,116,${rr(0.05, 0.17)})`
+    : `rgba(250,236,232,${rr(0.05, 0.14)})`;
+  g.lineWidth = rr(0.8, 2.7); g.stroke();
+}
+
+// cell territories
+for (let i = 0; i < 950; i++) {
+  const x = rr(90, 1350), y = rr(60, 580);
+  if (!g.isPointInPath(tissue, x, y)) continue;
+  const rx = rr(9, 25), ry = rr(7, 18), rot = rr(0, Math.PI);
+  g.beginPath(); g.ellipse(x, y, rx, ry, rot, 0, Math.PI * 2);
+  g.fillStyle = `rgba(224,168,176,${rr(0.02, 0.07)})`; g.fill();
+  g.strokeStyle = `rgba(176,108,124,${rr(0.04, 0.11)})`;
+  g.lineWidth = rr(0.5, 1.2); g.stroke();
+}
+
+function nucleus(x, y, s = 1) {
+  const elongate = rnd() < 0.12;
+  const rx = (elongate ? rr(7.5, 13.5) : rr(3.1, 6.9)) * s;
+  const ry = rx * (elongate ? rr(0.26, 0.38) : rr(0.66, 1.0));
+  const rot = rr(0, Math.PI);
+  const k = rnd();
+  g.fillStyle = k < 0.20 ? "rgba(78,52,100,0.70)"
+              : k < 0.58 ? "rgba(104,68,124,0.56)"
+              : "rgba(126,92,142,0.44)";
+  g.beginPath(); g.ellipse(x, y, rx, ry, rot, 0, Math.PI * 2); g.fill();
+  if (rnd() < 0.48) {
+    g.fillStyle = "rgba(54,37,74,0.42)";
+    g.beginPath(); g.ellipse(x + rr(-1.2, 1.2), y + rr(-1.2, 1.2), rx * 0.36, ry * 0.36, rot, 0, Math.PI * 2); g.fill();
+  }
+  if (rnd() < 0.28) {
+    g.strokeStyle = "rgba(244,228,238,0.13)"; g.lineWidth = 0.9;
+    g.beginPath(); g.ellipse(x, y, rx + 1.2, ry + 1.2, rot, 0, Math.PI * 2); g.stroke();
+  }
+}
+
+// clustered nuclei (epithelial nests and lymphoid aggregates)
+for (let c = 0; c < 20; c++) {
+  const a = rr(0, Math.PI * 2), rad = Math.sqrt(rnd());
+  const cx = TCX + Math.cos(a) * TRX * 0.74 * rad;
+  const cy = TCY + Math.sin(a) * TRY * 0.70 * rad;
+  const spread = rr(42, 155), n = Math.round(rr(80, 250));
+  for (let i = 0; i < n; i++) {
+    const x = cx + gauss() * spread * 0.58, y = cy + gauss() * spread * 0.45;
+    if (!g.isPointInPath(tissue, x, y)) continue;
+    nucleus(x, y);
+  }
+}
+// sparse stromal nuclei
+for (let i = 0; i < 520; i++) {
+  const x = rr(110, 1330), y = rr(70, 570);
+  if (!g.isPointInPath(tissue, x, y)) continue;
+  nucleus(x, y, rr(0.72, 0.95));
+}
+
+// one dense lymphoid band along the lower-left, the way a real section varies
+for (let i = 0; i < 620; i++) {
+  const t = rnd();
+  const x = 360 + t * 330 + gauss() * 34;
+  const y = 430 - t * 90 + gauss() * 30;
+  if (!g.isPointInPath(tissue, x, y)) continue;
+  nucleus(x, y, rr(0.75, 0.95));
+}
+
+// fine chromatin / connective-tissue stipple
+for (let i = 0; i < 9000; i++) {
+  const x = rr(100, 1340), y = rr(60, 580);
+  if (!g.isPointInPath(tissue, x, y)) continue;
+  const r = rr(0.4, 1.15);
+  g.fillStyle = rnd() < 0.55
+    ? `rgba(112,74,128,${rr(0.08, 0.26)})`
+    : `rgba(196,126,142,${rr(0.06, 0.20)})`;
+  g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill();
+}
+
+// two gland profiles and one duct: architecture the eye can read
+function gland(cx, cy, R, lumen, cols) {
+  // the wall is not a perfect annulus: overlapping epithelial sheets
+  for (let k = 0; k < 3; k++) {
+    g.beginPath(); g.arc(cx + rr(-10, 10), cy + rr(-8, 8), R * rr(0.92, 1.05), 0, Math.PI * 2);
+    g.fillStyle = `rgba(215,146,159,${rr(0.10, 0.20)})`; g.fill();
+  }
+  g.beginPath(); g.arc(cx, cy, R, 0, Math.PI * 2);
+  g.fillStyle = "rgba(217,150,162,0.46)"; g.fill();
+  g.beginPath(); g.arc(cx, cy, R * lumen, 0, Math.PI * 2);
+  g.fillStyle = "rgba(245,238,232,0.94)"; g.fill();
+  g.strokeStyle = "rgba(152,88,108,0.26)"; g.lineWidth = 1.6;
+  g.beginPath(); g.arc(cx, cy, R, 0, Math.PI * 2); g.stroke();
+  g.beginPath(); g.arc(cx, cy, R * lumen, 0, Math.PI * 2); g.stroke();
+  const band = R - R * lumen;
+  for (let i = 0; i < cols; i++) {
+    const a = (i / cols) * Math.PI * 2 + 0.13;
+    const r0 = R * lumen + band * 0.5;
+    const x = cx + Math.cos(a) * r0, y = cy + Math.sin(a) * r0;
+    g.beginPath(); g.ellipse(x, y, band * 0.40, band * 0.53, a, 0, Math.PI * 2);
+    g.fillStyle = "rgba(206,134,150,0.32)"; g.fill();
+    nucleus(x + Math.cos(a) * band * 0.28, y + Math.sin(a) * band * 0.28, 0.8);
+  }
+}
+gland(432, 246, 96, 0.55, 46);
+gland(884, 392, 122, 0.50, 56);
+gland(1132, 176, 60, 0.46, 30);
+gland(628, 170, 54, 0.42, 26);
+gland(1218, 436, 46, 0.50, 22);
+
+// clear spaces: fat and vessel lumina, torn rather than drawn
+for (let i = 0; i < 12; i++) {
+  const x = rr(140, 1300), y = rr(80, 550);
+  if (!g.isPointInPath(tissue, x, y)) continue;
+  const r = rr(8, 26);
+  const grd = g.createRadialGradient(x, y, r * 0.15, x, y, r * 1.25);
+  grd.addColorStop(0, "rgba(248,244,236,0.96)");
+  grd.addColorStop(0.72, "rgba(244,239,231,0.86)");
+  grd.addColorStop(1, "rgba(214,166,172,0)");
+  g.fillStyle = grd;
+  g.beginPath();
+  for (let k = 0; k < 22; k++) {
+    const a = (k / 22) * Math.PI * 2;
+    const q = 1 + 0.16 * Math.sin(3 * a + i) + 0.09 * Math.sin(7 * a + i * 2);
+    const px = x + Math.cos(a) * r * q, py = y + Math.sin(a) * r * q * rr(0.72, 1);
+    k ? g.lineTo(px, py) : g.moveTo(px, py);
+  }
+  g.closePath(); g.fill();
+  g.strokeStyle = "rgba(158,100,116,0.24)"; g.lineWidth = 1; g.stroke();
+}
+
+// a vessel profile, and a fibrous band at the upper left
+const vx = 1002, vy = 296, va = -0.28;
+g.beginPath(); g.ellipse(vx, vy, 64, 27, va, 0, Math.PI * 2);
+g.fillStyle = "rgba(198,120,136,0.34)"; g.fill();
+g.strokeStyle = "rgba(148,84,104,0.36)"; g.lineWidth = 2; g.stroke();
+g.beginPath(); g.ellipse(vx, vy, 48, 17, va, 0, Math.PI * 2);
+g.fillStyle = "rgba(244,232,230,0.88)"; g.fill();
+for (let i = 0; i < 18; i++) {
+  const a = rr(0, Math.PI * 2), rad = Math.sqrt(rnd());
+  const ex = vx + Math.cos(a) * 44 * rad, ey = vy + Math.sin(a) * 16 * rad;
+  g.beginPath(); g.ellipse(ex, ey, rr(2.4, 4.2), rr(2.0, 3.6), a, 0, Math.PI * 2);
+  g.fillStyle = `rgba(192,92,108,${rr(0.35, 0.6)})`; g.fill();
+}
+for (let i = 0; i < 54; i++) {
+  const x = rr(190, 430), y = rr(110, 290), len = rr(80, 170), a = -0.55 + rr(-0.12, 0.12);
+  g.beginPath(); g.moveTo(x, y);
+  g.quadraticCurveTo(x + Math.cos(a) * len * 0.5 + rr(-8, 8), y + Math.sin(a) * len * 0.5 + rr(-8, 8),
+                     x + Math.cos(a) * len, y + Math.sin(a) * len);
+  g.strokeStyle = rnd() < 0.5 ? `rgba(172,102,120,${rr(0.08, 0.20)})` : `rgba(248,226,224,${rr(0.10, 0.22)})`;
+  g.lineWidth = rr(1.0, 2.6); g.stroke();
+}
+
+// tissue edge picks up stain
+g.strokeStyle = "rgba(148,84,104,0.48)"; g.lineWidth = 5; g.stroke(tissue);
+g.globalAlpha = 1;
+g.restore();
+
+// a few detached flecks outside the main section
+for (let i = 0; i < 90; i++) {
+  const x = rr(50, 1390), y = rr(30, 590);
+  if (g.isPointInPath(tissue, x, y)) continue;
+  const r = rr(1.2, 3.4);
+  g.beginPath(); g.ellipse(x, y, r, r * rr(0.6, 1), rr(0, 3), 0, Math.PI * 2);
+  g.fillStyle = rnd() < 0.35 ? `rgba(106,72,126,${rr(0.2, 0.45)})` : `rgba(214,160,170,${rr(0.15, 0.4)})`;
+  g.fill();
+}
+
+// sensor grain, kept fine and cool-neutral
+const nc = document.createElement("canvas"); nc.width = 720; nc.height = 304;
+const nx = nc.getContext("2d");
+const id = nx.createImageData(720, 304);
+for (let i = 0; i < id.data.length; i += 4) {
+  const v = 128 + (rnd() - 0.5) * 34;
+  id.data[i] = id.data[i + 1] = id.data[i + 2] = v; id.data[i + 3] = 255;
+}
+nx.putImageData(id, 0, 0);
+g.save(); g.globalCompositeOperation = "overlay"; g.globalAlpha = 0.15;
+g.drawImage(nc, 0, 0, SW, SH); g.restore();
+
+// cover-glass rim and a dust speck or two
+g.strokeStyle = "rgba(255,253,247,0.50)"; g.lineWidth = 2;
+g.strokeRect(1, 1, SW - 2, SH - 2);
+g.strokeStyle = "rgba(118,104,94,0.10)"; g.lineWidth = 1;
+g.strokeRect(6, 6, SW - 12, SH - 12);
+g.save(); g.filter = "blur(1.6px)";
+for (let i = 0; i < 7; i++) {
+  const x = rr(40, 1400), y = rr(30, 578), r = rr(0.8, 2.2);
+  g.fillStyle = "rgba(255,255,250,0.85)";
+  g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill();
+  g.strokeStyle = "rgba(80,70,60,0.18)"; g.lineWidth = 0.8; g.stroke();
+}
+g.restore();
+
+// a tilted focal plane: ends of one diagonal are soft, the band is sharp
+const blurC = document.createElement("canvas"); blurC.width = SW; blurC.height = SH;
+const bc = blurC.getContext("2d");
+bc.filter = "blur(2.4px)"; bc.drawImage(sc, 0, 0); bc.filter = "none";
+const fm = document.createElement("canvas"); fm.width = SW; fm.height = SH;
+const fcx = fm.getContext("2d"); fcx.drawImage(blurC, 0, 0);
+const fg = fcx.createLinearGradient(0, 0, SW, SH);
+fg.addColorStop(0, "rgba(0,0,0,1)");
+fg.addColorStop(0.32, "rgba(0,0,0,0)");
+fg.addColorStop(0.68, "rgba(0,0,0,0)");
+fg.addColorStop(1, "rgba(0,0,0,1)");
+fcx.globalCompositeOperation = "destination-in";
+fcx.fillStyle = fg; fcx.fillRect(0, 0, SW, SH);
+g.drawImage(fm, 0, 0);
+
+// light illumination vignette, nothing more
+const vg = g.createRadialGradient(SW * 0.47, SH * 0.43, SW * 0.22, SW * 0.5, SH * 0.5, SW * 0.74);
+vg.addColorStop(0, "rgba(0,0,0,0)");
+vg.addColorStop(1, "rgba(52,38,32,0.15)");
+g.fillStyle = vg; g.fillRect(0, 0, SW, SH);
+
+// ---- the screen layer: marks, label and the one instrument panel -----------
+const hud = document.createElement("canvas");
+hud.width = HW; hud.height = HH;
+const c = hud.getContext("2d");
+c.scale(2, 2);
+const MONO = '400 10px Consolas, "Courier New", monospace';
+const NARROW = '600 36px "Arial Narrow", "Helvetica Neue", sans-serif';
+
+function noisePattern(alpha) {
+  const n = document.createElement("canvas"); n.width = 320; n.height = 180;
+  const x = n.getContext("2d");
+  const d = x.createImageData(320, 180), r = mulberry32(88);
+  for (let i = 0; i < d.data.length; i += 4) {
+    const v = 128 + (r() - 0.5) * 40;
+    d.data[i] = d.data[i + 1] = d.data[i + 2] = v; d.data[i + 3] = alpha * 255;
+  }
+  x.putImageData(d, 0, 0);
+  return c.createPattern(n, "repeat");
+}
+
+// title on the bench
+c.fillStyle = WARM + "0.92)";
+c.font = "400 22px Georgia, 'Times New Roman', serif";
+c.fillText("Under the Microscope", 64, 72);
+c.strokeStyle = WARM + "0.22)"; c.lineWidth = 1;
+c.beginPath(); c.moveTo(64, 86); c.lineTo(298, 86); c.stroke();
+c.font = '400 9px Consolas, monospace';
+c.letterSpacing = "2.2px";
+c.fillStyle = WARM + "0.48)";
+c.fillText("H&E  ·  SECTION 04  ·  BRIGHTFIELD", 64, 102);
+c.letterSpacing = "0px";
+
+// the glass slide edge, faint, so the sheet reads as glass
+c.strokeStyle = "rgba(255,252,244,0.20)"; c.lineWidth = 1;
+c.strokeRect(120.5, 140.5, 1039, 439);
+c.strokeStyle = "rgba(0,0,0,0.28)"; c.lineWidth = 1;
+c.strokeRect(119.5, 139.5, 1041, 441);
+c.strokeStyle = "rgba(255,252,244,0.30)"; c.lineWidth = 1;
+c.beginPath(); c.moveTo(122, 581); c.lineTo(122, 142); c.lineTo(1158, 142); c.stroke();
+
+// a broad specular sweep across the slide
+c.save();
+c.beginPath(); c.rect(120, 140, 1040, 440); c.clip();
+const sweep = c.createLinearGradient(120, 580, 1000, 140);
+sweep.addColorStop(0, "rgba(255,255,255,0)");
+sweep.addColorStop(0.46, "rgba(255,252,244,0.085)");
+sweep.addColorStop(0.54, "rgba(255,252,244,0.03)");
+sweep.addColorStop(1, "rgba(255,255,255,0)");
+c.fillStyle = sweep; c.fillRect(120, 140, 1040, 440);
+c.restore();
+
+// frosted label at the slide's end, ink on glass
+c.fillStyle = "rgba(243,240,233,0.86)";
+c.fillRect(1005, 200, 130, 320);
+c.fillStyle = noisePattern(0.5);
+c.globalAlpha = 0.05; c.fillRect(1005, 200, 130, 320); c.globalAlpha = 1;
+c.strokeStyle = "rgba(255,255,255,0.32)"; c.lineWidth = 1;
+c.strokeRect(1005.5, 200.5, 129, 319);
+c.fillStyle = "rgba(24,27,31,0.72)";
+c.font = "600 17px Consolas, monospace";
+c.fillText("S-04", 1020, 252);
+c.font = "400 11px Consolas, monospace";
+c.fillStyle = "rgba(24,27,31,0.56)";
+c.fillText("H&E", 1020, 274);
+c.fillText("6 µm", 1020, 292);
+c.strokeStyle = "rgba(24,27,31,0.18)"; c.lineWidth = 1;
+c.beginPath(); c.moveTo(1020, 312); c.lineTo(1118, 312); c.stroke();
+c.beginPath(); c.moveTo(1020, 326); c.lineTo(1108, 326); c.stroke();
+
+// instrument panel: the only frosted panel in frame
+const PX = 926, PY = 530, PW = 306, PH = 160;
+c.fillStyle = "rgba(12,14,17,0.74)";
+c.beginPath(); c.roundRect(PX, PY, PW, PH, 3); c.fill();
+c.fillStyle = noisePattern(0.6);
+c.globalAlpha = 0.045; c.fillRect(PX, PY, PW, PH); c.globalAlpha = 1;
+const pg = c.createLinearGradient(0, PY, 0, PY + PH);
+pg.addColorStop(0, "rgba(255,255,255,0.035)");
+pg.addColorStop(1, "rgba(0,0,0,0.06)");
+c.fillStyle = pg; c.fillRect(PX, PY, PW, PH);
+c.strokeStyle = "rgba(255,255,255,0.10)"; c.lineWidth = 1;
+c.beginPath(); c.moveTo(PX + 14, PY + 0.5); c.lineTo(PX + PW - 14, PY + 0.5); c.stroke();
+
+c.font = '400 8px Consolas, monospace';
+c.letterSpacing = "1.8px";
+c.fillStyle = WARM + "0.44)";
+c.fillText("OBJECTIVE", PX + 18, PY + 20);
+c.fillText("H&E", PX + PW - 42, PY + 20);
+c.letterSpacing = "0px";
+c.strokeStyle = "rgba(244,241,236,0.10)"; c.lineWidth = 1;
+c.beginPath(); c.moveTo(PX + 18, PY + 28); c.lineTo(PX + PW - 18, PY + 28); c.stroke();
+
+c.fillStyle = WARM + "0.94)";
+c.font = NARROW;
+c.fillText("400×", PX + 18, PY + 76);
+
+// nosepiece glyph: a quarter-turn is implied by the seated mark
+const NX = PX + 128, NY = PY + 60;
+c.strokeStyle = WARM + "0.55)"; c.lineWidth = 1.2;
+c.beginPath(); c.arc(NX, NY, 11, 0, Math.PI * 2); c.stroke();
+for (let i = 0; i < 4; i++) {
+  const a = i * Math.PI / 2 + 0.30;
+  c.beginPath();
+  c.moveTo(NX + Math.cos(a) * 11, NY + Math.sin(a) * 11);
+  c.lineTo(NX + Math.cos(a) * 15, NY + Math.sin(a) * 15);
+  c.stroke();
+}
+c.fillStyle = WARM + "0.85)";
+c.beginPath(); c.arc(NX + Math.cos(0.30) * 6.2, NY + Math.sin(0.30) * 6.2, 1.8, 0, Math.PI * 2); c.fill();
+
+c.font = '400 7px Consolas, monospace';
+c.letterSpacing = "1.4px";
+c.fillStyle = WARM + "0.36)";
+c.fillText("FIELD OF VIEW", PX + 178, PY + 46);
+c.letterSpacing = "0px";
+c.font = '400 11px Consolas, monospace';
+c.fillStyle = WARM + "0.80)";
+c.fillText("1.49 × 0.84 mm", PX + 178, PY + 61);
+c.font = '400 7px Consolas, monospace';
+c.letterSpacing = "1.4px";
+c.fillStyle = WARM + "0.36)";
+c.fillText("PIXEL SIZE", PX + 178, PY + 80);
+c.letterSpacing = "0px";
+c.font = '400 11px Consolas, monospace';
+c.fillStyle = WARM + "0.80)";
+c.fillText("1.16 µm / px", PX + 178, PY + 95);
+
+// scale bar: the one measured reading, in the one accent
+c.font = '600 19px "Arial Narrow", sans-serif';
+c.fillStyle = MINT;
+c.fillText("200 µm", PX + 18, PY + 117);
+c.strokeStyle = MINT; c.lineWidth = 2;
+c.beginPath(); c.moveTo(PX + 18, PY + 130); c.lineTo(PX + 190, PY + 130); c.stroke();
+c.lineWidth = 2;
+c.beginPath(); c.moveTo(PX + 18, PY + 124); c.lineTo(PX + 18, PY + 137); c.stroke();
+c.beginPath(); c.moveTo(PX + 190, PY + 124); c.lineTo(PX + 190, PY + 137); c.stroke();
+c.font = '400 7px Consolas, monospace';
+c.fillStyle = WARM + "0.34)";
+c.fillText("200 µm = 172 px × 1.16 µm / px", PX + 18, PY + 150);
+
+// ---------------------------------------------------------------------------
+const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById("c"), antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1);
+renderer.setSize(W, H, false);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.05;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.setClearColor(0x0b0d0f, 1);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0b0d0f);
+
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environmentIntensity = 0.35;
+
+// Orthographic, straight down onto the bench. The slide is the subject.
+const halfH = 18, halfW = halfH * W / H;
+const camera = new THREE.OrthographicCamera(-halfW, halfW, halfH, -halfH, 0.1, 100);
+camera.position.set(0, 0, 20);
+camera.lookAt(0, 0, 0);
+
+scene.add(new THREE.HemisphereLight(0xfff3e2, 0x0a0c10, 0.55));
+const key = new THREE.DirectionalLight(0xfff0d8, 1.75);
+key.position.set(-9, 11, 13);
+key.castShadow = true;
+key.shadow.mapSize.set(2048, 2048);
+key.shadow.camera.near = 0.5; key.shadow.camera.far = 60;
+key.shadow.camera.left = -36; key.shadow.camera.right = 36;
+key.shadow.camera.top = 26; key.shadow.camera.bottom = -26;
+key.shadow.bias = -0.0009; key.shadow.normalBias = 0.02;
+scene.add(key);
+const fill = new THREE.DirectionalLight(0xbfd6ff, 0.34);
+fill.position.set(12, -6, 9);
+scene.add(fill);
+
+// graphite bench: a slow pool of light painted into the surface
+const benchC = document.createElement("canvas"); benchC.width = 1024; benchC.height = 640;
+const bx = benchC.getContext("2d");
+const bgr = bx.createRadialGradient(285, 155, 20, 330, 200, 640);
+bgr.addColorStop(0, "#3b434b");
+bgr.addColorStop(0.38, "#232a31");
+bgr.addColorStop(0.74, "#12171b");
+bgr.addColorStop(1, "#060708");
+bx.fillStyle = bgr; bx.fillRect(0, 0, 1024, 640);
+const br = mulberry32(41);
+for (let i = 0; i < 9000; i++) {
+  const x = br() * 1024, y = br() * 640;
+  bx.fillStyle = br() < 0.5 ? `rgba(255,255,255,${br() * 0.018})` : `rgba(0,0,0,${br() * 0.05})`;
+  bx.fillRect(x, y, 1 + br(), 1);
+}
+const benchTex = new THREE.CanvasTexture(benchC);
+benchTex.colorSpace = THREE.SRGBColorSpace;
+
+// The slide's shadow lands on this transparent catcher over the painted bench.
+const shadowPlane = new THREE.Mesh(
+  new THREE.PlaneGeometry(70, 40),
+  new THREE.ShadowMaterial({ color: 0x000000, opacity: 0.45, transparent: true, depthWrite: false })
+);
+shadowPlane.position.set(0, 0, 0.02);
+shadowPlane.receiveShadow = true;
+scene.add(shadowPlane);
+
+const tissueTex = new THREE.CanvasTexture(sc);
+tissueTex.colorSpace = THREE.SRGBColorSpace;
+tissueTex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+const specimen = new THREE.Mesh(
+  new THREE.PlaneGeometry(36, 15.2),
+  new THREE.MeshBasicMaterial({ map: tissueTex, toneMapped: false })
+);
+specimen.position.set(0, 0, 1.62);
+scene.add(specimen);
+
+const hudTex = new THREE.CanvasTexture(hud);
+hudTex.colorSpace = THREE.SRGBColorSpace;
+hudTex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+const hudPlane = new THREE.Mesh(
+  new THREE.PlaneGeometry(64, 36),
+  new THREE.MeshBasicMaterial({ map: hudTex, transparent: true, toneMapped: false, depthWrite: false })
+);
+hudPlane.position.set(0, 0, 10);
+scene.add(hudPlane);
+
+new GLTFLoader().load(set, (gltf) => {
+  const stage = gltf.scene;
+  // Sculta exports Z-up to glTF Y-up. The camera looks down +Z, so turn the
+  // set back into X-right / Y-up / Z-toward-camera; otherwise the bench and
+  // slide are edge-on and the whole bench is invisible.
+  stage.rotation.x = Math.PI / 2;
+  stage.traverse((o) => {
+    if (!o.isMesh) return;
+    o.castShadow = true; o.receiveShadow = true;
+    const m = o.material;
+    if (!m) return;
+    m.envMapIntensity = 0.8;
+    if (m.name === "bench") {
+      // Sculta's GLB carries no UVs on boxes. Project the bench face from its
+      // own X/Z so the painted pool of light lands where the lens looks.
+      const pos = o.geometry.attributes.position;
+      const uvs = new Float32Array(pos.count * 2);
+      for (let i = 0; i < pos.count; i++) {
+        uvs[i * 2] = pos.getX(i) / 70 + 0.5;
+        uvs[i * 2 + 1] = pos.getZ(i) / 40 + 0.5;
+      }
+      o.geometry.setAttribute("uv", new THREE.BufferAttribute(uvs, 2));
+      // The bench is a painted surface; light it in the texture, not with a
+      // directional light that would flatten it into grey card.
+      o.material = new THREE.MeshBasicMaterial({ map: benchTex, toneMapped: false });
+      o.receiveShadow = false;
+    } else if (m.name === "slide_glass") {
+      m.color.set(0xf4f1ec); m.roughness = 0.20; m.metalness = 0.0;
+      m.envMapIntensity = 1.0; m.needsUpdate = true;
+    } else if (m.name === "slide_label") {
+      m.color.set(0xdedad0); m.roughness = 0.70; m.needsUpdate = true;
+    } else if (m.name === "cover_glass") {
+      m.transparent = true; m.opacity = 0.14; m.depthWrite = false;
+      m.roughness = 0.04; m.metalness = 0.0; m.side = THREE.DoubleSide;
+      m.envMapIntensity = 1.2; m.needsUpdate = true;
+    }
+  });
+  scene.add(stage);
+  renderer.render(scene, camera);
+
+  // Harvest the frame as a data URL: screenshots race the compositor, the canvas does not.
+  const url = renderer.domElement.toDataURL("image/png");
+  const div = document.createElement("div");
+  div.id = "frame";
+  div.textContent = url;
+  document.body.appendChild(div);
+
+  // Measure the frame from the drawing buffer, not from opinion.
+  const gl = renderer.getContext();
+  const bw = gl.drawingBufferWidth, bh = gl.drawingBufferHeight;
+  const buf = new Uint8Array(bw * bh * 4);
+  gl.readPixels(0, 0, bw, bh, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+  let sum = 0, clip = 0, dark = 0;
+  for (let i = 0; i < buf.length; i += 4) {
+    const lum = (0.2126 * buf[i] + 0.7152 * buf[i + 1] + 0.0722 * buf[i + 2]) / 255;
+    sum += lum;
+    if (buf[i] > 250 && buf[i + 1] > 250 && buf[i + 2] > 250) clip += 1;
+    if (lum < 8 / 255) dark += 1;
+  }
+  const n = bw * bh;
+  document.title = `t=${t} mean:${(sum / n).toFixed(4)} clip:${(clip / n).toFixed(4)} dark:${(dark / n).toFixed(4)}`;
+}, undefined, (err) => {
+  document.title = "LOAD FAILED: " + err.message;
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${err.message}</pre>`);
+});
+</script></body></html>

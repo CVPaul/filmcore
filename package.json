@@ -1,6 +1,6 @@
 {
     "name":  "@xqli02/filmcore",
-    "version":  "0.3.0",
+    "version":  "0.4.0",
     "private":  false,
     "type":  "module",
     "main":  "index.js",
@@ -17,7 +17,11 @@
                   "docs",
                   "film/sets",
                   "README.md",
-                  "AGENTS.md"
+                  "AGENTS.md",
+                  "demo/catalog.json",
+                  "demo/state.json",
+                  "demo/report.md",
+                  "demo/README.md"
               ],
     "description":  "Filmcore (yinghe): an RSI service that renders code-built film frames, and turns every failure into a check that runs before the next task.",
     "keywords":  [

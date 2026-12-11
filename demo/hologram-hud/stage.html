@@ -1,0 +1,476 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>html,body{margin:0;background:#000;overflow:hidden}canvas{display:block}</style>
+<script type="importmap">
+{ "imports": {
+  "three": "/three/build/three.module.js",
+  "three/addons/": "/three/examples/jsm/"
+} }
+</script>
+</head>
+<body><canvas id="c"></canvas>
+<script type="module">
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+
+const W = 1280, H = 720;
+window.addEventListener("error", (e) => {
+  document.title = "JS ERROR: " + (e.message || e.error);
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${e.message}</pre>`);
+});
+const p = new URLSearchParams(location.search);
+const set = p.get("set") || "/film/sets/demo-hologram-hud.glb";
+
+// ---------------------------------------------------------------------------
+// Sci-fi hologram HUD. The subject is a real Sculta solid; every visible line
+// is an edge of that geometry, lifted by an exploded offset and drawn additively
+// with depth fog. The HUD is painted in 2D over the render. Three depth layers:
+// dot grid (slow), subject + pad + beam, foreground HUD (fast).
+// One cold hue carries everything; the warm accent is spent only on locked values.
+// ---------------------------------------------------------------------------
+const HUE = [0.42, 1.0, 0.84];
+const HOT = [0.92, 1.0, 0.98];
+const CSS_HUE = "#7dffe4", CSS_DIM = "rgba(125,255,228,", CSS_ACC = "#ff8a3d";
+const BG = "#03100c";
+const DISP = '"Bahnschrift", "Rajdhani", "Segoe UI", sans-serif';
+const MONO = '"Consolas", "Share Tech Mono", monospace';
+
+function mulberry32(a) {
+  return function () {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    let r = Math.imul(a ^ (a >>> 15), 1 | a);
+    r = (r + Math.imul(r ^ (r >>> 7), 61 | r)) ^ r;
+    return ((r ^ (r >>> 14)) >>> 0) / 4294967296;
+  };
+}
+const rnd = mulberry32(20261211);
+
+const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById("c"), antialias: true, preserveDrawingBuffer: true, alpha: true });
+renderer.setPixelRatio(1);
+renderer.setSize(W, H, false);
+renderer.setClearColor(0x000000, 0);
+renderer.toneMapping = THREE.NoToneMapping;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(34, W / H, 0.1, 100);
+camera.position.set(7.4, 5.6, 11.6);
+camera.lookAt(0.8, 2.32, 0);
+camera.updateMatrixWorld();
+
+const comp = document.createElement("canvas");
+comp.width = W; comp.height = H;
+const ctx = comp.getContext("2d");
+
+// ---- line material: additive, alpha set by view depth (near bright / far 22%) ----
+function lineMat(col, alpha, near = 9.0, far = 23.0) {
+  return new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+    uniforms: { uCol: { value: new THREE.Vector3(...col) }, uA: { value: alpha }, uN: { value: near }, uF: { value: far } },
+    vertexShader: `varying float vD; void main(){ vec4 mv = modelViewMatrix * vec4(position,1.0); vD = -mv.z; gl_Position = projectionMatrix * mv; }`,
+    fragmentShader: `uniform vec3 uCol; uniform float uA,uN,uF; varying float vD;
+      void main(){ float f = 1.0 - smoothstep(uN,uF,vD); float a = mix(0.22,1.0,f)*uA;
+      gl_FragColor = vec4(uCol*a, a); }`,
+  });
+}
+const matNorm = lineMat(HUE, 0.62);
+const matHot = lineMat(HOT, 0.95, 9.0, 20.0);
+
+function linesFrom(arr, mat) {
+  if (!arr.length) return;
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.Float32BufferAttribute(arr, 3));
+  const o = new THREE.LineSegments(g, mat);
+  o.frustumCulled = false;
+  scene.add(o);
+}
+
+// ---- projector pad: rings, ticks, rays, all hairlines in true perspective ----
+const PB = [], PD = [], PH = [];
+const seg = (arr, x1, y1, z1, x2, y2, z2) => arr.push(x1, y1, z1, x2, y2, z2);
+function circle(arr, r, y, n = 128, sweep = 1, phase = 0) {
+  for (let i = 0; i < n; i++) {
+    const a0 = phase + (i / n) * Math.PI * 2, a1 = phase + ((i + 1) / n) * Math.PI * 2;
+    if ((i + 0.5) / n > sweep) break;
+    seg(arr, Math.cos(a0) * r, y, Math.sin(a0) * r, Math.cos(a1) * r, y, Math.sin(a1) * r);
+  }
+}
+function dashedCircle(arr, r, y, n, on, off) {
+  for (let i = 0; i < n; i++) {
+    if (i % (on + off) >= on) continue;
+    const a0 = (i / n) * Math.PI * 2, a1 = ((i + 1) / n) * Math.PI * 2;
+    seg(arr, Math.cos(a0) * r, y, Math.sin(a0) * r, Math.cos(a1) * r, y, Math.sin(a1) * r);
+  }
+}
+const PY = 0.025;
+circle(PB, 2.62, PY, 160);
+circle(PB, 3.02, PY, 180);
+dashedCircle(PD, 3.42, PY, 180, 4, 5);
+circle(PD, 4.25, PY, 220);
+for (let i = 0; i < 72; i++) {
+  const a = (i / 72) * Math.PI * 2, long = i % 6 === 0;
+  const r0 = long ? 3.02 : 3.12, r1 = long ? 3.30 : 3.22;
+  seg(long ? PB : PD, Math.cos(a) * r0, PY, Math.sin(a) * r0, Math.cos(a) * r1, PY, Math.sin(a) * r1);
+}
+for (let i = 0; i < 12; i++) {
+  const a = (i / 12) * Math.PI * 2 + 0.13;
+  seg(PD, Math.cos(a) * 1.7, PY, Math.sin(a) * 1.7, Math.cos(a) * 2.55, PY, Math.sin(a) * 2.55);
+}
+// a partial second sweep ring, brighter, to imply rotation
+circle(PH, 3.02, PY + 0.004, 180, 0.31, -0.4);
+linesFrom(PB, lineMat(HUE, 0.30));
+linesFrom(PD, lineMat(HUE, 0.13));
+linesFrom(PH, lineMat(HOT, 0.55));
+
+// exploded offsets in three.js Y-up space: rings climb the assembly axis, the
+// upper ring is pulled out sideways and gets pinged.
+const OFF = {
+  base: [0, 0, 0], drum: [0, 0.05, 0], core: [0, 0.16, 0],
+  ring1: [0, 0.30, 0], ring2: [2.38, 0.62, 0.18], cap: [0, 0.92, 0],
+  vane_l: [0, 0.05, 0], vane_r: [0, 0.05, 0], vane_f: [0, 0.05, 0], vane_b: [0, 0.05, 0],
+};
+const offOf = (n) => OFF[n] || [0, 0, 0];
+const ROUND = new Set(["base", "drum", "core", "ring1", "ring2", "cap"]);
+
+const partCenters = {};
+const NB = [], NH = [];
+const v0 = new THREE.Vector3(), v1 = new THREE.Vector3();
+function edgesOf(mesh) {
+  const name = mesh.name || "";
+  const off = offOf(name);
+  const round = ROUND.has(name);
+  const eg = new THREE.EdgesGeometry(mesh.geometry, 8);
+  const pos = eg.attributes.position;
+  const hot = name === "ring2";
+  const bb = new THREE.Box3().setFromObject(mesh);
+  const c = bb.getCenter(new THREE.Vector3());
+  for (let i = 0; i < pos.count; i += 2) {
+    v0.fromBufferAttribute(pos, i).applyMatrix4(mesh.matrixWorld);
+    v1.fromBufferAttribute(pos, i + 1).applyMatrix4(mesh.matrixWorld);
+    const dx = v1.x - v0.x, dy = v1.y - v0.y, dz = v1.z - v0.z;
+    const len = Math.hypot(dx, dy, dz);
+    if (len < 1e-6) continue;
+    if (round && Math.abs(dy) > 0.72 * len) {     // tube: rings plus 8 longitudinal lines
+      const mx = (v0.x + v1.x) / 2 - c.x, mz = (v0.z + v1.z) / 2 - c.z;
+      const a = Math.atan2(mz, mx) / (Math.PI / 4);
+      if (Math.abs(a - Math.round(a)) * (Math.PI / 4) > 0.10) continue;
+    }
+    const arr = hot ? NH : NB;
+    seg(arr, v0.x + off[0], v0.y + off[1], v0.z + off[2], v1.x + off[0], v1.y + off[1], v1.z + off[2]);
+  }
+  partCenters[name] = c.clone().add(new THREE.Vector3(...off));
+}
+
+// assembly axis + the leader that pulls the isolated ring out
+for (let y = 0.1; y < 5.25; y += 0.16) seg(PD, 0, y, 0, 0, y + 0.08, 0);
+for (let x = 0.0; x < 2.38; x += 0.15) {
+  const u = x / 2.38;
+  seg(PD, x, 3.30 + u * 0.37, u * 0.18, Math.min(x + 0.08, 2.38), 3.30 + (u + 0.034) * 0.37, Math.min((u + 0.034) * 0.18, 0.18));
+}
+
+// scan front: a hot ring crossing the body at scan 62%
+const SCAN_Y = 2.16;
+circle(PH, 1.62, SCAN_Y + 0.10, 128);
+circle(PH, 1.68, SCAN_Y + 0.10, 128, 0.5, 0.8);
+for (let i = 0; i < 26; i++) {
+  const a = rnd() * Math.PI * 2, r = 1.45 + rnd() * 0.45, y = SCAN_Y + 0.10 + (rnd() - 0.5) * 0.06;
+  seg(PH, Math.cos(a) * r, y, Math.sin(a) * r, Math.cos(a) * (r + 0.03), y, Math.sin(a) * (r + 0.03));
+}
+
+new GLTFLoader().load(set, (gltf) => {
+  gltf.scene.updateMatrixWorld(true);
+  gltf.scene.traverse((o) => { if (o.isMesh) edgesOf(o); });
+  linesFrom(NB, matNorm);
+  linesFrom(NH, matHot);
+  linesFrom(PH, matHot);
+  const ring2 = gltf.scene.getObjectByName("ring2");
+  if (ring2) {
+    const fill = new THREE.Mesh(ring2.geometry, new THREE.ShaderMaterial({
+      transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+      vertexShader: `varying vec3 vN; varying vec3 vV; void main(){ vec4 mv = modelViewMatrix * vec4(position,1.0);
+        vN = normalize(normalMatrix * normal); vV = normalize(-mv.xyz); gl_Position = projectionMatrix * mv; }`,
+      fragmentShader: `varying vec3 vN; varying vec3 vV;
+        void main(){ float f = pow(1.0 - abs(dot(normalize(vN), normalize(vV))), 2.2);
+        float il = 0.62 + 0.38 * sin(gl_FragCoord.y * 1.55);
+        float a = (f * 0.45 + 0.02) * il;
+        gl_FragColor = vec4(vec3(0.82,1.0,0.96) * a, a); }`,
+    }));
+    fill.position.set(...offOf("ring2"));
+    scene.add(fill);
+  }
+  buildFrame();
+}, undefined, (err) => {
+  document.title = "LOAD FAILED: " + err.message;
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${err.message}</pre>`);
+});
+
+// ===========================================================================
+// 2D layer
+// ===========================================================================
+function tracked(text, x, y, spacing, align = "left") {
+  let total = 0;
+  for (const ch of text) total += ctx.measureText(ch).width + spacing;
+  total = Math.max(0, total - spacing);
+  let cx = align === "right" ? x - total : align === "center" ? x - total / 2 : x;
+  for (const ch of text) {
+    ctx.fillText(ch, cx, y);
+    cx += ctx.measureText(ch).width + spacing;
+  }
+}
+function font(w, s, fam) { ctx.font = `${w} ${s}px ${fam}`; }
+
+function background() {
+  ctx.fillStyle = BG; ctx.fillRect(0, 0, W, H);
+  // radial lift behind the subject
+  let g = ctx.createRadialGradient(540, 330, 20, 540, 360, 470);
+  g.addColorStop(0, "rgba(46,190,158,0.15)");
+  g.addColorStop(0.45, "rgba(22,92,78,0.07)");
+  g.addColorStop(1, "rgba(0,0,0,0)");
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  // dot grid: slow parallax, fades away from the subject
+  const ox = 3, oy = -2, st = 24;
+  for (let y = oy; y < H; y += st) {
+    for (let x = ox; x < W; x += st) {
+      const d = Math.hypot((x - 560) / 640, (y - 360) / 430);
+      const a = Math.max(0, 0.30 - d * 0.24);
+      if (a <= 0.004) continue;
+      ctx.fillStyle = `rgba(130,255,226,${a.toFixed(3)})`;
+      const big = (Math.round(x / st) + Math.round(y / st)) % 7 === 0;
+      ctx.fillRect(x, y, big ? 2 : 1, big ? 2 : 1);
+    }
+  }
+  // hologram beam behind the subject: soft column, blurred so it has no edge
+  const bc = document.createElement("canvas"); bc.width = 128; bc.height = 200;
+  const bx = bc.getContext("2d");
+  const bg2 = bx.createLinearGradient(0, 0, 0, 200);
+  bg2.addColorStop(0, "rgba(90,255,214,0)");
+  bg2.addColorStop(0.45, "rgba(70,230,192,0.10)");
+  bg2.addColorStop(1, "rgba(120,255,225,0.20)");
+  bx.fillStyle = bg2;
+  bx.beginPath(); bx.moveTo(44, 0); bx.lineTo(84, 0); bx.lineTo(104, 200); bx.lineTo(24, 200); bx.closePath(); bx.fill();
+  ctx.save(); ctx.filter = "blur(7px)"; ctx.globalAlpha = 0.55;
+  ctx.drawImage(bc, 466, 208, 208, 368); ctx.restore();
+  for (let i = 0; i < 90; i++) {
+    const u = rnd(), y = 240 + u * 360;
+    const cx = 570 + (rnd() - 0.5) * (60 + u * 120);
+    ctx.fillStyle = `rgba(190,255,238,${(0.05 + rnd() * 0.16).toFixed(3)})`;
+    ctx.fillRect(cx, y, 1, rnd() < 0.15 ? 3 : 1);
+  }
+}
+
+function hud() {
+  // corner brackets
+  ctx.strokeStyle = "rgba(125,255,228,0.55)"; ctx.lineWidth = 1;
+  const arm = 26, m = 20;
+  for (const [x, y, sx, sy] of [[m, m, 1, 1], [W - m, m, -1, 1], [m, H - m, 1, -1], [W - m, H - m, -1, -1]]) {
+    ctx.beginPath(); ctx.moveTo(x + sx * arm, y); ctx.lineTo(x, y); ctx.lineTo(x, y + sy * arm); ctx.stroke();
+  }
+  // rulers: foreground layer, offset further than the dot grid
+  ctx.strokeStyle = "rgba(125,255,228,0.20)";
+  ctx.beginPath();
+  for (let x = 64; x < W - 40; x += 11) {
+    const t = (x - 64) % 99 === 0 ? 9 : (x - 64) % 33 === 0 ? 6 : 3;
+    ctx.moveTo(x, 20); ctx.lineTo(x, 20 + t);
+  }
+  for (let y = 92; y < H - 80; y += 11) {
+    const t = (y - 92) % 99 === 0 ? 9 : (y - 92) % 33 === 0 ? 6 : 3;
+    ctx.moveTo(20, y); ctx.lineTo(20 + t, y);
+  }
+  ctx.stroke();
+  ctx.fillStyle = "rgba(125,255,228,0.32)";
+  font(400, 8, MONO);
+  for (let x = 64; x < W - 40; x += 99) tracked(String(x).padStart(4, "0"), x + 2, 38, 1.2);
+  ctx.save(); ctx.translate(34, 96);
+  for (let y = 0; y < H - 190; y += 99) { ctx.save(); ctx.translate(0, y); ctx.rotate(-Math.PI / 2); tracked(String(y + 92).padStart(4, "0"), 0, 4, 1.2, "right"); ctx.restore(); }
+  ctx.restore();
+
+  // top left: subject // mode
+  plate(40, 32, 306, 60);
+  ctx.fillStyle = "rgba(125,255,228,0.55)"; ctx.fillRect(48, 48, 34, 1);
+  ctx.fillStyle = "rgba(235,255,250,0.92)";
+  font(500, 13, DISP); tracked("SUBJECT // HELIOS CORE", 92, 53, 2.4);
+  ctx.fillStyle = "rgba(125,255,228,0.55)";
+  font(400, 8.5, MONO); tracked("DEEP-SCAN · EXPLODED VIEW 04", 92, 70, 1.6);
+  font(400, 8.5, MONO); tracked("OBJ A-07 / REV 2.4", 92, 83, 1.6);
+
+  // top right: live status
+  plate(946, 32, 286, 62);
+  ctx.fillStyle = "rgba(235,255,250,0.94)"; font(300, 20, DISP);
+  tracked("SCAN 62.4%", W - 48, 54, 2.6, "right");
+  ctx.fillStyle = "rgba(125,255,228,0.55)"; font(400, 8.5, MONO);
+  tracked("STABLE · DRIFT 0.002 · LOCK 03/04", W - 48, 72, 1.5, "right");
+  ctx.fillStyle = CSS_HUE; ctx.fillRect(W - 49, 84, 5, 5);
+  ctx.fillStyle = "rgba(125,255,228,0.35)"; font(400, 8, MONO);
+  tracked("RX/TX", W - 59, 87, 1.2, "right");
+
+  // scan line across the stage at the front's projected height
+  const sv = new THREE.Vector3(0, SCAN_Y + 0.10, 0).project(camera);
+  const sy = (-sv.y * 0.5 + 0.5) * H;
+  const g = ctx.createLinearGradient(300, 0, 980, 0);
+  g.addColorStop(0, "rgba(235,255,250,0)");
+  g.addColorStop(0.35, "rgba(235,255,250,0.20)");
+  g.addColorStop(0.5, "rgba(235,255,250,0.42)");
+  g.addColorStop(0.65, "rgba(235,255,250,0.20)");
+  g.addColorStop(1, "rgba(235,255,250,0)");
+  ctx.fillStyle = g; ctx.fillRect(300, sy, 680, 1);
+  ctx.fillStyle = "rgba(235,255,250,0.5)";
+  ctx.fillRect(302, sy - 2, 1, 4); ctx.fillRect(977, sy - 2, 1, 4);
+
+  // title: part of the scene, rolling in
+  const ty = 604;
+  ctx.fillStyle = "rgba(2,10,8,0.42)";
+  ctx.beginPath(); ctx.roundRect(36, 552, 300, 138, 1); ctx.fill();
+  ctx.strokeStyle = "rgba(125,255,228,0.12)"; ctx.stroke();
+  ctx.fillStyle = "rgba(125,255,228,0.55)"; ctx.fillRect(48, ty - 34, 196, 1);
+  ctx.fillStyle = "rgba(240,255,251,0.96)";
+  font(200, 42, DISP); tracked("HELIOS 07", 48, ty, 8);
+  ctx.fillStyle = "rgba(125,255,228,0.72)"; font(400, 9.5, MONO);
+  tracked("A-07 // FIELD CORE", 50, ty + 18, 2.2);
+  ctx.fillStyle = "rgba(125,255,228,0.42)"; font(400, 8, MONO);
+  tracked("DEEP-SCAN RECONSTRUCTION · UNIT 03", 50, ty + 32, 1.5);
+  ctx.fillStyle = "rgba(235,255,250,0.66)"; font(300, 12, DISP);
+  tracked("it remembers its shape", 50, ty + 52, 1.1);
+
+  // subtitle plate, bottom centre
+  const sxp = 416, sw = 448, sy2 = 664, sh = 38;
+  plate(sxp, sy2, sw, sh);
+  // voiceprint bars
+  for (let i = 0; i < 16; i++) {
+    const h = 3 + Math.abs(Math.sin(i * 1.7 + 0.4)) * 13 + (i % 5 === 0 ? 3 : 0);
+    ctx.fillStyle = `rgba(125,255,228,${0.25 + (i % 3) * 0.16})`;
+    ctx.fillRect(sxp + 13 + i * 5, sy2 + sh / 2 - h / 2, 2, h);
+  }
+  ctx.fillStyle = "rgba(240,255,251,0.92)"; font(500, 12.5, DISP);
+  tracked("— we only found the outline.", sxp + 110, sy2 + 24, 1.2);
+  ctx.fillStyle = "rgba(125,255,228,0.45)"; font(400, 7, MONO);
+  tracked("SUB // VOICE", sxp + sw - 70, sy2 + 12, 1.2);
+
+  // bottom-right telemetry
+  plate(948, 632, 286, 72);
+  ctx.fillStyle = "rgba(125,255,228,0.55)"; font(400, 8.5, MONO);
+  tracked("AZ 142.6°   EL +18.4°   PHASE 0.92", W - 48, 646, 1.4, "right");
+  tracked("X +0.412   Y -0.078   Z +2.640", W - 48, 660, 1.4, "right");
+  tracked("GAIN 1.30  ·  FOG N/F 9.0/23.0", W - 48, 674, 1.4, "right");
+  ctx.fillStyle = "rgba(125,255,228,0.32)"; font(400, 8, MONO);
+  tracked("FILMCORE // HOLO DV-7", W - 48, 694, 1.8, "right");
+
+  // target boxes and callout plates
+  const C = partCenters;
+  if (C.ring1) box(C.ring1, 118, 54);
+  if (C.drum) box(C.drum, 132, 62);
+  if (C.ring2) box(C.ring2, 120, 60);
+  if (C.cap) box(C.cap, 62, 38);
+  if (C.ring1) lead(C.ring1, 118, 54, 56, 214, 44, 232, -1);
+  if (C.drum) lead(C.drum, 132, 62, 56, 326, 44, 344, -1);
+  if (C.ring2) lead(C.ring2, 120, 60, 956, 296, 972, 314, 1);
+  if (C.cap) lead(C.cap, 62, 38, 956, 178, 972, 196, 1);
+
+  plate(44, 214, 214, 56);
+  labelValue(44, 214, "RING ASSEMBLY 02", "1.420", "Ø / MASS 0.453", true);
+  plate(44, 326, 214, 56);
+  labelValue(44, 326, "DRUM HOUSING", "2.500", "Ø / 32 FACE", true);
+  plate(958, 178, 236, 56);
+  labelValue(958, 178, "AXIS CAP", "0.760", "Ø / 32-SIDE", true);
+  plate(958, 296, 236, 56);
+  labelValue(958, 296, "RING ASSY 03 · ISOLATED", "0x▚▓7", "Ø / ROLLING", false);
+}
+
+function plate(x, y, w, h) {
+  ctx.fillStyle = "rgba(2,10,8,0.80)";
+  ctx.beginPath(); ctx.roundRect(x, y, w, h, 1); ctx.fill();
+  ctx.strokeStyle = "rgba(125,255,228,0.26)"; ctx.lineWidth = 1;
+  ctx.stroke();
+  ctx.strokeStyle = "rgba(125,255,228,0.75)"; ctx.beginPath();
+  const a = 5;
+  ctx.moveTo(x, y + a); ctx.lineTo(x, y); ctx.lineTo(x + a, y);
+  ctx.moveTo(x + w - a, y); ctx.lineTo(x + w, y); ctx.lineTo(x + w, y + a);
+  ctx.moveTo(x, y + h - a); ctx.lineTo(x, y + h); ctx.lineTo(x + a, y + h);
+  ctx.moveTo(x + w - a, y + h); ctx.lineTo(x + w, y + h); ctx.lineTo(x + w, y + h - a);
+  ctx.stroke();
+}
+function labelValue(x, y, lab, val, sub, locked) {
+  ctx.fillStyle = "rgba(125,255,228,0.55)"; font(400, 7.5, MONO);
+  tracked(lab, x + 12, y + 15, 1.5);
+  font(300, 21, DISP);
+  ctx.fillStyle = locked ? CSS_ACC : "rgba(150,255,235,0.72)";
+  tracked(val, x + 11, y + 40, 1.6);
+  ctx.fillStyle = "rgba(125,255,228,0.48)"; font(400, 7, MONO);
+  tracked(sub, x + 108, y + 39, 1.2);
+}
+function toScreen(v) {
+  const q = v.clone().project(camera);
+  return { x: (q.x * 0.5 + 0.5) * W, y: (-q.y * 0.5 + 0.5) * H };
+}
+function box(v, w, h) {
+  const s = toScreen(v);
+  const x = s.x - w / 2, y = s.y - h / 2, a = 7;
+  ctx.strokeStyle = "rgba(125,255,228,0.62)"; ctx.lineWidth = 1; ctx.beginPath();
+  ctx.moveTo(x, y + a); ctx.lineTo(x, y); ctx.lineTo(x + a, y);
+  ctx.moveTo(x + w - a, y); ctx.lineTo(x + w, y); ctx.lineTo(x + w, y + a);
+  ctx.moveTo(x, y + h - a); ctx.lineTo(x, y + h); ctx.lineTo(x + a, y + h);
+  ctx.moveTo(x + w - a, y + h); ctx.lineTo(x + w, y + h); ctx.lineTo(x + w, y + h - a);
+  ctx.stroke();
+  ctx.strokeStyle = "rgba(125,255,228,0.30)";
+  ctx.beginPath(); ctx.moveTo(s.x - 4, s.y); ctx.lineTo(s.x + 4, s.y); ctx.moveTo(s.x, s.y - 4); ctx.lineTo(s.x, s.y + 4); ctx.stroke();
+  ctx.fillStyle = "rgba(125,255,228,0.5)"; font(400, 6.5, MONO);
+  return s;
+}
+function lead(v, w, h, px, py, ex, ey, dir) {
+  const s = toScreen(v);
+  const sx = dir < 0 ? s.x - w / 2 : s.x + w / 2;
+  const sy = s.y - h / 2;
+  ctx.strokeStyle = "rgba(125,255,228,0.34)"; ctx.lineWidth = 1; ctx.beginPath();
+  ctx.moveTo(sx, sy);
+  if (dir < 0) { ctx.lineTo(sx - 22, sy); ctx.lineTo(px + 214, py + 28); }
+  else { ctx.lineTo(sx + 22, sy); ctx.lineTo(px, py + 28); }
+  ctx.stroke();
+  ctx.fillStyle = "rgba(125,255,228,0.6)";
+  ctx.fillRect(px + (dir < 0 ? 213 : 0), py + 28, 2, 2);
+}
+
+function buildFrame() {
+  background();
+  renderer.render(scene, camera);
+  ctx.globalCompositeOperation = "lighter";
+  ctx.drawImage(renderer.domElement, 0, 0);
+  // two low-res glow passes
+  for (const [gw, gh, blur, alpha] of [[640, 360, 3, 0.55], [320, 180, 7, 0.40]]) {
+    const gc = document.createElement("canvas"); gc.width = gw; gc.height = gh;
+    const gx = gc.getContext("2d");
+    gx.filter = `blur(${blur}px)`;
+    gx.drawImage(renderer.domElement, 0, 0, gw, gh);
+    ctx.globalAlpha = alpha;
+    ctx.drawImage(gc, 0, 0, W, H);
+    ctx.globalAlpha = 1;
+  }
+  ctx.globalCompositeOperation = "source-over";
+  // vignette over everything, then the HUD
+  const vg = ctx.createRadialGradient(600, 350, 150, 600, 360, 780);
+  vg.addColorStop(0, "rgba(0,0,0,0)");
+  vg.addColorStop(0.62, "rgba(0,0,0,0.28)");
+  vg.addColorStop(1, "rgba(0,0,0,0.86)");
+  ctx.fillStyle = vg; ctx.fillRect(0, 0, W, H);
+  const lg = ctx.createLinearGradient(0, 0, 0, H);
+  lg.addColorStop(0, "rgba(0,0,0,0.45)");
+  lg.addColorStop(0.22, "rgba(0,0,0,0)");
+  lg.addColorStop(0.82, "rgba(0,0,0,0)");
+  lg.addColorStop(1, "rgba(0,0,0,0.55)");
+  ctx.fillStyle = lg; ctx.fillRect(0, 0, W, H);
+  hud();
+
+  const url = comp.toDataURL("image/png");
+  const div = document.createElement("div");
+  div.id = "frame"; div.textContent = url;
+  document.body.appendChild(div);
+  const px = ctx.getImageData(0, 0, W, H).data;
+  let sum = 0, clip = 0, dark = 0;
+  for (let i = 0; i < px.length; i += 4) {
+    const lum = (0.2126 * px[i] + 0.7152 * px[i + 1] + 0.0722 * px[i + 2]) / 255;
+    sum += lum;
+    if (px[i] > 250 && px[i + 1] > 250 && px[i + 2] > 250) clip += 1;
+    if (lum < 8 / 255) dark += 1;
+  }
+  const n = W * H;
+  document.title = `t=0 mean:${(sum / n).toFixed(4)} clip:${(clip / n).toFixed(4)} dark:${(dark / n).toFixed(4)}`;
+}
+</script></body></html>

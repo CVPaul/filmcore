@@ -1,0 +1,1109 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>html,body{margin:0;background:#000;overflow:hidden}canvas{display:block}</style>
+<script type="importmap">
+{ "imports": {
+  "three": "/three/build/three.module.js",
+  "three/addons/": "/three/examples/jsm/"
+} }
+</script>
+</head>
+<body><canvas id="c"></canvas>
+<script type="module">
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+
+const W = 1280, H = 720, S = 2;
+window.addEventListener("error", (e) => {
+  document.title = "JS ERROR: " + (e.message || e.error);
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${e.message}</pre>`);
+});
+const p = new URLSearchParams(location.search);
+const t = Number(p.get("t") || 0);
+const set = p.get("set") || "/film/sets/demo-blueprint.glb";
+
+// ---------------------------------------------------------------------------
+// Blueprint: the sheet is a 2D surface, so it is drawn in 2D. Every line,
+// figure, dimension, balloon, note and the title block live on two canvases
+// (paper and ink) at 2x, then the one real thing is placed over them in 3D.
+// ---------------------------------------------------------------------------
+const LINE = "#E7F0F9";
+const HAND = '"Ink Free", "Segoe Print", "Bradley Hand", cursive';
+const SANS = 'Consolas, "Segoe UI", monospace';
+const SCRIPT = '"Segoe Script", "Ink Free", cursive';
+const INK_RED = "#B23A32";
+
+function mulberry32(a) {
+  return function () {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    let r = Math.imul(a ^ (a >>> 15), 1 | a);
+    r = (r + Math.imul(r ^ (r >>> 7), 61 | r)) ^ r;
+    return ((r ^ (r >>> 14)) >>> 0) / 4294967296;
+  };
+}
+const rnd = mulberry32(20261211);
+
+const paper = document.createElement("canvas");
+paper.width = W * S; paper.height = H * S;
+const pg = paper.getContext("2d");
+pg.scale(S, S);
+const ink = document.createElement("canvas");
+ink.width = W * S; ink.height = H * S;
+const ic = ink.getContext("2d");
+ic.scale(S, S);
+
+// --- tiny value-noise / fbm for the cyanotype itself ----------------------
+function h2(x, y) {
+  let n = (x * 374761393 + y * 668265263) | 0;
+  n = Math.imul(n ^ (n >>> 13), 1274126177);
+  return ((n ^ (n >>> 16)) >>> 0) / 4294967296;
+}
+function vnoise(x, y) {
+  const xi = Math.floor(x), yi = Math.floor(y);
+  const xf = x - xi, yf = y - yi;
+  const u = xf * xf * (3 - 2 * xf), v = yf * yf * (3 - 2 * yf);
+  const a = h2(xi, yi), b = h2(xi + 1, yi), c = h2(xi, yi + 1), d = h2(xi + 1, yi + 1);
+  return (a + (b - a) * u) * (1 - v) + (c + (d - c) * u) * v;
+}
+function fbm(x, y) {
+  let s = 0, amp = 0.5, f = 1;
+  for (let i = 0; i < 4; i++) { s += amp * vnoise(x * f, y * f); f *= 2; amp *= 0.5; }
+  return s;
+}
+
+const SHEET = { x: 18, y: 18, w: 1244, h: 684 };
+function sheetClip(ctx) {
+  ctx.beginPath();
+  ctx.roundRect(SHEET.x, SHEET.y, SHEET.w, SHEET.h, 2);
+  ctx.clip();
+}
+
+// --- paper: Prussian blue, coating, fibres, folds, bleached edges ---------
+function paperTexture() {
+  pg.save();
+  sheetClip(pg);
+
+  const g = pg.createLinearGradient(20, 18, 1240, 700);
+  g.addColorStop(0, "#214580");
+  g.addColorStop(0.46, "#1a3a73");
+  g.addColorStop(1, "#183264");
+  pg.fillStyle = g;
+  pg.fillRect(0, 0, W, H);
+
+  // uneven cyanotype blue, generated small and interpolated up
+  const tw = 640, th = 360;
+  const tc = document.createElement("canvas"); tc.width = tw; tc.height = th;
+  const tctx = tc.getContext("2d");
+  const img = tctx.createImageData(tw, th);
+  for (let y = 0; y < th; y++) {
+    for (let x = 0; x < tw; x++) {
+      const f = fbm(x * 0.019 + 3.1, y * 0.019 + 7.7);
+      const big = fbm(x * 0.0045 + 11.2, y * 0.0051 + 2.4);
+      const v = Math.max(0, Math.min(1, 0.24 + 0.62 * f + 0.24 * big));
+      const i = (y * tw + x) * 4;
+      img.data[i] = 20 + 26 * v;
+      img.data[i + 1] = 43 + 48 * v;
+      img.data[i + 2] = 94 + 76 * v;
+      img.data[i + 3] = 255;
+    }
+  }
+  tctx.putImageData(img, 0, 0);
+  pg.globalAlpha = 0.72;
+  pg.drawImage(tc, 0, 0, W, H);
+  pg.globalAlpha = 1;
+
+  // coating streaks, both directions
+  for (let i = 0; i < 90; i++) {
+    const x = rnd() * W, y = rnd() * H;
+    const vert = rnd() < 0.34;
+    const len = 160 + rnd() * 820;
+    const lw = 5 + rnd() * 46;
+    pg.strokeStyle = rnd() < 0.5
+      ? `rgba(150,190,240,${0.010 + rnd() * 0.020})`
+      : `rgba(5,16,44,${0.010 + rnd() * 0.024})`;
+    pg.lineWidth = lw;
+    pg.lineCap = "round";
+    pg.beginPath();
+    pg.moveTo(x, y);
+    if (vert) pg.lineTo(x + (rnd() - 0.5) * 8, y + len);
+    else pg.lineTo(x + len, y + (rnd() - 0.5) * 8);
+    pg.stroke();
+  }
+
+  // paper fibres
+  for (let i = 0; i < 820; i++) {
+    const x = rnd() * W, y = rnd() * H;
+    const a = rnd() * Math.PI * 2, len = 3 + rnd() * 13;
+    pg.strokeStyle = rnd() < 0.64
+      ? `rgba(190,216,246,${0.018 + rnd() * 0.055})`
+      : `rgba(6,18,48,${0.014 + rnd() * 0.045})`;
+    pg.lineWidth = 0.45 + rnd() * 0.7;
+    pg.beginPath();
+    pg.moveTo(x, y);
+    pg.lineTo(x + Math.cos(a) * len, y + Math.sin(a) * len);
+    pg.stroke();
+  }
+
+  // folded twice on the way to the table
+  const foldV = (x) => {
+    const gg = pg.createLinearGradient(x - 18, 0, x + 18, 0);
+    gg.addColorStop(0, "rgba(120,170,225,0)");
+    gg.addColorStop(0.42, "rgba(150,195,242,0.055)");
+    gg.addColorStop(0.49, "rgba(8,20,50,0.13)");
+    gg.addColorStop(0.53, "rgba(220,238,255,0.16)");
+    gg.addColorStop(0.60, "rgba(150,195,242,0.05)");
+    gg.addColorStop(1, "rgba(120,170,225,0)");
+    pg.fillStyle = gg;
+    pg.fillRect(x - 18, 18, 36, H - 36);
+  };
+  const foldH = (y) => {
+    const gg = pg.createLinearGradient(0, y - 16, 0, y + 16);
+    gg.addColorStop(0, "rgba(120,170,225,0)");
+    gg.addColorStop(0.42, "rgba(150,195,242,0.05)");
+    gg.addColorStop(0.49, "rgba(8,20,50,0.11)");
+    gg.addColorStop(0.53, "rgba(220,238,255,0.14)");
+    gg.addColorStop(0.60, "rgba(150,195,242,0.045)");
+    gg.addColorStop(1, "rgba(120,170,225,0)");
+    pg.fillStyle = gg;
+    pg.fillRect(18, y - 16, W - 36, 32);
+  };
+  foldV(1018);
+  foldH(548);
+
+  // bleached edges: the sheet was not coated quite to the edge
+  const edge = (x0, y0, x1, y1, rx, ry, rw, rh, a) => {
+    const gg = pg.createLinearGradient(x0, y0, x1, y1);
+    gg.addColorStop(0, `rgba(126,176,230,${a})`);
+    gg.addColorStop(1, "rgba(126,176,230,0)");
+    pg.fillStyle = gg;
+    pg.fillRect(rx, ry, rw, rh);
+  };
+  edge(18, 0, 82, 0, 18, 18, 66, SHEET.h, 0.16);
+  edge(W - 18, 0, W - 86, 0, W - 86, 18, 68, SHEET.h, 0.18);
+  edge(0, 18, 0, 80, 18, 18, SHEET.w, 66, 0.13);
+  edge(0, H - 18, 0, H - 88, 18, H - 88, SHEET.w, 70, 0.17);
+  const edgeBlobs = mulberry32(41);
+  for (let i = 0; i < 26; i++) {
+    const side = Math.floor(edgeBlobs() * 4);
+    const along = edgeBlobs();
+    let x, y;
+    if (side === 0) { x = 18 + along * SHEET.w; y = 30 + edgeBlobs() * 24; }
+    else if (side === 1) { x = W - 30 - edgeBlobs() * 24; y = 18 + along * SHEET.h; }
+    else if (side === 2) { x = 18 + along * SHEET.w; y = H - 30 - edgeBlobs() * 24; }
+    else { x = 30 + edgeBlobs() * 24; y = 18 + along * SHEET.h; }
+    const r = 40 + edgeBlobs() * 90;
+    const rg = pg.createRadialGradient(x, y, 0, x, y, r);
+    rg.addColorStop(0, `rgba(140,188,238,${0.03 + edgeBlobs() * 0.045})`);
+    rg.addColorStop(1, "rgba(140,188,238,0)");
+    pg.fillStyle = rg;
+    pg.fillRect(x - r, y - r, r * 2, r * 2);
+  }
+
+  // two blooms of cyanotype chemistry
+  const bloom = (x, y, r, deep) => {
+    const rg = pg.createRadialGradient(x, y, 0, x, y, r);
+    rg.addColorStop(0, `rgba(7,22,62,${deep})`);
+    rg.addColorStop(0.68, `rgba(12,32,80,${deep * 0.55})`);
+    rg.addColorStop(0.86, "rgba(10,26,66,0.05)");
+    rg.addColorStop(1, "rgba(10,26,66,0)");
+    pg.fillStyle = rg;
+    pg.beginPath(); pg.arc(x, y, r, 0, 6.2832); pg.fill();
+    pg.strokeStyle = "rgba(196,220,246,0.10)";
+    pg.lineWidth = 1.4;
+    pg.beginPath();
+    for (let a = 0; a <= 6.2832 + 0.1; a += 0.09) {
+      const rr = r * (0.80 + 0.035 * Math.sin(a * 5 + x));
+      const px = x + Math.cos(a) * rr, py = y + Math.sin(a) * rr;
+      if (a === 0) pg.moveTo(px, py); else pg.lineTo(px, py);
+    }
+    pg.stroke();
+  };
+  bloom(1118, 306, 128, 0.30);
+  bloom(258, 646, 98, 0.26);
+
+  // specks of dust and chemistry
+  for (let i = 0; i < 260; i++) {
+    const x = 20 + rnd() * (W - 40), y = 20 + rnd() * (H - 40);
+    pg.fillStyle = `rgba(4,14,40,${0.12 + rnd() * 0.32})`;
+    const r = 0.35 + rnd() * 1.25;
+    pg.beginPath(); pg.arc(x, y, r, 0, 6.2832); pg.fill();
+  }
+  for (let i = 0; i < 90; i++) {
+    const x = 20 + rnd() * (W - 40), y = 20 + rnd() * (H - 40);
+    pg.fillStyle = `rgba(215,235,255,${0.08 + rnd() * 0.22})`;
+    const r = 0.35 + rnd() * 0.9;
+    pg.beginPath(); pg.arc(x, y, r, 0, 6.2832); pg.fill();
+  }
+
+  // exposure falloff toward the table edge
+  const vg = pg.createRadialGradient(W / 2, H / 2, 220, W / 2, H / 2, 760);
+  vg.addColorStop(0, "rgba(4,12,34,0)");
+  vg.addColorStop(1, "rgba(4,12,34,0.20)");
+  pg.fillStyle = vg; pg.fillRect(0, 0, W, H);
+
+  pg.restore();
+}
+
+function tableAndSheet() {
+  pg.fillStyle = "#07090d";
+  pg.fillRect(0, 0, W, H);
+  // dark drafting cloth: a faint weave, not a texture file
+  pg.save();
+  pg.strokeStyle = "rgba(90,110,140,0.035)";
+  pg.lineWidth = 0.5;
+  for (let x = 0; x < W; x += 3) { pg.beginPath(); pg.moveTo(x, 0); pg.lineTo(x, H); pg.stroke(); }
+  for (let y = 0; y < H; y += 3) { pg.beginPath(); pg.moveTo(0, y); pg.lineTo(W, y); pg.stroke(); }
+  pg.restore();
+  // sheet with a drop shadow
+  pg.save();
+  pg.shadowColor = "rgba(0,0,0,0.75)";
+  pg.shadowBlur = 22;
+  pg.shadowOffsetX = 3;
+  pg.shadowOffsetY = 8;
+  pg.fillStyle = "#1b3a72";
+  pg.beginPath(); pg.roundRect(SHEET.x, SHEET.y, SHEET.w, SHEET.h, 2); pg.fill();
+  pg.restore();
+  // cut edge: a sliver of white paper
+  pg.save();
+  pg.strokeStyle = "rgba(214,232,250,0.22)";
+  pg.lineWidth = 1.2;
+  pg.beginPath(); pg.roundRect(SHEET.x + 0.6, SHEET.y + 0.6, SHEET.w - 1.2, SHEET.h - 1.2, 2); pg.stroke();
+  pg.restore();
+}
+
+// --- ink line helpers ------------------------------------------------------
+function ln(x1, y1, x2, y2, w = 1.2, a = 0.95) {
+  ic.strokeStyle = LINE; ic.globalAlpha = a; ic.lineWidth = w; ic.lineCap = "round";
+  ic.beginPath(); ic.moveTo(x1, y1); ic.lineTo(x2, y2); ic.stroke();
+}
+function poly(pts, w = 1.2, a = 0.95, close = true) {
+  ic.strokeStyle = LINE; ic.globalAlpha = a; ic.lineWidth = w;
+  ic.lineJoin = "round"; ic.lineCap = "round";
+  ic.beginPath(); ic.moveTo(pts[0][0], pts[0][1]);
+  for (let i = 1; i < pts.length; i++) ic.lineTo(pts[i][0], pts[i][1]);
+  if (close) ic.closePath();
+  ic.stroke();
+}
+function circle(x, y, r, w = 1.2, a = 0.95, fill = false) {
+  ic.globalAlpha = a;
+  if (fill) { ic.fillStyle = LINE; ic.beginPath(); ic.arc(x, y, r, 0, 6.2832); ic.fill(); }
+  else { ic.strokeStyle = LINE; ic.lineWidth = w; ic.beginPath(); ic.arc(x, y, r, 0, 6.2832); ic.stroke(); }
+}
+function dashed(x1, y1, x2, y2, pattern, w = 0.9, a = 0.8) {
+  ic.save();
+  ic.setLineDash(pattern);
+  ic.strokeStyle = LINE; ic.globalAlpha = a; ic.lineWidth = w;
+  ic.beginPath(); ic.moveTo(x1, y1); ic.lineTo(x2, y2); ic.stroke();
+  ic.restore();
+}
+function centerLine(x1, y1, x2, y2, w = 0.8, a = 0.72) {
+  dashed(x1, y1, x2, y2, [13, 4, 3, 4], w, a);
+}
+function hidden(x1, y1, x2, y2, w = 0.8, a = 0.7) {
+  dashed(x1, y1, x2, y2, [5, 3.5], w, a);
+}
+function arrowHead(x, y, ang, s = 7) {
+  ic.fillStyle = LINE; ic.globalAlpha = 0.95;
+  ic.beginPath();
+  ic.moveTo(x, y);
+  ic.lineTo(x - Math.cos(ang - 0.30) * s, y - Math.sin(ang - 0.30) * s);
+  ic.lineTo(x - Math.cos(ang + 0.30) * s, y - Math.sin(ang + 0.30) * s);
+  ic.closePath(); ic.fill();
+}
+function plain(text, x, y, size, opt = {}) {
+  ic.save();
+  ic.font = `${opt.weight ?? 400} ${size}px ${opt.font ?? SANS}`;
+  ic.fillStyle = opt.color ?? LINE;
+  ic.globalAlpha = opt.alpha ?? 0.9;
+  ic.textBaseline = "alphabetic";
+  ic.textAlign = opt.align ?? "left";
+  ic.fillText(text, x, y);
+  ic.restore();
+}
+function plainSpaced(text, x, y, size, tracking, opt = {}) {
+  ic.save();
+  ic.font = `${opt.weight ?? 400} ${size}px ${opt.font ?? SANS}`;
+  ic.fillStyle = opt.color ?? LINE;
+  ic.globalAlpha = opt.alpha ?? 0.9;
+  ic.textBaseline = "alphabetic";
+  let cx = x;
+  for (const ch of text) {
+    ic.fillText(ch, cx, y);
+    cx += ic.measureText(ch).width + tracking;
+  }
+  ic.restore();
+  return cx - tracking;
+}
+function hand(text, x, y, size, seed = 7, opt = {}) {
+  const r = mulberry32(seed);
+  ic.save();
+  ic.font = `${opt.weight ?? 400} ${size}px ${opt.font ?? HAND}`;
+  ic.fillStyle = opt.color ?? LINE;
+  ic.globalAlpha = opt.alpha ?? 0.94;
+  ic.textBaseline = "alphabetic";
+  let cx = x;
+  for (const ch of text) {
+    const cw = ic.measureText(ch).width;
+    if (ch !== " ") {
+      ic.save();
+      ic.translate(cx + cw / 2, y + (r() - 0.5) * size * (opt.dy ?? 0.018));
+      ic.rotate((r() - 0.5) * (opt.rot ?? 0.020));
+      ic.scale(1, 0.985 + r() * 0.03);
+      ic.fillText(ch, -cw / 2, 0);
+      ic.restore();
+    }
+    cx += cw * (opt.track ?? 0.995) + (r() - 0.5) * size * 0.003;
+  }
+  ic.restore();
+  return cx;
+}
+function wrap(text, font, maxW) {
+  ic.save(); ic.font = font;
+  const words = text.split(" "), out = [];
+  let cur = "";
+  for (const w of words) {
+    const test = cur ? `${cur} ${w}` : w;
+    if (ic.measureText(test).width > maxW && cur) { out.push(cur); cur = w; }
+    else cur = test;
+  }
+  if (cur) out.push(cur);
+  ic.restore();
+  return out;
+}
+function handBlock(text, x, y, size, maxW, lh, seed, opt = {}) {
+  const font = `${opt.weight ?? 400} ${size}px ${opt.font ?? HAND}`;
+  const lines = wrap(text, font, maxW);
+  lines.forEach((l, i) => hand(l, x, y + i * lh, size, seed + i * 17, opt));
+  return y + (lines.length - 1) * lh;
+}
+function note(n, text, x, y, maxW) {
+  hand(`${n}.`, x, y, 9.4, 400 + n, { alpha: 0.92 });
+  return handBlock(text, x + 15, y, 9.4, maxW - 15, 13.2, 900 + n * 13, { alpha: 0.9 });
+}
+
+function hatchRect(x, y, w, h, spacing = 8, lw = 0.7, a = 0.62) {
+  ic.save();
+  ic.beginPath(); ic.rect(x, y, w, h); ic.clip();
+  ic.strokeStyle = LINE; ic.globalAlpha = a; ic.lineWidth = lw;
+  ic.beginPath();
+  for (let d = -h; d < w + h; d += spacing) {
+    ic.moveTo(x + d, y + h);
+    ic.lineTo(x + d + h, y);
+  }
+  ic.stroke();
+  ic.restore();
+}
+function hatchRing(cx, cy, rOut, rIn, spacing = 7, lw = 0.7, a = 0.62) {
+  ic.save();
+  ic.beginPath();
+  ic.arc(cx, cy, rOut, 0, 6.2832, false);
+  ic.arc(cx, cy, rIn, 0, 6.2832, true);
+  ic.clip("evenodd");
+  ic.strokeStyle = LINE; ic.globalAlpha = a; ic.lineWidth = lw;
+  ic.beginPath();
+  for (let d = -rOut * 2; d < rOut * 2; d += spacing) {
+    ic.moveTo(cx + d, cy + rOut);
+    ic.lineTo(cx + d + rOut * 2, cy - rOut);
+  }
+  ic.stroke();
+  ic.restore();
+}
+function balloon(n, x, y, tx, ty) {
+  const ang = Math.atan2(ty - y, tx - x);
+  ln(x + Math.cos(ang) * 10, y + Math.sin(ang) * 10, tx, ty, 0.7, 0.78);
+  ic.save();
+  ic.globalCompositeOperation = "destination-out";
+  ic.beginPath(); ic.arc(x, y, 9.4, 0, 6.2832); ic.fill();
+  ic.restore();
+  circle(x, y, 9.4, 1.25, 0.95);
+  hand(String(n), x - 2.8, y + 3.6, 9.5, 81 + n, { alpha: 0.98, rot: 0.01 });
+}
+function dimH(x0, x1, y, label, fromY, textY) {
+  ln(x0, fromY, x0, y + 6, 0.65, 0.7);
+  ln(x1, fromY, x1, y + 6, 0.65, 0.7);
+  ln(x0, y, x1, y, 0.8, 0.88);
+  arrowHead(x0, y, Math.PI, 6.5);
+  arrowHead(x1, y, 0, 6.5);
+  plain(label, (x0 + x1) / 2, textY ?? y - 4, 8.5, { align: "center", weight: 400 });
+}
+function dimV(y0, y1, x, label, fromX) {
+  ln(fromX, y0, x - 6, y0, 0.65, 0.7);
+  ln(fromX, y1, x - 6, y1, 0.65, 0.7);
+  ln(x, y0, x, y1, 0.8, 0.88);
+  arrowHead(x, y0, -Math.PI / 2, 6.5);
+  arrowHead(x, y1, Math.PI / 2, 6.5);
+  ic.save();
+  ic.translate(x - 4, (y0 + y1) / 2);
+  ic.rotate(-Math.PI / 2);
+  plain(label, 0, 0, 8.5, { align: "center" });
+  ic.restore();
+}
+
+// --- the drawing -----------------------------------------------------------
+function drawFrame() {
+  // sheet border, double rule
+  poly([[26, 26], [W - 26, 26], [W - 26, H - 26], [26, H - 26]], 1.7, 0.72);
+  poly([[31, 31], [W - 31, 31], [W - 31, H - 31], [31, H - 31]], 0.6, 0.5);
+}
+
+function drawHeader() {
+  plainSpaced("FC · ENGINEERING DRAWING · 11 DEC 2026", 52, 48, 6.8, 1.5, { alpha: 0.55 });
+  hand("MACHINE FOR HOLDING A THOUGHT IN PLACE", 52, 88, 25.5, 12, { alpha: 0.97, rot: 0.012, dy: 0.012 });
+  // the hand-ruled line under the title
+  ic.strokeStyle = LINE; ic.globalAlpha = 0.86; ic.lineWidth = 2.1; ic.lineCap = "round";
+  ic.beginPath(); ic.moveTo(54, 99);
+  ic.bezierCurveTo(230, 97.5, 420, 100.5, 704, 98.5);
+  ic.stroke();
+  plainSpaced("GENERAL ARRANGEMENT · ELEVATION, PLAN & SECTION · ALL DIMENSIONS IN MILLIMETRES", 54, 111, 6.4, 1.1, { alpha: 0.62 });
+
+  // header field box, top right
+  const bx = 962, by = 42, bw = 272, bh = 54;
+  poly([[bx, by], [bx + bw, by], [bx + bw, by + bh], [bx, by + bh]], 1.3, 0.8);
+  ln(bx, by + 27, bx + bw, by + 27, 0.7, 0.6);
+  ln(bx + 74, by, bx + 74, by + bh, 0.7, 0.6);
+  ln(bx + 176, by, bx + 176, by + bh, 0.7, 0.6);
+  plainSpaced("DWG. NO.", bx + 5, by + 11, 5.6, 0.8, { alpha: 0.55 });
+  plain("FC-BP-0001", bx + 5, by + 23, 9, { weight: 700 });
+  plainSpaced("SHEET", bx + 5, by + 38, 5.6, 0.8, { alpha: 0.55 });
+  plain("1 / 1", bx + 5, by + 50, 8.5);
+  plainSpaced("SCALE", bx + 80, by + 11, 5.6, 0.8, { alpha: 0.55 });
+  plain("1 : 4", bx + 80, by + 23, 8.5);
+  plainSpaced("UNITS", bx + 80, by + 38, 5.6, 0.8, { alpha: 0.55 });
+  plain("mm", bx + 80, by + 50, 8.5);
+  plainSpaced("REV", bx + 182, by + 11, 5.6, 0.8, { alpha: 0.55 });
+  plain("A", bx + 182, by + 23, 8.5);
+  plainSpaced("DATE", bx + 182, by + 38, 5.6, 0.8, { alpha: 0.55 });
+  plain("11.12.26", bx + 182, by + 50, 8.5);
+
+  // first-angle projection symbol
+  const px = 916, py = 69;
+  circle(px, py, 11, 0.9, 0.8);
+  circle(px, py, 5, 0.7, 0.7);
+  centerLine(px - 14, py, px + 14, py, 0.55, 0.55);
+  centerLine(px, py - 14, px, py + 14, 0.55, 0.55);
+  poly([[px + 28, py - 11], [px + 44, py - 11], [px + 38, py + 9], [px + 34, py + 9]], 0.9, 0.8);
+  ln(px + 28, py + 1, px + 44, py + 1, 0.5, 0.5);
+}
+
+function drawNotes() {
+  const x = 1028, y = 132;
+  plainSpaced("GENERAL NOTES", x, y + 9, 8.2, 1.7, { weight: 700, alpha: 0.9 });
+  ln(x, y + 14, x + 206, y + 14, 0.9, 0.7);
+  let cy = y + 31;
+  cy = note(1, "ALL DIMENSIONS IN MILLIMETRES. DO NOT SCALE DRAWING.", x, cy, 208) + 15;
+  cy = note(2, "BREAK EVERY EDGE THAT TOUCHES A HAND.", x, cy, 208) + 15;
+  cy = note(3, "THE BELL IS NOT REQUIRED TO RING.", x, cy, 208) + 15;
+  cy = note(4, "THE MACHINE HOLDS ONE THOUGHT AT A TIME.", x, cy, 208) + 15;
+  cy = note(5, "PART 4 HAS LEFT THE SHEET. DO NOT REORDER.", x, cy, 208) + 15;
+  cy = note(6, "OIL ONLY WITH INTENT.", x, cy, 208) + 15;
+  cy = note(7, "IF THE STRIP JAMS, WAIT. IT IS THINKING.", x, cy, 208) + 15;
+  note(8, "NOTE 1: FIRST THE DRAWING. THE MACHINE IS ONLY ITS CONSEQUENCE.", x, cy, 208);
+}
+
+function drawParts() {
+  const x = 52, y = 566;
+  plainSpaced("PARTS SCHEDULE", x, y + 8, 7.8, 1.5, { weight: 700, alpha: 0.9 });
+  ln(x, y + 12, x + 486, y + 12, 0.8, 0.65);
+  const cols = [x + 4, x + 24, x + 250, x + 398, x + 438];
+  ["NO.", "PART", "MATERIAL", "QTY.", "REMARKS"].forEach((h, i) =>
+    plainSpaced(h, cols[i], y + 24, 5.8, 0.8, { alpha: 0.55 }));
+  ln(x, y + 28, x + 486, y + 28, 0.55, 0.45);
+  const rows = [
+    ["1", "BED PLATE", "STEEL", "1", ""],
+    ["2", "DRUM", "STEEL", "1", ""],
+    ["3", "PAPER STRIP", "PAPER", "1", "18 m"],
+    ["4", "RATCHET WHEEL", "BRASS", "1", "OFF SHEET"],
+    ["5", "PAWL", "STEEL", "1", ""],
+    ["6", "WEIGHT", "LEAD", "1", "30 N"],
+    ["7", "BELL", "BRASS", "1", ""],
+    ["8", "CRANK", "BRASS", "1", ""],
+  ];
+  rows.forEach((r, i) => {
+    const ry = y + 40 + i * 7.9;
+    hand(r[0], cols[0], ry, 6.8, 500 + i, { alpha: 0.9 });
+    hand(r[1], cols[1], ry, 7.4, 510 + i, { alpha: 0.92 });
+    plainSpaced(r[2], cols[2], ry, 6.2, 0.6, { alpha: 0.72 });
+    plain(r[3], cols[3] + 2, ry, 6.5, { alpha: 0.8 });
+    if (r[4]) plainSpaced(r[4], cols[4], ry, 5.8, 0.5, { alpha: 0.9 });
+  });
+}
+
+function drawRevision() {
+  const x = 552, y = 566, w = 192, h = 118;
+  poly([[x, y], [x + w, y], [x + w, y + h], [x, y + h]], 1.3, 0.78);
+  plainSpaced("REVISION HISTORY", x + 8, y + 14, 6.4, 1.2, { weight: 700, alpha: 0.88 });
+  ln(x + 8, y + 19, x + w - 8, y + 19, 0.6, 0.55);
+  plainSpaced("REV.", x + 8, y + 32, 5.2, 0.6, { alpha: 0.55 });
+  plainSpaced("DESCRIPTION", x + 34, y + 32, 5.2, 0.6, { alpha: 0.55 });
+  plainSpaced("DATE", x + 146, y + 32, 5.2, 0.6, { alpha: 0.55 });
+  ln(x + 8, y + 36, x + w - 8, y + 36, 0.45, 0.4);
+  const rows = [
+    ["A", "DRAWING ISSUED", "11.12.26"],
+    ["B", "PART 4 LEFT THE SHEET", "11.12.26"],
+    ["", "", ""],
+  ];
+  rows.forEach((r, i) => {
+    const ry = y + 48 + i * 12;
+    hand(r[0], x + 10, ry, 6.6, 700 + i, { alpha: 0.9 });
+    hand(r[1], x + 34, ry, 6.4, 710 + i, { alpha: 0.86 });
+    plainSpaced(r[2], x + 146, ry, 5.4, 0.4, { alpha: 0.68 });
+    if (i < 2) ln(x + 8, ry + 4.5, x + w - 8, ry + 4.5, 0.4, 0.32);
+  });
+  ln(x + 8, y + 86, x + w - 8, y + 86, 0.45, 0.4);
+  hand("Fold only where shown.", x + 30, y + 104, 8.2, 720, { alpha: 0.7 });
+  plainSpaced("SHEET 1 OF 1 · ORIGINAL", x + 30, y + 112, 4.8, 0.7, { alpha: 0.45 });
+}
+
+function drawTitleBlock() {
+  const x = 754, y = 556, w = 480, h = 128;
+  poly([[x, y], [x + w, y], [x + w, y + h], [x, y + h]], 2.0, 0.92);
+  poly([[x + 4, y + 4], [x + w - 4, y + 4], [x + w - 4, y + h - 4], [x + 4, y + h - 4]], 0.6, 0.55);
+  const split = x + 258;
+  ln(split, y, split, y + h, 1.3, 0.8);
+  // left: what this sheet is
+  hand("MACHINE FOR HOLDING", x + 14, y + 34, 16, 81, { alpha: 0.96 });
+  hand("A THOUGHT IN PLACE", x + 14, y + 54, 16, 82, { alpha: 0.96 });
+  plainSpaced("GENERAL ARRANGEMENT · SHEET 1 OF 1", x + 14, y + 72, 5.8, 1.0, { alpha: 0.55 });
+  ln(x + 14, y + 80, split - 14, y + 80, 0.55, 0.5);
+  plainSpaced("THIS DRAWING IS THE FIRST PART.", x + 14, y + 94, 6.2, 0.9, { alpha: 0.6 });
+  hand("The machine is the second.", x + 14, y + 110, 9.2, 83, { alpha: 0.82 });
+
+  // right: fields
+  const rows = 5, rh = h / rows;
+  for (let i = 0; i < rows; i++) ln(split, y + i * rh, x + w, y + i * rh, i ? 0.55 : 0, 0.55);
+  const lc1 = split + 7, vc1 = split + 66, lc2 = split + 156, vc2 = split + 212;
+  ln(lc2 - 6, y, lc2 - 6, y + h, 0.55, 0.55);
+  const cell = (label, value, cx, cy, opt = {}) => {
+    plainSpaced(label, cx, cy - 8, 5.2, 0.7, { alpha: 0.52 });
+    if (opt.script) {
+      ic.save();
+      ic.font = `15px ${SCRIPT}`; ic.fillStyle = LINE; ic.globalAlpha = 0.93;
+      ic.fillText(value, cx, cy + 7); ic.restore();
+    } else plain(value, cx, cy + 7, opt.size ?? 8.2, { weight: opt.weight ?? 400, alpha: 0.9 });
+  };
+  cell("DWG. NO.", "FC-BP-0001", lc1, y + rh * 0 + 14);
+  cell("REV.", "A", lc2, y + rh * 0 + 14);
+  cell("SCALE", "1 : 4", lc1, y + rh * 1 + 14);
+  cell("SHEET", "1 / 1", lc2, y + rh * 1 + 14);
+  cell("DRAWN", "E. Voss", lc1, y + rh * 2 + 14, { script: true });
+  cell("DATE", "11 DEC 2026", lc2, y + rh * 2 + 14);
+  cell("MATERIAL", "PAPER, 90 g/m²", lc1, y + rh * 3 + 14, { size: 7.2 });
+  cell("STATUS", "PROVISIONAL", lc2, y + rh * 3 + 14, { size: 7.2 });
+  cell("CHECKED", "—", lc1, y + rh * 4 + 14);
+  cell("APPROVED", "—", lc2, y + rh * 4 + 14);
+}
+
+function drawFigure1() {
+  // label
+  plainSpaced("FIG. 1 — ELEVATION", 74, 208, 7.6, 1.4, { weight: 700, alpha: 0.9 });
+  ln(74, 213, 232, 213, 0.55, 0.5);
+
+  // ground and soil hatch
+  ln(74, 532, 700, 532, 1.0, 0.72);
+  hatchRect(74, 532, 626, 15, 9, 0.55, 0.42);
+
+  // base plate and feet
+  poly([[150, 500], [570, 500], [570, 524], [150, 524]], 2.4, 0.96);
+  poly([[160, 524], [190, 524], [190, 532], [160, 532]], 1.4, 0.85);
+  poly([[530, 524], [560, 524], [560, 532], [530, 532]], 1.4, 0.85);
+  hidden(205, 512, 545, 512, 0.65, 0.55);
+  [205, 295, 425, 545].forEach((bx) => {
+    dashed(bx - 4, 508, bx + 4, 516, [3, 2.5], 0.7, 0.55);
+    dashed(bx - 4, 516, bx + 4, 508, [3, 2.5], 0.7, 0.55);
+  });
+
+  // frame posts and top beam
+  poly([[198, 500], [198, 290], [222, 290], [222, 500]], 2.2, 0.94);
+  poly([[498, 500], [498, 290], [522, 290], [522, 500]], 2.2, 0.94);
+  ln(210, 500, 210, 300, 0.6, 0.5);
+  ln(510, 500, 510, 300, 0.6, 0.5);
+  poly([[186, 272], [534, 272], [534, 290], [186, 290]], 2.4, 0.96);
+  ln(190, 281, 530, 281, 0.6, 0.5);
+  // little corner brackets
+  poly([[222, 460], [240, 486], [222, 486]], 1.0, 0.7, false);
+  poly([[498, 460], [480, 486], [498, 486]], 1.0, 0.7, false);
+
+  // drum
+  const cx = 360, cy = 400, R = 78;
+  centerLine(cx - 114, cy, cx + 114, cy, 0.7, 0.55);
+  centerLine(cx, cy - 94, cx, cy + 94, 0.7, 0.55);
+  circle(cx, cy, R, 2.6, 0.97);
+  circle(cx, cy, R - 7, 0.65, 0.55);
+  circle(cx, cy, 20, 1.8, 0.92);
+  circle(cx, cy, 6, 1.0, 0.85);
+  // wound paper: an Archimedean spiral
+  ic.strokeStyle = LINE; ic.globalAlpha = 0.86; ic.lineWidth = 1.0;
+  ic.beginPath();
+  const turns = 6.3;
+  for (let i = 0; i <= 720; i++) {
+    const a = (i / 720) * turns * Math.PI * 2;
+    const rr = 26 + (a / (turns * Math.PI * 2)) * 40;
+    const px = cx + Math.cos(a) * rr, py = cy + Math.sin(a) * rr;
+    if (i === 0) ic.moveTo(px, py); else ic.lineTo(px, py);
+  }
+  ic.stroke();
+  // a loose end, lifting off the roll
+  poly([[404, 366], [420, 356], [438, 360], [447, 352]], 1.0, 0.8, false);
+
+  // crank: shaft, arm, handle
+  ln(282, cy, cx - 20, cy, 1.6, 0.9);
+  ln(282, cy - 3, 282, cy + 56, 1.8, 0.9);
+  poly([[276, cy - 3], [288, cy - 3], [288, cy + 56], [276, cy + 56]], 1.6, 0.9);
+  circle(282, cy + 63, 7.5, 1.8, 0.92);
+  circle(282, cy + 63, 2.2, 0.8, 0.8, true);
+  centerLine(258, cy, 282, cy, 0.55, 0.5);
+
+  // bell hanging from the beam
+  const bx = 424;
+  poly([[bx, 290], [bx, 298]], 1.4, 0.85);
+  ic.strokeStyle = LINE; ic.globalAlpha = 0.92; ic.lineWidth = 1.8;
+  ic.beginPath();
+  ic.moveTo(bx - 20, 330);
+  ic.bezierCurveTo(bx - 12, 318, bx - 8, 306, bx, 298);
+  ic.bezierCurveTo(bx + 8, 306, bx + 12, 318, bx + 20, 330);
+  ic.stroke();
+  ln(bx - 24, 330, bx + 24, 330, 1.8, 0.92);
+  ln(bx - 24, 334, bx + 24, 334, 1.0, 0.7);
+  circle(bx, 339, 4.2, 1.2, 0.85);
+  ln(bx, 334, bx, 339, 0.8, 0.7);
+
+  // pawl, now resting on nothing
+  circle(512, 352, 4.2, 1.2, 0.9);
+  poly([[512, 352], [506, 368], [496, 386], [488, 392]], 1.7, 0.9, false);
+  poly([[488, 392], [480, 384], [484, 378], [491, 386]], 1.1, 0.8);
+  ln(500, 360, 512, 352, 0.6, 0.5);
+
+  // pulley bracket and weight
+  poly([[534, 282], [620, 282], [620, 289], [534, 289]], 1.4, 0.86);
+  poly([[584, 282], [610, 296], [610, 302]], 1.0, 0.7, false);
+  circle(610, 298, 11, 1.6, 0.9);
+  circle(610, 298, 2.5, 0.9, 0.8);
+  centerLine(594, 298, 626, 298, 0.55, 0.5);
+  centerLine(610, 282, 610, 314, 0.55, 0.5);
+  ln(610, 309, 610, 412, 1.0, 0.72);
+  poly([[586, 412], [634, 412], [634, 480], [586, 480]], 2.0, 0.94);
+  poly([[592, 418], [628, 418], [628, 474], [592, 474]], 0.6, 0.5);
+  hatchRect(592, 418, 36, 56, 8, 0.66, 0.55);
+  circle(610, 412, 4, 1.1, 0.85);
+  plain("30 N", 640, 486, 7.4, { alpha: 0.9 });
+  ln(631, 478, 638, 482, 0.55, 0.6);
+
+  // dimensions
+  dimV(272, 532, 126, "610", 150);
+  dimH(150, 570, 558, "420", 532, 552);
+  dimV(500, 524, 142, "24", 150);
+  // diameter of the drum, by leader
+  ln(419, 346, 448, 330, 0.6, 0.62);
+  plain("Ø 180", 452, 328, 8.2, { alpha: 0.9 });
+  ic.fillStyle = LINE; ic.globalAlpha = 0.8;
+  ic.beginPath(); ic.arc(419, 346, 1.6, 0, 6.2832); ic.fill();
+
+  // balloons
+  balloon(1, 166, 486, 160, 508);
+  balloon(2, 286, 292, 318, 350);
+  balloon(3, 296, 438, 332, 432);
+  balloon(4, 352, 208, 404, 234);
+  balloon(5, 608, 356, 514, 366);
+  balloon(6, 668, 420, 634, 442);
+  balloon(7, 504, 250, 438, 308);
+  balloon(8, 232, 472, 275, 464);
+
+  // the empty place where the ratchet was drawn
+  plainSpaced("4 · OFF SHEET", 498, 472, 6.4, 0.9, { alpha: 0.8 });
+  ln(512, 462, 486, 446, 0.55, 0.6);
+}
+
+function drawFigure2() {
+  plainSpaced("FIG. 2 — PLAN (COVER REMOVED)", 760, 184, 7.4, 1.2, { weight: 700, alpha: 0.9 });
+  ln(760, 189, 966, 189, 0.55, 0.5);
+  const x = 782, y = 214, w = 206, h = 122;
+  poly([[x, y], [x + w, y], [x + w, y + h], [x, y + h]], 2.2, 0.94);
+  poly([[x + 5, y + 5], [x + w - 5, y + 5], [x + w - 5, y + h - 5], [x + 5, y + h - 5]], 0.6, 0.5);
+  // side frames, sectioned
+  poly([[x, 240], [x + 11, 240], [x + 11, 316], [x, 316]], 1.2, 0.85);
+  hatchRect(x, 240, 11, 76, 7, 0.6, 0.55);
+  poly([[x + w - 11, 240], [x + w, 240], [x + w, 316], [x + w - 11, 316]], 1.2, 0.85);
+  hatchRect(x + w - 11, 240, 11, 76, 7, 0.6, 0.55);
+  // drum and paper, from above
+  const cx = 884, cy = 280;
+  centerLine(cx - 78, cy, cx + 78, cy, 0.65, 0.55);
+  centerLine(cx, cy - 62, cx, cy + 62, 0.65, 0.55);
+  circle(cx, cy, 42, 2.2, 0.95);
+  circle(cx, cy, 36, 0.6, 0.5);
+  circle(cx, cy, 10, 1.4, 0.9);
+  ic.strokeStyle = LINE; ic.globalAlpha = 0.78; ic.lineWidth = 0.8;
+  ic.beginPath();
+  for (let i = 0; i <= 360; i++) {
+    const a = (i / 360) * 3.4 * Math.PI * 2;
+    const rr = 12 + (a / (3.4 * Math.PI * 2)) * 22;
+    const px = cx + Math.cos(a) * rr, py = cy + Math.sin(a) * rr;
+    if (i === 0) ic.moveTo(px, py); else ic.lineTo(px, py);
+  }
+  ic.stroke();
+  // crank arm in plan
+  ln(cx, cy, 818, 252, 1.8, 0.9);
+  circle(818, 252, 6, 1.4, 0.88);
+  circle(818, 252, 1.8, 0.8, 0.8, true);
+  // bell above, hidden
+  dashed(cx + 31, 230, cx + 31, 242, [4, 3], 0.7, 0.6);
+  ic.save();
+  ic.setLineDash([4, 3]);
+  ic.strokeStyle = LINE; ic.globalAlpha = 0.55; ic.lineWidth = 0.7;
+  ic.beginPath(); ic.arc(915, 236, 11, 0, 6.2832); ic.stroke();
+  ic.restore();
+  // cutting plane A-A
+  dashed(cx, 198, cx, 352, [15, 4, 4, 4, 4, 4], 0.9, 0.72);
+  arrowHead(cx, 206, Math.PI / 2, 6.5);
+  arrowHead(cx, 344, Math.PI / 2, 6.5);
+  plain("A", cx - 12, 202, 8.5, { weight: 700 });
+  plain("A", cx - 12, 360, 8.5, { weight: 700 });
+  plainSpaced("SCALE 1 : 8", 942, 346, 5.8, 0.8, { alpha: 0.55 });
+}
+
+function drawFigure3() {
+  plainSpaced("FIG. 3 — SECTION A-A", 760, 384, 7.4, 1.2, { weight: 700, alpha: 0.9 });
+  ln(760, 389, 910, 389, 0.55, 0.5);
+  const cx = 878, cy = 458;
+  centerLine(cx - 64, cy, cx + 64, cy, 0.65, 0.55);
+  centerLine(cx, cy - 56, cx, cy + 56, 0.65, 0.55);
+  circle(cx, cy, 46, 2.2, 0.95);
+  circle(cx, cy, 36, 1.4, 0.9);
+  hatchRing(cx, cy, 46, 36, 7, 0.65, 0.58);
+  circle(cx, cy, 13, 1.5, 0.9);
+  circle(cx, cy, 5, 1.0, 0.85);
+  // paper layers, cut
+  for (let i = 0; i < 6; i++) circle(cx, cy, 17 + i * 3.1, 0.55, 0.65);
+  // leaders
+  ln(cx + 27, cy - 15, 936, 430, 0.55, 0.6);
+  plain("3  PAPER", 940, 430, 6.2, { alpha: 0.82 });
+  ln(cx + 34, cy + 24, 936, 480, 0.55, 0.6);
+  plain("2  DRUM", 940, 483, 6.2, { alpha: 0.82 });
+  plainSpaced("CUT THROUGH DRUM AXIS", 760, 516, 5.8, 0.7, { alpha: 0.52 });
+}
+
+// --- compose the sheet -----------------------------------------------------
+function finishPaper() {
+  // ink breakup: dry cyanotype line, eaten by paper grain
+  const tile = document.createElement("canvas"); tile.width = 512; tile.height = 512;
+  const tc = tile.getContext("2d");
+  const tr = mulberry32(3);
+  for (let i = 0; i < 1700; i++) {
+    tc.fillStyle = `rgba(255,255,255,${0.10 + tr() * 0.55})`;
+    const r = 0.4 + tr() * 1.8;
+    tc.fillRect(tr() * 512, tr() * 512, r, r);
+  }
+  for (let i = 0; i < 120; i++) {
+    tc.strokeStyle = `rgba(255,255,255,${0.06 + tr() * 0.22})`;
+    tc.lineWidth = 0.5 + tr();
+    const x = tr() * 512, y = tr() * 512, L = 20 + tr() * 90, a = -0.2 + tr() * 0.4;
+    tc.beginPath(); tc.moveTo(x, y); tc.lineTo(x + Math.cos(a) * L, y + Math.sin(a) * L); tc.stroke();
+  }
+  ic.save();
+  ic.globalCompositeOperation = "destination-out";
+  ic.globalAlpha = 0.15;
+  ic.fillStyle = ic.createPattern(tile, "repeat");
+  ic.fillRect(0, 0, W, H);
+  ic.restore();
+
+  // ink is pale exposed paper, slightly soft
+  pg.save();
+  pg.filter = "blur(0.3px)";
+  pg.globalAlpha = 0.97;
+  pg.drawImage(ink, 0, 0, W, H);
+  pg.restore();
+
+  // the blooms sit on top of the ink too: lines inside a stain go soft
+  const soften = (x, y, r, a) => {
+    const rg = pg.createRadialGradient(x, y, 0, x, y, r);
+    rg.addColorStop(0, `rgba(14,36,86,${a})`);
+    rg.addColorStop(0.7, `rgba(14,36,86,${a * 0.55})`);
+    rg.addColorStop(1, "rgba(14,36,86,0)");
+    pg.fillStyle = rg;
+    pg.beginPath(); pg.arc(x, y, r, 0, 6.2832); pg.fill();
+  };
+  soften(1118, 306, 110, 0.10);
+  soften(258, 646, 84, 0.09);
+
+  // final grain
+  const gt = document.createElement("canvas"); gt.width = 256; gt.height = 256;
+  const gc = gt.getContext("2d");
+  const gr = mulberry32(9);
+  for (let i = 0; i < 6000; i++) {
+    const v = Math.floor(gr() * 255);
+    gc.fillStyle = `rgba(${v},${v},${v},0.05)`;
+    gc.fillRect(gr() * 256, gr() * 256, 1, 1);
+  }
+  pg.save();
+  pg.globalCompositeOperation = "overlay";
+  pg.globalAlpha = 0.5;
+  pg.fillStyle = pg.createPattern(gt, "repeat");
+  pg.fillRect(0, 0, W, H);
+  pg.restore();
+}
+
+function drawGhost() {
+  // where part 4 was drawn: a pale, unexposed imprint, soft at the edges
+  const cx = 472, cy = 424, R = 34;
+  pg.save();
+  pg.filter = "blur(2.2px)";
+  const halo = pg.createRadialGradient(cx, cy, 0, cx, cy, R + 18);
+  halo.addColorStop(0, "rgba(206,226,247,0.14)");
+  halo.addColorStop(1, "rgba(206,226,247,0)");
+  pg.fillStyle = halo;
+  pg.beginPath(); pg.arc(cx, cy, R + 18, 0, 6.2832); pg.fill();
+  pg.filter = "none";
+
+  pg.fillStyle = "rgba(205,225,246,0.20)";
+  pg.beginPath();
+  pg.arc(cx, cy, R, 0, 6.2832, false);
+  pg.arc(cx, cy, R - 9, 0, 6.2832, true);
+  pg.fill("evenodd");
+  for (let i = 0; i < 14; i++) {
+    const a = (i / 14) * Math.PI * 2;
+    pg.save();
+    pg.translate(cx + Math.cos(a) * (R + 2), cy + Math.sin(a) * (R + 2));
+    pg.rotate(a);
+    pg.fillRect(-3.2, -4.2, 6.4, 8.4);
+    pg.restore();
+  }
+  pg.beginPath(); pg.arc(cx, cy, 9, 0, 6.2832); pg.fill();
+  pg.strokeStyle = "rgba(230,242,253,0.28)";
+  pg.lineWidth = 0.8;
+  pg.beginPath(); pg.arc(cx, cy, R, 0, 6.2832); pg.stroke();
+  pg.restore();
+}
+
+function drawStamp() {
+  const sw = 460, sh = 140;
+  const sc = document.createElement("canvas"); sc.width = sw; sc.height = sh;
+  const sg = sc.getContext("2d");
+  sg.strokeStyle = INK_RED; sg.fillStyle = INK_RED;
+  sg.globalAlpha = 0.95;
+  sg.lineWidth = 5;
+  sg.strokeRect(10, 10, sw - 20, sh - 20);
+  sg.lineWidth = 2;
+  sg.strokeRect(20, 20, sw - 40, sh - 40);
+  sg.font = `700 48px ${SANS}`;
+  sg.textAlign = "center"; sg.textBaseline = "middle";
+  sg.fillText("PROVISIONAL", sw / 2, 62);
+  sg.font = `400 15px ${SANS}`;
+  let sx = sw / 2 - 100;
+  for (const ch of "NOT FOR FABRICATION") { sg.fillText(ch, sx, 100); sx += sg.measureText(ch).width + 2.2; }
+  // dry rubber: erode the ink
+  sg.globalCompositeOperation = "destination-out";
+  const sr = mulberry32(77);
+  for (let i = 0; i < 500; i++) {
+    sg.fillStyle = `rgba(0,0,0,${0.25 + sr() * 0.7})`;
+    sg.fillRect(sr() * sw, sr() * sh, 0.6 + sr() * 2.2, 0.6 + sr() * 1.6);
+  }
+  sg.globalCompositeOperation = "source-over";
+
+  pg.save();
+  pg.translate(1128, 522);
+  pg.rotate(-0.105);
+  pg.globalAlpha = 0.84;
+  pg.drawImage(sc, -sw / 2, -sh / 2, sw * 0.48, sh * 0.48);
+  pg.restore();
+}
+
+function drawSubtitleFinal() {
+  const x = 330, y = 126, w = 420, h = 66;
+  pg.save();
+  pg.fillStyle = "rgba(228,239,251,0.11)";
+  pg.fillRect(x, y, w, h);
+  // a very slight tooth so the panel is ink on paper, not a UI box
+  pg.strokeStyle = "rgba(231,240,249,0.78)";
+  pg.lineWidth = 1.0;
+  pg.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
+  pg.strokeStyle = "rgba(231,240,249,0.42)";
+  pg.lineWidth = 0.55;
+  pg.strokeRect(x + 4, y + 4, w - 8, h - 8);
+  pg.beginPath(); pg.moveTo(x + 62, y + 4); pg.lineTo(x + 62, y + h - 4); pg.stroke();
+  pg.restore();
+
+  // lettering: one nib, left to right
+  pg.save();
+  pg.font = `400 6.2px ${SANS}`;
+  pg.fillStyle = "#E7F0F9"; pg.globalAlpha = 0.62;
+  let nx = x + 9;
+  for (const ch of "NOTE") { pg.fillText(ch, nx, y + 17); nx += pg.measureText(ch).width + 1.3; }
+  pg.restore();
+  handTo(pg, "1", x + 24, y + 45, 20, 71, { alpha: 0.96 });
+  handTo(pg, "First the drawing.", x + 78, y + 31, 14.5, 72, { alpha: 0.96 });
+  handTo(pg, "The machine is only its consequence.", x + 78, y + 53, 14.5, 73, { alpha: 0.96 });
+  pg.save();
+  pg.strokeStyle = "rgba(231,240,249,0.6)";
+  pg.lineWidth = 0.55;
+  pg.beginPath(); pg.moveTo(x + 74, y + h); pg.lineTo(424, 208); pg.stroke();
+  pg.fillStyle = "rgba(231,240,249,0.8)";
+  pg.beginPath(); pg.arc(424, 208, 1.7, 0, 6.2832); pg.fill();
+  pg.restore();
+}
+
+// draw lettering directly onto the paper canvas (the subtitle is applied last)
+function handTo(ctx, text, x, y, size, seed, opt = {}) {
+  const r = mulberry32(seed);
+  ctx.save();
+  ctx.font = `${opt.weight ?? 400} ${size}px ${opt.font ?? HAND}`;
+  ctx.fillStyle = opt.color ?? "#E7F0F9";
+  ctx.globalAlpha = opt.alpha ?? 0.94;
+  ctx.textBaseline = "alphabetic";
+  let cx = x;
+  for (const ch of text) {
+    const cw = ctx.measureText(ch).width;
+    if (ch !== " ") {
+      ctx.save();
+      ctx.translate(cx + cw / 2, y + (r() - 0.5) * size * (opt.dy ?? 0.018));
+      ctx.rotate((r() - 0.5) * (opt.rot ?? 0.020));
+      ctx.scale(1, 0.985 + r() * 0.03);
+      ctx.fillText(ch, -cw / 2, 0);
+      ctx.restore();
+    }
+    cx += cw * (opt.track ?? 0.995) + (r() - 0.5) * size * 0.003;
+  }
+  ctx.restore();
+}
+
+// build the sheet
+tableAndSheet();
+paperTexture();
+ic.save(); ic.beginPath(); ic.rect(20, 20, 1240, 680); ic.clip();
+drawFrame();
+drawHeader();
+drawNotes();
+drawParts();
+drawRevision();
+drawTitleBlock();
+drawFigure1();
+drawFigure2();
+drawFigure3();
+ic.restore();
+drawGhost();
+finishPaper();
+drawStamp();
+drawSubtitleFinal();
+
+// ---------------------------------------------------------------------------
+// 3D: the sheet lands on an orthographic camera. The only real object is
+// part 4, a ratchet wheel that has left the drawing; it carries soft volume,
+// one white gradient, a glow, and a shadow that falls across the lines.
+// ---------------------------------------------------------------------------
+const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById("c"), antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1);
+renderer.setSize(W, H, false);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.NoToneMapping;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.setClearColor(0x07090d, 1);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x07090d);
+
+// Metals reflect the room, never the void.
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environmentIntensity = 0.35;
+
+const camera = new THREE.OrthographicCamera(-8, 8, 4.5, -4.5, 0.1, 100);
+camera.position.set(0, 0, 14);
+camera.lookAt(0, 0, 0);
+
+scene.add(new THREE.HemisphereLight(0xdce9ff, 0x0c1830, 0.55));
+const key = new THREE.DirectionalLight(0xf2f6ff, 2.05);
+key.position.set(-5.5, 6.0, 5.2);
+key.castShadow = true;
+key.shadow.mapSize.set(2048, 2048);
+key.shadow.camera.near = 0.5;
+key.shadow.camera.far = 30;
+key.shadow.camera.left = -11; key.shadow.camera.right = 11;
+key.shadow.camera.top = 9; key.shadow.camera.bottom = -9;
+key.shadow.bias = -0.0007;
+key.shadow.normalBias = 0.02;
+scene.add(key);
+const fill = new THREE.DirectionalLight(0xa8c6ff, 0.55);
+fill.position.set(5, -2, 8);
+scene.add(fill);
+
+const tex = new THREE.CanvasTexture(paper);
+tex.colorSpace = THREE.SRGBColorSpace;
+tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+tex.minFilter = THREE.LinearMipmapLinearFilter;
+tex.magFilter = THREE.LinearFilter;
+const sheet = new THREE.Mesh(
+  new THREE.PlaneGeometry(16, 9),
+  new THREE.MeshBasicMaterial({ map: tex, toneMapped: false })
+);
+sheet.position.z = 0;
+scene.add(sheet);
+
+const shadowCatcher = new THREE.Mesh(
+  new THREE.PlaneGeometry(16, 9),
+  new THREE.ShadowMaterial({ color: 0x050c1c, opacity: 0.46, toneMapped: false })
+);
+shadowCatcher.position.z = 0.004;
+shadowCatcher.receiveShadow = true;
+scene.add(shadowCatcher);
+
+// the light the real part carries with it
+const glowCanvas = document.createElement("canvas");
+glowCanvas.width = glowCanvas.height = 256;
+const gg = glowCanvas.getContext("2d");
+const grd = gg.createRadialGradient(128, 128, 0, 128, 128, 128);
+grd.addColorStop(0, "rgba(235,246,255,0.85)");
+grd.addColorStop(0.22, "rgba(210,232,255,0.34)");
+grd.addColorStop(0.55, "rgba(150,195,245,0.09)");
+grd.addColorStop(1, "rgba(150,195,245,0)");
+gg.fillStyle = grd; gg.fillRect(0, 0, 256, 256);
+const glowTex = new THREE.CanvasTexture(glowCanvas);
+glowTex.colorSpace = THREE.SRGBColorSpace;
+const glow = new THREE.Sprite(new THREE.SpriteMaterial({
+  map: glowTex, transparent: true, opacity: 0.62,
+  blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false
+}));
+glow.position.set(-2.625, 1.375, 0.72);
+glow.scale.set(3.2, 3.2, 1);
+scene.add(glow);
+
+new GLTFLoader().load(set, (gltf) => {
+  const stage = gltf.scene;
+  // part 4 lifts off the page, just left of its own empty imprint
+  stage.position.set(-2.625, 1.375, 0.92);
+  stage.rotation.set(0.24, -0.22, 0.10);
+  stage.traverse((o) => {
+    if (!o.isMesh) return;
+    o.castShadow = true;
+    o.receiveShadow = true;
+    if (o.material) {
+      o.material.envMapIntensity = 1.15;
+      o.material.needsUpdate = true;
+    }
+  });
+  scene.add(stage);
+  renderer.render(scene, camera);
+
+  const url = renderer.domElement.toDataURL("image/png");
+  const div = document.createElement("div");
+  div.id = "frame";
+  div.textContent = url;
+  document.body.appendChild(div);
+
+  const gl = renderer.getContext();
+  const bw = gl.drawingBufferWidth, bh = gl.drawingBufferHeight;
+  const buf = new Uint8Array(bw * bh * 4);
+  gl.readPixels(0, 0, bw, bh, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+  let sum = 0, clip = 0, dark = 0;
+  for (let i = 0; i < buf.length; i += 4) {
+    const lum = (0.2126 * buf[i] + 0.7152 * buf[i + 1] + 0.0722 * buf[i + 2]) / 255;
+    sum += lum;
+    if (buf[i] > 250 && buf[i + 1] > 250 && buf[i + 2] > 250) clip += 1;
+    if (lum < 8 / 255) dark += 1;
+  }
+  const n = bw * bh;
+  document.title = `t=${t} mean:${(sum / n).toFixed(4)} clip:${(clip / n).toFixed(4)} dark:${(dark / n).toFixed(4)}`;
+}, undefined, (err) => {
+  document.title = "LOAD FAILED: " + err.message;
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${err.message}</pre>`);
+});
+</script></body></html>

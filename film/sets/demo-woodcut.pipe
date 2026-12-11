@@ -1,0 +1,7 @@
+# Woodcut print, frame 0. The plate is carved and printed on a 2D canvas in
+# web/stage.html: black ink is the uncut wood, every light area is a knife cut,
+# and one copper plate burns only where the window is cut open. This pipe is the
+# laid-paper sheet the print is pulled onto. Sculta is Z-up: an upright sheet is
+# thin in y (x = width, y = thickness, z = height).
+sheet = box(12.8, 0.03, 7.2) | mat("laid-paper", color=(0.925, 0.878, 0.78), metallic=0, roughness=0.97)
+backing = box(12.94, 0.02, 7.34) | move(0, -0.04, 0) | mat("backing", color=(0.82, 0.77, 0.67), metallic=0, roughness=0.99)

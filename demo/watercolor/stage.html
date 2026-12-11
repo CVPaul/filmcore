@@ -1,0 +1,692 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>html,body{margin:0;background:#000;overflow:hidden}canvas{display:block}</style>
+<script type="importmap">
+{ "imports": {
+  "three": "/three/build/three.module.js",
+  "three/addons/": "/three/examples/jsm/"
+} }
+</script>
+</head>
+<body><canvas id="c"></canvas>
+<script type="module">
+// Watercolor Brush, frame 0. A hand-painted journal page: one sheet of warm cotton
+// paper, everything on it is a brush stroke at partial opacity, and the annotation
+// is written in the painter's own hand. This style is two-dimensional by nature, so
+// the picture is drawn with the Canvas 2D API and carried into the film by an
+// orthographic camera. The Sculta sheet is the paper the strokes sit on.
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+
+const W = 1280, H = 720;
+const p = new URLSearchParams(location.search);
+const t = Number(p.get("t") || 0);
+const set = p.get("set") || "/film/sets/demo-watercolor.glb";
+
+// ---------------------------------------------------------------- palette
+// Paper is the white. Ink is warm, never black-black. Five hues and one accent.
+const C = {
+  paper: "#f3e9d6", ink: "#2f2822", inkLight: "#6b5540",
+  ochre: "#c07a4a", ochreDeep: "#8f5436", rust: "#a9603c", rose: "#c08a66",
+  sage: "#8ea860", sageDeep: "#6f8a52", green: "#4e6e3c", greenDeep: "#3d5b30",
+  straw: "#d9c07e", strawDeep: "#c9a55e",
+  blue: "#9fb4c4", blueDeep: "#5f7486", bluePale: "#c2ced6",
+  accent: "#c8442a",
+};
+const RGB = {};
+for (const k in C) { const n = parseInt(C[k].slice(1), 16); RGB[k] = [(n >> 16) & 255, (n >> 8) & 255, n & 255]; }
+function hexRGB(h) { const n = parseInt(String(h).replace("#", ""), 16); return [(n >> 16) & 255, (n >> 8) & 255, n & 255]; }
+// Accepts either a palette key ("sage") or a literal ("#8ea860"). Missing this
+// fallback once turned every pigment, every paper-coloured mist and every text
+// halo into ink: the whole page rendered as an ink wash.
+const col = (c, a) => { const v = RGB[c] || hexRGB(c); return `rgba(${v[0]},${v[1]},${v[2]},${a})`; };
+
+// ---------------------------------------------------------------- determinism
+let s0 = 0x9e3779b9;
+function rand() { s0 = (s0 + 0x6d2b79f5) >>> 0; let r = s0; r = Math.imul(r ^ (r >>> 15), r | 1); r ^= r + Math.imul(r ^ (r >>> 7), r | 61); return ((r ^ (r >>> 14)) >>> 0) / 4294967296; }
+const rnd = (a, b) => a + (b - a) * rand();
+
+function h2(x, y, s) { const n = Math.sin(x * 127.1 + y * 311.7 + s * 74.7) * 43758.5453123; return n - Math.floor(n); }
+function vnoise(x, y, s) {
+  const xi = Math.floor(x), yi = Math.floor(y), xf = x - xi, yf = y - yi;
+  const u = xf * xf * (3 - 2 * xf), v = yf * yf * (3 - 2 * yf);
+  const a = h2(xi, yi, s), b = h2(xi + 1, yi, s), c = h2(xi, yi + 1, s), d = h2(xi + 1, yi + 1, s);
+  return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
+}
+
+// ---------------------------------------------------------------- canvas
+const page = document.createElement("canvas");
+page.width = W; page.height = H;
+const ctx = page.getContext("2d");
+
+function smooth(pts, iterations = 2) {
+  let p = pts;
+  for (let k = 0; k < iterations; k++) {
+    if (p.length < 3) break;
+    const q = [p[0]];
+    for (let i = 0; i < p.length - 1; i++) {
+      const a = p[i], b = p[i + 1];
+      q.push([a[0] * 0.75 + b[0] * 0.25, a[1] * 0.75 + b[1] * 0.25]);
+      q.push([a[0] * 0.25 + b[0] * 0.75, a[1] * 0.25 + b[1] * 0.75]);
+    }
+    q.push(p[p.length - 1]);
+    p = q;
+  }
+  return p;
+}
+function resample(pts, step) {
+  const L = [0];
+  for (let i = 1; i < pts.length; i++) L.push(L[i - 1] + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]));
+  const total = L[L.length - 1];
+  if (total < 0.001) return [pts[0], pts[pts.length - 1]];
+  const n = Math.max(2, Math.ceil(total / step));
+  const out = []; let j = 0;
+  for (let k = 0; k <= n; k++) {
+    const s = total * k / n;
+    while (j < L.length - 2 && L[j + 1] < s) j++;
+    const den = Math.max(1e-9, L[j + 1] - L[j]);
+    const u = (s - L[j]) / den;
+    out.push([pts[j][0] + (pts[j + 1][0] - pts[j][0]) * u, pts[j][1] + (pts[j + 1][1] - pts[j][1]) * u]);
+  }
+  return out;
+}
+function tracePoly(pts) {
+  ctx.moveTo(pts[0][0], pts[0][1]);
+  for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+  ctx.closePath();
+}
+function wProfile(name, t) {
+  switch (name) {
+    case "tip": return 0.12 + 0.88 * Math.pow(1 - t, 0.65);
+    case "leaf": return Math.pow(Math.sin(Math.PI * Math.min(1, Math.max(0, t))), 0.55);
+    case "even": return 0.88 + 0.12 * Math.sin(Math.PI * t);
+    case "trunk": return 0.58 + 0.42 * (1 - t);
+    case "brush": default:
+      return (0.34 + 0.66 * Math.min(1, t * 4.5)) * (1 - 0.72 * Math.max(0, t - 0.58) / 0.42);
+  }
+}
+
+// A ribbon of pigment: variable width, rough edge, bristle tracks that break into
+// dashes. The dashes are the flying white — paper is the only white in the picture.
+function brush(pts, o = {}) {
+  if (!pts || pts.length < 2) return;
+  const color = o.color || C.ink, alpha = o.alpha ?? 0.5, w = o.w ?? 8;
+  const P = resample(smooth(pts, o.smooth ?? 2), o.step ?? 4);
+  const n = P.length;
+  const L = [0];
+  for (let i = 1; i < n; i++) L.push(L[i - 1] + Math.hypot(P[i][0] - P[i - 1][0], P[i][1] - P[i - 1][1]));
+  const total = Math.max(1, L[n - 1]);
+  const half = new Array(n), NX = new Array(n), NY = new Array(n);
+  for (let i = 0; i < n; i++) {
+    const a = P[Math.max(0, i - 1)], b = P[Math.min(n - 1, i + 1)];
+    let tx = b[0] - a[0], ty = b[1] - a[1];
+    const tl = Math.hypot(tx, ty) || 1; tx /= tl; ty /= tl;
+    NX[i] = -ty; NY[i] = tx;
+    const tt = L[i] / total;
+    const rough = 1 + (o.rough ?? 0.22) * (vnoise(L[i] * 0.05, o.seed ?? 3.1, 8.8) - 0.5) * 2;
+    half[i] = w * 0.5 * wProfile(o.profile || "brush", tt) * rough;
+  }
+  ctx.save();
+  ctx.globalCompositeOperation = o.mode || "multiply";
+  ctx.beginPath();
+  ctx.moveTo(P[0][0] + NX[0] * half[0], P[0][1] + NY[0] * half[0]);
+  for (let i = 1; i < n; i++) ctx.lineTo(P[i][0] + NX[i] * half[i], P[i][1] + NY[i] * half[i]);
+  for (let i = n - 1; i >= 0; i--) ctx.lineTo(P[i][0] - NX[i] * half[i], P[i][1] - NY[i] * half[i]);
+  ctx.closePath();
+  ctx.fillStyle = col(color, alpha);
+  ctx.fill();
+  const count = o.bristles ?? 0;
+  for (let k = 0; k < count; k++) {
+    const u = count === 1 ? 0 : (k / (count - 1) - 0.5) * 1.7 + rnd(-0.07, 0.07);
+    const i0 = Math.floor(n * rnd(0, 0.1));
+    const i1 = Math.max(i0 + 2, Math.floor(n * rnd(o.endMin ?? 0.55, 1)));
+    ctx.beginPath();
+    for (let i = i0; i <= i1; i++) {
+      const px = P[i][0] + NX[i] * half[i] * u, py = P[i][1] + NY[i] * half[i] * u;
+      i === i0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py);
+    }
+    ctx.strokeStyle = col(color, Math.min(0.92, alpha * rnd(0.45, 0.95)));
+    ctx.lineWidth = Math.max(0.5, w * rnd(0.045, 0.13));
+    ctx.setLineDash([rnd(2, 6), rnd(2, 7), rnd(1, 4), rnd(3, 9)]);
+    ctx.lineDashOffset = rnd(0, 14);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+  ctx.restore();
+}
+
+// A wash: the same polygon three times with jittered vertices, a third of the
+// opacity each. Where the passes disagree the edge pools darker.
+function wash(pts, color, alpha = 0.2, o = {}) {
+  const P = smooth(pts, o.smooth ?? 1);
+  ctx.save();
+  ctx.globalCompositeOperation = "multiply";
+  if (o.blur) ctx.filter = `blur(${o.blur}px)`;
+  const passes = o.passes ?? 3;
+  for (let k = 0; k < passes; k++) {
+    ctx.beginPath();
+    for (let i = 0; i < P.length; i++) {
+      const jit = o.jitter ?? 4;
+      const dx = (vnoise(i * 0.33 + k * 7.1, k * 2.7, o.seed ?? 5.3) - 0.5) * jit;
+      const dy = (vnoise(i * 0.41 + 9.2, k * 5.3, (o.seed ?? 5.3) + 1.7) - 0.5) * jit;
+      i === 0 ? ctx.moveTo(P[i][0] + dx, P[i][1] + dy) : ctx.lineTo(P[i][0] + dx, P[i][1] + dy);
+    }
+    ctx.closePath();
+    ctx.fillStyle = col(color, alpha / passes);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+// Paper-coloured mist: the eraser. It washes distance back into the sheet.
+// An ellipse, not a rect: a rectangle leaves a straight seam across the painting
+// that reads as a software mask, not as weather.
+function mist(y, x0, x1, h, alpha = 0.8) {
+  const cx = (x0 + x1) / 2, rx = (x1 - x0) / 2, ry = h / 2;
+  ctx.save();
+  ctx.globalCompositeOperation = "source-over";
+  ctx.translate(cx, y);
+  ctx.scale(rx, ry);
+  const g = ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
+  g.addColorStop(0, col(C.paper, alpha));
+  g.addColorStop(0.55, col(C.paper, alpha * 0.9));
+  g.addColorStop(1, col(C.paper, 0));
+  ctx.fillStyle = g;
+  ctx.beginPath(); ctx.arc(0, 0, 1, 0, 6.283); ctx.fill();
+  ctx.restore();
+}
+
+// A soft pigment breath with no edges at all (sky, distance).
+function softBlob(cx, cy, rx, ry, color, alpha) {
+  ctx.save();
+  ctx.globalCompositeOperation = "multiply";
+  ctx.translate(cx, cy);
+  ctx.scale(rx, ry);
+  const g = ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
+  g.addColorStop(0, col(color, alpha));
+  g.addColorStop(0.6, col(color, alpha * 0.55));
+  g.addColorStop(1, col(color, 0));
+  ctx.fillStyle = g;
+  ctx.beginPath(); ctx.arc(0, 0, 1, 0, 6.283); ctx.fill();
+  ctx.restore();
+}
+
+function inkLine(pts, alpha = 0.4, w = 1.1, seed = 1) {
+  brush(pts, { color: C.ink, alpha, w, profile: "even", bristles: 0, rough: 0.25, step: 6, seed });
+}
+
+// ---------------------------------------------------------------- paper
+function drawPaper() {
+  const img = ctx.createImageData(W, H), d = img.data;
+  const cx = W * 0.5, cy = H * 0.47;
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const n = 0.62 * vnoise(x * 0.0045, y * 0.0045, 2.2) + 0.27 * vnoise(x * 0.016, y * 0.016, 7.4) + 0.11 * vnoise(x * 0.055, y * 0.055, 12.1);
+      const dx = (x - cx) / W, dy = (y - cy) / H;
+      let m = (1 + (n - 0.5) * 0.07) * (1 - dx * dx * 0.10 - dy * dy * 0.15);
+      m *= 1 + (rand() - 0.5) * 0.022;                      // fine grain
+      const i = (y * W + x) * 4;
+      d[i] = Math.max(0, Math.min(249, 244 * m));
+      d[i + 1] = Math.max(0, Math.min(246, 234 * m));
+      d[i + 2] = Math.max(0, Math.min(238, 216 * m));
+      d[i + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  ctx.save();
+  // short curved fibres, some darker, some catching light
+  for (let i = 0; i < 3400; i++) {
+    const x = rnd(0, W), y = rnd(0, H), len = rnd(5, 26), bend = rnd(-6, 6);
+    const dark = rand() < 0.55;
+    ctx.strokeStyle = dark ? `rgba(120,95,66,${rnd(0.018, 0.062)})` : `rgba(255,250,235,${rnd(0.03, 0.09)})`;
+    ctx.lineWidth = rnd(0.4, 1.1);
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.quadraticCurveTo(x + len * 0.5, y + bend, x + len, y + rnd(-2.5, 2.5));
+    ctx.stroke();
+  }
+  for (let i = 0; i < 5; i++) {
+    const x = rnd(60, W - 60), y = rnd(60, H - 60), r = rnd(1.5, 4.5);
+    const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+    g.addColorStop(0, "rgba(150,110,70,0.055)");
+    g.addColorStop(1, "rgba(150,110,70,0)");
+    ctx.fillStyle = g; ctx.beginPath(); ctx.arc(x, y, r, 0, 6.283); ctx.fill();
+  }
+  ctx.globalCompositeOperation = "multiply";
+  ctx.strokeStyle = "rgba(140,112,80,0.05)";
+  ctx.lineWidth = 9;
+  ctx.beginPath();
+  for (let x = 6; x < W; x += 16) ctx.lineTo(x, 8 + 3 * vnoise(x * 0.02, 0, 31));
+  ctx.stroke();
+  ctx.beginPath();
+  for (let x = 6; x < W; x += 16) ctx.lineTo(x, H - 8 - 3 * vnoise(x * 0.02, 1, 32));
+  ctx.stroke();
+  ctx.restore();
+}
+
+// ---------------------------------------------------------------- landscape
+function ridgeShape(x0, x1, yBase, topFn, step = 14) {
+  const pts = [];
+  for (let x = x0; x <= x1; x += step) pts.push([x, topFn(x)]);
+  pts.push([x1, yBase], [x0, yBase]);
+  return pts;
+}
+
+function drawLandscape() {
+  // An empty sky is the light: leave the paper. A breath of blue in the upper
+  // right, a breath of warmth over the left horizon. Both edge-less.
+  softBlob(1080, 165, 330, 220, C.bluePale, 0.11);
+  softBlob(300, 220, 330, 200, C.rose, 0.07);
+
+  // --- far dry ridge, left: ochre bluffs, quantised into two bands
+  const ridgeTop = x => 330 - 76 * Math.pow(Math.max(0, 1 - (x - 40) / 680), 0.8) + 24 * (vnoise(x * 0.012, 1.5, 21) - 0.5) + 8 * (vnoise(x * 0.045, 3.1, 22) - 0.5);
+  wash(ridgeShape(30, 720, 380, ridgeTop), C.rose, 0.30, { seed: 21, jitter: 5, blur: 1.2 });
+  const crest = [];
+  for (let x = 30; x <= 720; x += 10) crest.push([x, ridgeTop(x) + 2]);
+  const crestBack = [];
+  for (let x = 720; x >= 30; x -= 10) crestBack.push([x, ridgeTop(x) + 40 + 10 * vnoise(x * 0.02, 5, 23)]);
+  wash(crest.concat(crestBack), C.ochreDeep, 0.20, { seed: 24, jitter: 4, blur: 0.8 });
+  brush(crest, { color: C.rust, alpha: 0.26, w: 3.6, profile: "brush", bristles: 3, seed: 25, rough: 0.28 });
+  for (let i = 0; i < 16; i++) {                          // dry-brush on the face
+    const x = rnd(70, 600), y = rnd(ridgeTop(x) + 12, 362);
+    brush([[x, y], [x + rnd(20, 80), y + rnd(-9, 9)]], { color: rand() < 0.5 ? C.ochre : C.rust, w: rnd(6, 15), alpha: rnd(0.08, 0.17), profile: "brush", bristles: 4, seed: rnd(1, 99) });
+  }
+  looseStrokes(18, 50, 660, 272, 366, 18, 42, [C.ochre, C.rust, C.rose], 0.06, 0.14);
+  mist(368, 20, 790, 46, 0.62);
+
+  // --- far shore, blue-grey across the water
+  const farTop = x => 340 - 14 * vnoise(x * 0.008, 4, 41) + 10 * (vnoise(x * 0.03, 7, 42) - 0.5);
+  wash(ridgeShape(500, 1100, 386, farTop), C.blue, 0.22, { seed: 43, jitter: 6, blur: 1.4 });
+  brush([[700, 380], [800, 381], [900, 379], [1000, 382], [1090, 380]], { color: C.blueDeep, alpha: 0.18, w: 2.4, profile: "brush", bristles: 3, seed: 44 });
+  mist(370, 470, 1170, 40, 0.48);
+
+  // --- far meadow: straw
+  const farMeadow = x => 360 + 16 * vnoise(x * 0.02, 8, 51) - 4 * x / 900;
+  wash(ridgeShape(30, 960, 430, farMeadow), C.straw, 0.24, { seed: 52, jitter: 6, blur: 1 });
+  hackMeadowStrokes(90, 70, 900, 362, 418, [C.straw, C.ochre, C.strawDeep], 0.14, 0.30);
+  looseStrokes(26, 60, 900, 358, 420, 14, 34, [C.straw, C.ochre, C.strawDeep], 0.06, 0.13);
+
+  // --- trees: structure first (trunk, branches, then leaves)
+  poplar(438, 414, 126, 300);
+  poplar(492, 420, 150, 340);
+  poplar(545, 416, 120, 380);
+
+  // --- middle meadow: sage over the straw
+  const midMeadow = x => 402 + 16 * vnoise(x * 0.018, 9, 55);
+  wash(ridgeShape(30, 990, 500, midMeadow), C.sage, 0.26, { seed: 56, jitter: 7, blur: 1.2 });
+  hackMeadowStrokes(110, 60, 940, 408, 474, [C.sage, C.straw, C.sageDeep, C.ochre], 0.16, 0.32);
+  looseStrokes(30, 60, 940, 404, 478, 16, 38, [C.sage, C.straw, C.sageDeep], 0.06, 0.14);
+
+  // --- near meadow: deep sage and straw, darkest at the bottom
+  const nearMeadow = x => 442 + 18 * vnoise(x * 0.02, 10, 57) + 10 * (x / 900);
+  wash(ridgeShape(30, 1010, 566, nearMeadow), C.sageDeep, 0.26, { seed: 58, jitter: 7, blur: 1.1 });
+  wash(ridgeShape(30, 520, 566, x => 470 + 14 * vnoise(x * 0.025, 11, 59)), C.ochre, 0.15, { seed: 60, jitter: 6, blur: 1.4 });
+  hackMeadowStrokes(90, 50, 960, 452, 528, [C.sageDeep, C.green, C.straw, C.ochre], 0.18, 0.40);
+  looseStrokes(26, 50, 960, 455, 535, 18, 42, [C.sageDeep, C.green, C.ochre, C.straw], 0.07, 0.15);
+
+  // --- the river: a widening blue-grey wedge from the middle distance
+  const leftBank = [[726, 354], [742, 368], [748, 384], [768, 398], [774, 416], [789, 432], [794, 450], [806, 468], [812, 488], [821, 508], [827, 530], [836, 548], [844, 566]];
+  const rightBank = [[748, 352], [790, 360], [836, 372], [888, 388], [930, 404], [962, 424], [983, 452], [996, 490], [1000, 530], [1000, 562]];
+  const riverPoly = leftBank.concat(rightBank.slice().reverse());
+  wash(riverPoly, C.blue, 0.46, { seed: 61, jitter: 7, blur: 1.4 });
+  const nearWater = [[826, 520], [840, 566], [1000, 566], [990, 520], [980, 500], [960, 480], [940, 470], [910, 490], [875, 520]];
+  wash(nearWater, C.blueDeep, 0.30, { seed: 65, jitter: 8, blur: 1.5 });
+  const deep = [[856, 392], [930, 410], [970, 438], [990, 478], [992, 530], [978, 548], [940, 492], [900, 448], [872, 418]];
+  wash(deep, C.blueDeep, 0.20, { seed: 62, jitter: 5, blur: 2 });
+  // The banks are painted, never outlined: broken strokes with gaps, not one line.
+  // A continuous edge stroke here read as a glassy vector wedge laid over the page.
+  for (let i = 0; i < 7; i++) {
+    const a = rightBank[i], b = rightBank[Math.min(rightBank.length - 1, i + 2)];
+    brush([a, b], { color: C.blueDeep, alpha: rnd(0.16, 0.32), w: rnd(2.4, 4), profile: "brush", bristles: 3, seed: 63 + i, endMin: 0.55 });
+  }
+  for (let i = 0; i < 6; i++) {                           // pigment trailing off the near edge
+    const tt = rnd(0, 0.82), a = [726 + 118 * tt, 354 + 212 * tt];
+    brush([a, [a[0] + rnd(-22, 6), a[1] + rnd(8, 24)]], { color: C.blueDeep, alpha: rnd(0.06, 0.14), w: rnd(2, 5), profile: "brush", bristles: 2, seed: 64 + i });
+  }
+  ctx.save();
+  ctx.beginPath(); tracePoly(riverPoly); ctx.clip();
+  for (let i = 0; i < 16; i++) {                          // broad water body
+    const y = rnd(385, 540), x = rnd(760, 950), len = rnd(50, 150);
+    brush([[x, y], [x + len, y + rnd(-3, 3)]], { color: rand() < 0.5 ? C.blueDeep : C.blue, w: rnd(14, 40), alpha: rnd(0.05, 0.10), profile: "brush", bristles: 4, seed: rnd(1, 999) });
+  }
+  for (let i = 0; i < 78; i++) {
+    const y = rnd(368, 552), x = rnd(745, 1000), len = rnd(22, 150);
+    brush([[x, y], [x + len, y + rnd(-2, 2)]], { color: rand() < 0.5 ? C.blueDeep : C.blue, w: rnd(1.2, 3.8), alpha: rnd(0.18, 0.42), profile: "even", bristles: 2, seed: rnd(1, 999) });
+  }
+  for (let i = 0; i < 14; i++) {                          // unpainted paper is the glint
+    const y = rnd(380, 525), x = rnd(790, 985), len = rnd(26, 100);
+    brush([[x, y], [x + len, y]], { color: C.paper, w: rnd(1.5, 3.2), alpha: rnd(0.3, 0.58), profile: "even", bristles: 0, mode: "source-over", seed: rnd(1, 999) });
+  }
+  ctx.restore();
+  // far bank: a ragged reed margin along the water's upper edge, so the water
+  // ends in vegetation instead of a straight polygon cut
+  for (let i = 1; i < rightBank.length - 1; i++) {
+    const [bx, by] = rightBank[i];
+    for (let k = 0; k < 5; k++) {
+      const x = bx + rnd(-16, 16), h = rnd(8, 36), lean = rnd(-9, 9);
+      brush([[x, by + rnd(-4, 8)], [x + lean, by - h]], { color: rand() < 0.45 ? C.straw : rand() < 0.6 ? C.sageDeep : C.green, w: rnd(1.1, 2.8), alpha: rnd(0.18, 0.4), profile: "leaf", bristles: 1, seed: rnd(1, 999) });
+    }
+  }
+  // a pale waterline where the water meets the bank: paper left unpainted reads
+  // as the brightest thing on the sheet, exactly where a ripple would catch light
+  brush([[946, 566], [956, 540], [954, 516], [972, 492], [970, 468], [984, 446], [982, 424], [990, 402]], { color: C.paper, w: 3.4, alpha: 0.2, profile: "even", bristles: 2, mode: "source-over", seed: 66 });
+  brush([[844, 566], [834, 548], [826, 528], [818, 506], [810, 486], [802, 466], [792, 450], [786, 434]], { color: C.paper, w: 2.6, alpha: 0.13, profile: "even", bristles: 2, mode: "source-over", seed: 67 });
+  // bank reflection, faint, inside the water
+  ctx.save();
+  ctx.beginPath(); tracePoly(riverPoly); ctx.clip();
+  for (let i = 0; i < 12; i++) {
+    const y = rnd(430, 550), x = rnd(900, 985);
+    brush([[x, y], [x + rnd(6, 20), y + rnd(-8, 8)]], { color: rand() < 0.5 ? C.green : C.sageDeep, w: rnd(3, 8), alpha: rnd(0.06, 0.14), profile: "brush", bristles: 2, seed: rnd(1, 999) });
+  }
+  ctx.restore();
+  // bank grasses break the straight diagonal of the left bank
+  for (let i = 0; i < 64; i++) {
+    const tt = rand();
+    const bx = 726 + 118 * tt, by = 354 + 212 * tt;
+    brush([[bx + rnd(-24, 16), by + rnd(-11, 9)], [bx + rnd(2, 20), by + rnd(-34, -8)]], { color: rand() < 0.55 ? C.straw : rand() < 0.7 ? C.sageDeep : C.green, w: rnd(1.4, 4), alpha: rnd(0.16, 0.34), profile: "leaf", bristles: 2, seed: rnd(1, 999) });
+  }
+  for (let i = 0; i < 12; i++) {                          // dry tongues across the edge
+    const tt = rnd(0.08, 0.95), bx = 726 + 118 * tt, by = 354 + 212 * tt;
+    brush([[bx - rnd(14, 34), by + rnd(-5, 7)], [bx + rnd(10, 44), by + rnd(-3, 10)]], { color: C.blueDeep, alpha: rnd(0.05, 0.11), w: rnd(4, 11), profile: "brush", bristles: 4, seed: 700 + i });
+  }
+  mist(356, 680, 1120, 54, 0.55);
+  // The river does not begin at a point: it comes out of the mist. Washing the
+  // apex back into the sheet removes the one hard straight cut and reads as dawn
+  // weather instead of a translucent wedge laid over the page.
+  mist(392, 640, 930, 96, 0.62);
+  // A low marsh strip sits on the water's upper edge: a sage wash plus many short
+  // blades. The edge becomes a bank you could stand on, not a cut through paper.
+  const edgeTop = [[750, 344], [800, 353], [850, 361], [900, 375], [940, 393], [970, 414], [1000, 438]];
+  const edgeBack = edgeTop.map(([x, y]) => [x, y + 12]).reverse();
+  wash(edgeTop.concat(edgeBack), C.sage, 0.17, { seed: 92, jitter: 7, blur: 1.3 });
+  for (let i = 0; i < 70; i++) {
+    const x = rnd(748, 998), y = 344 + (x - 750) * 0.32 + rnd(-7, 9), h = rnd(5, 22);
+    brush([[x, y + 4], [x + rnd(-6, 6), y - h]], { color: rand() < 0.4 ? C.straw : rand() < 0.6 ? C.sage : C.green, w: rnd(1, 2.2), alpha: rnd(0.2, 0.42), profile: "leaf", bristles: 1, seed: 770 + i });
+  }
+  for (let i = 0; i < 14; i++) {
+    const y = rnd(404, 470), x = rnd(790, 940), len = rnd(24, 100);
+    brush([[x, y], [x + len, y + rnd(-2, 2)]], { color: rand() < 0.5 ? C.blueDeep : C.blue, w: rnd(1.4, 3.2), alpha: rnd(0.16, 0.3), profile: "even", bristles: 2, seed: 760 + i });
+  }
+
+  // --- right bank: a sloped green edge, no vertical cut. The wash itself
+  // makes the bank diagonal, and the reeds cross it.
+  const bankTop = [];
+  for (let x = 990; x <= 1252; x += 16) bankTop.push([x, 398 + 16 * vnoise(x * 0.015, 3, 71)]);
+  const bankLeft = [[946, 566], [964, 544], [954, 520], [974, 496], [966, 472], [982, 448], [976, 424], [990, 400]];
+  wash(bankTop.concat([[1252, 566]], bankLeft), C.green, 0.32, { seed: 72, jitter: 10, blur: 1.4 });
+  const bankTop2 = [];
+  for (let x = 1015; x <= 1252; x += 18) bankTop2.push([x, 436 + 18 * vnoise(x * 0.02, 5, 73)]);
+  const bankLeft2 = [[976, 566], [992, 536], [984, 506], [1002, 478], [996, 452], [1016, 436]];
+  wash(bankTop2.concat([[1252, 566]], bankLeft2), C.greenDeep, 0.20, { seed: 74, jitter: 9, blur: 1.2 });
+  for (let i = 0; i < 150; i++) {
+    const x = rnd(960, 1245), baseY = rnd(430, 566), h = rnd(36, 150), lean = rnd(-38, 38);
+    const c = rand() < 0.42 ? C.green : rand() < 0.55 ? C.greenDeep : rand() < 0.6 ? C.sageDeep : C.strawDeep;
+    brush([[x, baseY], [x + lean * 0.25, baseY - h * 0.55], [x + lean, baseY - h]], { color: c, w: rnd(2, 6), alpha: rnd(0.22, 0.48), profile: "leaf", bristles: 2, seed: rnd(1, 999) });
+  }
+  drawTallReeds(1000, 1235, 16);
+
+  // --- left foreground grasses, fading into paper at the bottom edge
+  for (let i = 0; i < 190; i++) {
+    const x = rnd(45, 940), baseY = rnd(515, 566), h = rnd(18, 104), lean = rnd(-32, 32);
+    const c = x < 300 ? (rand() < 0.6 ? C.straw : C.ochre) : x < 690 ? (rand() < 0.5 ? C.straw : C.sage) : (rand() < 0.5 ? C.sageDeep : C.green);
+    brush([[x, baseY], [x + lean * 0.2, baseY - h * 0.5], [x + lean, baseY - h]], { color: c, w: rnd(1.8, 5), alpha: rnd(0.20, 0.44), profile: "leaf", bristles: 2, seed: rnd(1, 999) });
+  }
+  for (let i = 0; i < 20; i++) {                           // dark seed heads for scale
+    const x = rnd(80, 1000), y = rnd(455, 505);
+    inkLine([[x, y], [x + rnd(-8, 8), y + rnd(-14, -30)]], rnd(0.18, 0.36), 1.1, rnd(1, 99));
+  }
+  for (let i = 0; i < 9; i++) {                            // a few darker dry-brush accents
+    const y = rnd(455, 535), x = rnd(70, 900), len = rnd(40, 130);
+    brush([[x, y], [x + len, y + rnd(-4, 4)]], { color: rand() < 0.5 ? C.greenDeep : C.ochreDeep, w: rnd(6, 16), alpha: rnd(0.10, 0.20), profile: "brush", bristles: 5, seed: rnd(1, 999) });
+  }
+  mist(548, 30, 1250, 48, 0.42);
+
+  // --- ragged perimeter: the sheet is the eraser, so the painted world does not
+  // end on a straight cut. Soft paper pools first, then long strokes, then grass.
+  mist(556, -40, 470, 86, 0.50);
+  mist(552, 260, 820, 76, 0.55);
+  mist(560, 640, 1320, 92, 0.55);
+  for (let i = 0; i < 30; i++) {
+    const x = rnd(20, 1240), y = rnd(532, 554), len = rnd(30, 110);
+    brush([[x, y], [x + len, y + rnd(-4, 4)]], { color: C.paper, w: rnd(8, 20), alpha: rnd(0.14, 0.32), profile: "brush", bristles: 2, mode: "source-over", seed: rnd(1, 999) });
+  }
+  for (let i = 0; i < 50; i++) {
+    const x = rnd(40, 1230), y = rnd(552, 574), h = rnd(12, 46);
+    const c = rand() < 0.5 ? C.straw : rand() < 0.5 ? C.sageDeep : C.ochre;
+    brush([[x, y], [x + rnd(-14, 14), y - h]], { color: c, w: rnd(1.5, 4), alpha: rnd(0.12, 0.28), profile: "leaf", bristles: 2, seed: rnd(1, 999) });
+  }
+  // left edge: erase the vertical cut and let pigment trail into the margin
+  mist(440, -140, 120, 380, 0.42);
+  for (let i = 0; i < 24; i++) {
+    const x = rnd(18, 74), y = rnd(268, 392);
+    brush([[x, y], [x + rnd(18, 58), y + rnd(-7, 7)]], { color: rand() < 0.5 ? C.ochre : C.rose, w: rnd(8, 22), alpha: rnd(0.05, 0.12), profile: "brush", bristles: 3, seed: rnd(1, 999) });
+  }
+
+  // --- the one accent: a vermilion water-gauge flag at the bank edge
+  const fx = 968, fy = 522;
+  brush([[fx, fy], [fx + 1, fy - 86]], { color: C.inkLight, w: 1.8, alpha: 0.74, profile: "even", bristles: 1, seed: 801, rough: 0.12 });
+  const flag = [[fx + 1, fy - 86], [fx - 44, fy - 72], [fx + 1, fy - 58]];
+  wash(flag, C.accent, 0.82, { seed: 802, passes: 2, jitter: 1.4, smooth: 0 });
+  brush(flag, { color: C.accent, alpha: 0.4, w: 1.5, profile: "even", bristles: 0, seed: 803, rough: 0.1 });
+  brush([[fx - 20, fy - 30], [fx + 9, fy - 28]], { color: C.accent, alpha: 0.38, w: 2.2, profile: "even", bristles: 1, seed: 804 });
+  inkLine([[fx - 2, fy - 86], [fx + 4, fy - 86]], 0.5, 1.2, 805);
+}
+
+function hackMeadowStrokes(count, x0, x1, y0, y1, pal, a0, a1) {
+  for (let i = 0; i < count; i++) {
+    const x = rnd(x0, x1), y = rnd(y0, y1), len = rnd(10, 64);
+    const c = pal[Math.floor(rand() * pal.length)];
+    brush([[x, y], [x + len * 0.6, y + rnd(-3, 3)], [x + len, y + rnd(-6, 6)]], { color: c, w: rnd(2, 7), alpha: rnd(a0, a1), profile: "brush", bristles: 2, seed: rnd(1, 999) });
+  }
+}
+
+// Broad translucent strokes over a wash: this is what keeps a flat-filled band
+// from reading as vector fill. Bristles break the pigment into flying white.
+function looseStrokes(count, x0, x1, y0, y1, w0, w1, pal, a0, a1) {
+  for (let i = 0; i < count; i++) {
+    const x = rnd(x0, x1), y = rnd(y0, y1), len = rnd(60, 220), drop = rnd(-7, 7);
+    const c = pal[Math.floor(rand() * pal.length)];
+    brush([[x, y], [x + len * 0.5, y + drop * 0.5], [x + len, y + drop]], { color: c, w: rnd(w0, w1), alpha: rnd(a0, a1), profile: "brush", bristles: Math.floor(rnd(3, 7)), seed: rnd(1, 999), endMin: 0.5 });
+  }
+}
+
+function poplar(x, baseY, h, seed) {
+  const lean = rnd(-8, 8);
+  const trunk = [[x, baseY], [x + lean * 0.25, baseY - h * 0.42], [x + lean * 0.7, baseY - h * 0.8], [x + lean, baseY - h * 0.99]];
+  brush(trunk, { color: C.inkLight, w: rnd(3.0, 4.2), alpha: 0.62, profile: "tip", bristles: 2, seed: seed + 1, rough: 0.15 });
+  for (let b = 0; b < 6; b++) {
+    const tt = rnd(0.3, 0.85), bx = x + lean * tt, by = baseY - h * tt, dir = rand() < 0.5 ? -1 : 1;
+    brush([[bx, by], [bx + dir * rnd(6, 20), by - rnd(14, 36)]], { color: C.ink, w: rnd(0.9, 1.7), alpha: rnd(0.28, 0.45), profile: "tip", bristles: 1, seed: seed + 10 + b });
+  }
+  const cx = x + lean * 0.85, cy = baseY - h * 0.78;
+  for (let i = 0; i < 90; i++) {
+    const ang = rnd(0, 6.283), rr = Math.sqrt(rand());
+    const px = cx + Math.cos(ang) * rr * h * 0.14, py = cy + Math.sin(ang) * rr * h * 0.22;
+    const reach = rnd(-0.9, -0.1) + (rand() < 0.5 ? Math.PI : 0);
+    const len = rnd(4, 12);
+    const c = rand() < 0.48 ? C.sage : rand() < 0.55 ? C.sageDeep : C.greenDeep;
+    brush([[px, py], [px + Math.cos(reach) * len, py + Math.sin(reach) * len]], { color: c, w: rnd(3.5, 8), alpha: rnd(0.18, 0.38), profile: "leaf", bristles: 0, seed: seed + i });
+  }
+  for (let i = 0; i < 12; i++) {                           // darker edge, camera side
+    const yy = cy + rnd(-h * 0.18, h * 0.18);
+    brush([[cx + rnd(-6, 4), yy], [cx + rnd(4, 12), yy + rnd(-6, 6)]], { color: C.ink, w: rnd(3, 6), alpha: rnd(0.12, 0.2), profile: "leaf", bristles: 0, seed: seed + 60 + i });
+  }
+}
+
+function drawTallReeds(x0, x1, count) {
+  for (let i = 0; i < count; i++) {
+    const x = rnd(x0, x1), baseY = rnd(520, 552), h = rnd(168, 240), lean = rnd(-26, 26);
+    const topX = x + lean, topY = baseY - h;
+    brush([[x, baseY], [x + lean * 0.25, baseY - h * 0.5], [topX, topY]], { color: C.inkLight, w: rnd(1.2, 2), alpha: rnd(0.4, 0.6), profile: "tip", bristles: 1, seed: rnd(1, 999) });
+    for (let k = 0; k < 9; k++) {                          // feathery seed head
+      const a = -Math.PI / 2 + rnd(-0.55, 0.55), len = rnd(10, 26);
+      brush([[topX, topY], [topX + Math.cos(a) * len, topY + Math.sin(a) * len]], { color: rand() < 0.3 ? C.ink : C.strawDeep, w: rnd(0.9, 1.8), alpha: rnd(0.25, 0.5), profile: "tip", bristles: 0, seed: rnd(1, 999) });
+    }
+    for (let k = 0; k < 3; k++) {                          // one thin leaf on the stalk
+      const t = rnd(0.2, 0.7), bx = x + (topX - x) * t, by = baseY - h * t, dir = rand() < 0.5 ? -1 : 1;
+      brush([[bx, by], [bx + dir * rnd(14, 26), by + rnd(6, 30)]], { color: C.greenDeep, w: rnd(2, 4), alpha: rnd(0.2, 0.38), profile: "leaf", bristles: 1, seed: rnd(1, 999) });
+    }
+  }
+}
+
+// ---------------------------------------------------------------- annotation
+function textWidth(str, track) {
+  let w = 0;
+  for (const ch of str) w += ctx.measureText(ch).width + track;
+  return w - (str.length ? track : 0);
+}
+function text(str, x, y, o = {}) {
+  ctx.save();
+  ctx.font = o.font;
+  ctx.textBaseline = "alphabetic";
+  ctx.globalCompositeOperation = "source-over";
+  if (o.rotate) { ctx.translate(x, y); ctx.rotate(o.rotate); x = 0; y = 0; }
+  const track = o.track || 0;
+  const total = textWidth(str, track);
+  let cur = x;
+  if (o.align === "center") cur = x - total / 2;
+  else if (o.align === "right") cur = x - total;
+  if (o.halo) {
+    ctx.lineJoin = "round";
+    ctx.lineWidth = o.halo * 2;
+    ctx.strokeStyle = col(C.paper, o.haloAlpha ?? 0.62);
+    for (const ch of str) { ctx.strokeText(ch, cur, y); cur += ctx.measureText(ch).width + track; }
+  }
+  cur = o.align === "center" ? x - total / 2 : o.align === "right" ? x - total : x;
+  ctx.fillStyle = col(o.color || C.ink, o.alpha ?? 0.8);
+  for (const ch of str) { ctx.fillText(ch, cur, y); cur += ctx.measureText(ch).width + track; }
+  ctx.restore();
+}
+
+function drawSpecimen() {
+  // A cut reed laid in the paper margin, below the painted band: stem, nodes,
+  // blades, plume. Structure before detail, and every part is a brush stroke.
+  const stem = [[1150, 712], [1138, 692], [1146, 670], [1134, 648], [1142, 630], [1132, 620]];
+  brush(stem, { color: C.inkLight, w: 2.6, alpha: 0.74, profile: "trunk", bristles: 2, seed: 901, rough: 0.1 });
+  brush(stem.slice(1), { color: C.ink, alpha: 0.24, w: 0.9, profile: "even", bristles: 0, seed: 902, rough: 0.12 });
+  const nodes = [[1139, 690], [1141, 666], [1131, 646]];
+  for (const [nx, ny] of nodes) inkLine([[nx - 5, ny], [nx + 5, ny + 1]], 0.38, 1.2, 903);
+  brush([[1139, 690], [1112, 672], [1092, 664]], { color: C.sageDeep, w: 6, alpha: 0.36, profile: "leaf", bristles: 2, seed: 904 });
+  brush([[1141, 666], [1166, 650], [1184, 638]], { color: C.strawDeep, w: 5, alpha: 0.34, profile: "leaf", bristles: 2, seed: 905 });
+  brush([[1131, 646], [1108, 636], [1092, 634]], { color: C.sage, w: 6, alpha: 0.30, profile: "leaf", bristles: 2, seed: 906 });
+  const hx = 1132, hy = 620;
+  for (let i = 0; i < 24; i++) {
+    const a = -Math.PI / 2 + rnd(-0.58, 0.58), len = rnd(14, 34);
+    brush([[hx, hy], [hx + Math.cos(a) * len + rnd(-3, 3), hy + Math.sin(a) * len]], { color: rand() < 0.28 ? C.inkLight : C.strawDeep, w: rnd(0.9, 2.1), alpha: rnd(0.38, 0.7), profile: "tip", bristles: 0, seed: 910 + i });
+  }
+  ctx.save();
+  ctx.fillStyle = col(C.inkLight, 0.4);
+  for (let i = 0; i < 24; i++) { const a = rnd(-2.7, -0.45), r = rnd(18, 38); ctx.beginPath(); ctx.arc(hx + Math.cos(a) * r, hy + Math.sin(a) * r, rnd(0.5, 1.1), 0, 6.283); ctx.fill(); }
+  ctx.restore();
+  // label + pen leader
+  text("芦苇", 898, 636, { font: '400 27px "SimSun","Songti SC",serif', alpha: 0.88, halo: 4 });
+  text("Phragmites australis", 900, 657, { font: 'italic 13px Georgia,serif', alpha: 0.62, halo: 4 });
+  text("142 cm · 7 nodes", 900, 677, { font: '10px Consolas,"Courier New",monospace', track: 1.4, alpha: 0.6, halo: 2 });
+  inkLine([[1004, 670], [1070, 668], [1118, 656]], 0.38, 1.0, 950);
+  inkLine([[1004, 670], [1012, 664]], 0.38, 1.0, 951);
+}
+
+function drawPage() {
+  drawPaper();
+  drawLandscape();
+
+  // --- water-gauge measurement, small mono, digits on screen, over the water
+  text("0.42 m", 906, 414, { font: '11px Consolas,"Courier New",monospace', track: 1.8, alpha: 0.8, halo: 2, align: "right" });
+  inkLine([[912, 420], [956, 438]], 0.4, 0.9, 860);
+
+  // --- top matter: quiet title, field index, place and time
+  text("FIELD NOTES · RIVER TRANSECT", 78, 54, { font: '500 10px Consolas,"Courier New",monospace', track: 3.2, alpha: 0.5 });
+  text("河谷剖面", 76, 106, { font: '400 46px "SimSun","Songti SC",serif', track: 7, alpha: 0.88 });
+  text("A RIVER-VALLEY TRANSECT · DAWN", 79, 130, { font: 'italic 12px Georgia,serif', track: 3.4, alpha: 0.62 });
+  text("31°14′N   103°07′E", 1202, 54, { font: '10px Consolas,"Courier New",monospace', track: 1.4, alpha: 0.48, align: "right" });
+  text("07:10 · 11 DEC", 1202, 74, { font: '10px Consolas,"Courier New",monospace', track: 1.4, alpha: 0.48, align: "right" });
+  text("SHEET 01 · STILL 0:00", 1202, 94, { font: '10px Consolas,"Courier New",monospace', track: 1.4, alpha: 0.48, align: "right" });
+  inkLine([[78, 148], [420, 147.4], [820, 148.6], [1202, 147.8]], 0.34, 1.0, 861);
+
+  // --- the hand in the margin
+  text("晨雾退到第三道河阶，", 78, 626, { font: '20px "Segoe Script","KaiTi","STKaiti",cursive', alpha: 0.8, halo: 5 });
+  text("芦苇刚好高过肩。", 80, 658, { font: '20px "Segoe Script","KaiTi","STKaiti",cursive', alpha: 0.8, halo: 5 });
+  text("wind from the water · 2 m/s", 82, 686, { font: 'italic 12px Georgia,serif', alpha: 0.5, halo: 3 });
+
+  drawSpecimen();
+
+  text("filmcore · frame 0", 898, 704, { font: '9px Consolas,"Courier New",monospace', track: 1.2, alpha: 0.4 });
+  text("painted, not photographed", 78, 706, { font: 'italic 10px Georgia,serif', alpha: 0.34 });
+}
+
+drawPage();
+
+// ---------------------------------------------------------------- film stage
+const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById("c"), antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1);
+renderer.setSize(W, H, false);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.NoToneMapping;
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(C.paper);
+const camera = new THREE.OrthographicCamera(-6.4, 6.4, 3.6, -3.6, 0.1, 100);
+camera.position.set(0, 0, 8);
+
+// The CanvasTexture is the painting; the plane is one page-width in front of the
+// Sculta paper sheet so the substrate never peeks through.
+const tex = new THREE.CanvasTexture(page);
+tex.colorSpace = THREE.SRGBColorSpace;
+tex.minFilter = THREE.LinearFilter;
+tex.magFilter = THREE.LinearFilter;
+tex.generateMipmaps = false;
+const painting = new THREE.Mesh(
+  new THREE.PlaneGeometry(12.8, 7.2),
+  new THREE.MeshBasicMaterial({ map: tex, toneMapped: false, depthTest: false, depthWrite: false })
+);
+painting.position.z = 0;
+painting.renderOrder = 2;
+scene.add(painting);
+
+new GLTFLoader().load(set, (gltf) => {
+  // The sheet is the substrate: build the painting plane to the sheet's own
+  // measured bounds, not to a number copied into two files. The sheet itself is
+  // kept behind the pigment and given no material that could out-sort the paint.
+  const box = new THREE.Box3().setFromObject(gltf.scene);
+  const size = box.getSize(new THREE.Vector3());
+  const center = box.getCenter(new THREE.Vector3());
+  // glTF is Y-up; if an exporter ever leaves height on z, take it from there.
+  const wUnits = Math.max(size.x, size.z);
+  const hUnits = Math.max(size.y, size.z);
+  painting.scale.set(Math.max(0.001, wUnits) / 12.8, Math.max(0.001, hUnits) / 7.2, 1);
+  painting.position.set(center.x, center.y, 0);
+  gltf.scene.traverse((o) => {
+    if (!o.isMesh) return;
+    o.material = new THREE.MeshBasicMaterial({ color: 0xf3e9d6, depthWrite: false });
+    o.renderOrder = -10;
+  });
+  gltf.scene.position.z = -0.6;
+  scene.add(gltf.scene);
+  finish();
+}, undefined, (err) => {
+  document.title = "LOAD FAILED: " + err.message;
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${err.message}</pre>`);
+});
+
+function finish() {
+  renderer.render(scene, camera);
+  const url = renderer.domElement.toDataURL("image/png");
+  const div = document.createElement("div");
+  div.id = "frame";
+  div.textContent = url;
+  document.body.appendChild(div);
+  const gl = renderer.getContext();
+  const bw = gl.drawingBufferWidth, bh = gl.drawingBufferHeight;
+  const buf = new Uint8Array(bw * bh * 4);
+  gl.readPixels(0, 0, bw, bh, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+  let sum = 0, clip = 0, dark = 0;
+  for (let i = 0; i < buf.length; i += 4) {
+    const lum = (0.2126 * buf[i] + 0.7152 * buf[i + 1] + 0.0722 * buf[i + 2]) / 255;
+    sum += lum;
+    if (buf[i] > 250 && buf[i + 1] > 250 && buf[i + 2] > 250) clip += 1;
+    if (lum < 8 / 255) dark += 1;
+  }
+  const n = bw * bh;
+  document.title = `t=${t} mean:${(sum / n).toFixed(4)} clip:${(clip / n).toFixed(4)} dark:${(dark / n).toFixed(4)}`;
+}
+</script></body></html>

@@ -1,0 +1,19 @@
+# Chalkboard, frame 0. Sculta is Z-up: the slate face is the XY plane, the camera
+# sits on -Y (exported +Z). Slate, chalk, grids and the wipe are 2D and live in
+# web/stage.html; only objects with real depth are built here.
+wall    = box(30.0, 0.8, 16.0) | mat("wall", color=(0.34,0.31,0.27), metallic=0.0, roughness=0.95) | move(0, 0.95, 0)
+frame_t = box(17.4, 0.44, 0.42) | mat("wood", color=(0.24,0.15,0.09), metallic=0.0, roughness=0.72) | move(0, 0, 5.01)
+frame_b = box(17.4, 0.44, 0.42) | mat("wood", color=(0.24,0.15,0.09), metallic=0.0, roughness=0.72) | move(0, 0, -5.01)
+frame_l = box(0.36, 0.44, 10.44) | mat("wood", color=(0.24,0.15,0.09), metallic=0.0, roughness=0.72) | move(-8.49, 0, 0)
+frame_r = box(0.36, 0.44, 10.44) | mat("wood", color=(0.24,0.15,0.09), metallic=0.0, roughness=0.72) | move(8.49, 0, 0)
+# Tray along the bottom; the sticks are the only chalk in the shot.
+tray     = box(17.6, 1.10, 0.30) | mat("tray", color=(0.23,0.14,0.08), metallic=0.0, roughness=0.78) | move(0, -0.30, -5.24)
+chalk_w  = box(0.90, 0.15, 0.15) | mat("chalk_white", color=(0.93,0.91,0.85), metallic=0.0, roughness=0.94) | move(-2.00, -0.45, -5.00)
+chalk_o  = box(0.72, 0.15, 0.15) | mat("chalk_orange", color=(0.85,0.45,0.25), metallic=0.0, roughness=0.94) | move(-0.20, -0.45, -5.00)
+chalk_y  = box(0.62, 0.15, 0.15) | mat("chalk_yellow", color=(0.88,0.80,0.45), metallic=0.0, roughness=0.94) | move(1.45, -0.45, -5.00)
+chalk_w2 = box(0.40, 0.14, 0.14) | mat("chalk_white2", color=(0.92,0.90,0.84), metallic=0.0, roughness=0.94) | move(2.85, -0.45, -5.00)
+# A classroom clock, small and quiet, in the wall strip right of the frame.
+clock_r  = cyl(0.42, 0.10, axis=y) | mat("clock_rim", color=(0.15,0.10,0.07), metallic=0.0, roughness=0.62) | move(9.28, 0.42, 3.15)
+clock_f  = cyl(0.36, 0.10, axis=y) | mat("clock_face", color=(0.55,0.51,0.44), metallic=0.0, roughness=0.88) | move(9.28, 0.37, 3.15)
+clock_h1 = box(0.028, 0.03, 0.22) | mat("clock_hand", color=(0.09,0.08,0.07), metallic=0.0, roughness=0.70) | move(9.28, 0.31, 3.23)
+clock_h2 = box(0.15, 0.03, 0.028) | mat("clock_hand", color=(0.09,0.08,0.07), metallic=0.0, roughness=0.70) | move(9.35, 0.31, 3.11)

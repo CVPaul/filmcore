@@ -1,0 +1,1050 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>html,body{margin:0;background:#000;overflow:hidden}canvas{display:block}</style>
+<script type="importmap">
+{ "imports": {
+  "three": "/three/build/three.module.js",
+  "three/addons/": "/three/examples/jsm/"
+} }
+</script>
+</head>
+<body><canvas id="c"></canvas>
+<script type="module">
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+
+const W = 1280, H = 720;
+const p = new URLSearchParams(location.search);
+const t = Number(p.get("t") || 0);        // seconds into the shot
+const set = p.get("set") || "/film/sets/hall.glb";
+
+window.addEventListener("error", (e) => {
+  document.title = "JS ERROR: " + (e.message || e.error);
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${e.message}</pre>`);
+});
+
+if (set.includes("cel-anime-80s")) {
+  // ==========================================================================
+  // 80s cel anime, frame 0. Four layers, and the contrast is the look:
+  //   painted plate  - airbrushed night city, soft gradients, glowing windows
+  //   cels           - flat fills, hard shadow crescents, coloured outlines
+  //   light          - backlit neon, rim light, halation
+  //   playback       - videotape on a CRT: chroma bleed, scanlines, grille, noise
+  // The picture is two-dimensional, so it is painted with Canvas 2D and carried
+  // into the film by an orthographic camera. The Sculta sheet is only the screen.
+  // ==========================================================================
+  const page = document.createElement("canvas"); page.width = W; page.height = H;
+  const ctx = page.getContext("2d", { willReadFrequently: true });
+  const emis = document.createElement("canvas"); emis.width = W; emis.height = H;
+  const ec = emis.getContext("2d");
+
+  // ---------------------------------------------------------------- determinism
+  let seed = 0x80ca11;
+  const rand = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
+  const rnd = (a, b) => a + (b - a) * rand();
+  const h2 = (x, y, s) => { const n = Math.sin(x * 127.1 + y * 311.7 + s * 74.7) * 43758.5453123; return n - Math.floor(n); };
+  const pick = (arr, s) => arr[Math.floor(h2(s, arr.length, 9.1) * arr.length) % arr.length];
+
+  // ---------------------------------------------------------------- palette
+  const SKIN = "#f0c3a1", SKIN_S = "#c07b88", SKIN_HI = "#ffe1c6", SKIN_L = "#6d3d42";
+  const HAIR = "#402b54", HAIR_S = "#261838", HAIR_HI = "#5e4174", HAIR_L = "#190f26";
+  const JACKET = "#24445e", JACKET_S = "#152a40", JACKET_HI = "#3b6884", JACKET_L = "#0b1626";
+  const SCARF = "#e5347f", SCARF_S = "#a51f57", SCARF_HI = "#ff7fb1", SCARF_L = "#5a1033";
+  const MAGENTA = "#ff3d9a", CYAN = "#45e0ff", GOLD = "#ffc46a", CREAM = "#ffe9a8";
+
+  // ---------------------------------------------------------------- path helpers
+  const ellipseP = (x, y, rx, ry) => { const P = new Path2D(); P.ellipse(x, y, rx, ry, 0, 0, Math.PI * 2); return P; };
+  const polyP = (pts) => { const P = new Path2D(); pts.forEach(([x, y], i) => i ? P.lineTo(x, y) : P.moveTo(x, y)); P.closePath(); return P; };
+  // Hard cel crescent: shape minus the shape shifted toward the light (even-odd).
+  function shade(g, P, dx, dy, color, alpha = 1) {
+    const Q = new Path2D(); Q.addPath(P, new DOMMatrix([1, 0, 0, 1, dx, dy]));
+    const U = new Path2D(); U.addPath(P); U.addPath(Q);
+    g.save(); g.clip(P); g.globalAlpha = alpha; g.fillStyle = color; g.fill(U, "evenodd"); g.restore();
+  }
+  function outline(g, P, color, w, alpha = 1) {
+    g.save(); g.globalAlpha = alpha; g.strokeStyle = color; g.lineWidth = w;
+    g.lineJoin = "round"; g.lineCap = "round"; g.stroke(P); g.restore();
+  }
+  function line(g, pts, color, w, alpha = 1) {
+    g.save(); g.globalAlpha = alpha; g.strokeStyle = color; g.lineWidth = w;
+    g.lineJoin = "round"; g.lineCap = "round"; g.beginPath();
+    pts.forEach(([x, y], i) => i ? g.lineTo(x, y) : g.moveTo(x, y)); g.stroke(); g.restore();
+  }
+  function radial(g, x, y, r, color, alpha) {
+    const G = g.createRadialGradient(x, y, 0, x, y, r);
+    G.addColorStop(0, `rgba(${color},${alpha})`); G.addColorStop(1, `rgba(${color},0)`);
+    g.save(); g.fillStyle = G; g.fillRect(x - r, y - r, r * 2, r * 2); g.restore();
+  }
+  function neonText(g, text, x, y, size, color, core, blur, font) {
+    g.save();
+    g.font = font || `800 ${size}px "Arial Black", Impact, sans-serif`;
+    g.textAlign = "center"; g.textBaseline = "middle";
+    g.fillStyle = color; g.shadowColor = color; g.shadowBlur = blur * 2.2; g.fillText(text, x, y);
+    g.shadowBlur = blur; g.fillText(text, x, y);
+    g.shadowBlur = 0; g.fillStyle = core; g.fillText(text, x, y);
+    g.restore();
+  }
+
+  // ================================================================ BACKGROUND PLATE
+  // Painted once: sky, airbrushed haze, city blocks, windows, neon, wet street.
+  function drawSky() {
+    const sky = ctx.createLinearGradient(0, 0, 0, 520);
+    sky.addColorStop(0.00, "#080b20");
+    sky.addColorStop(0.34, "#161433");
+    sky.addColorStop(0.60, "#2a1a43");
+    sky.addColorStop(0.82, "#4d2350");
+    sky.addColorStop(1.00, "#6d3157");
+    ctx.fillStyle = sky; ctx.fillRect(0, 0, W, 540);
+
+    // airbrushed cloud banks, lit from below by the street
+    ctx.save(); ctx.filter = "blur(16px)";
+    for (let i = 0; i < 16; i++) {
+      const x = rnd(-120, 1400), y = rnd(40, 410), w = rnd(160, 520), h = rnd(16, 52);
+      ctx.fillStyle = `rgba(22,18,52,${rnd(0.14, 0.30)})`;
+      ctx.beginPath(); ctx.ellipse(x, y, w, h, rnd(-0.06, 0.06), 0, 6.283); ctx.fill();
+      ctx.fillStyle = `rgba(255,96,164,${rnd(0.015, 0.045)})`;
+      ctx.beginPath(); ctx.ellipse(x + rnd(-40, 40), y + h * 0.55, w * 0.7, h * 0.35, 0, 0, 6.283); ctx.fill();
+    }
+    ctx.restore();
+
+    // bigger painted cloud banks in the open sky, lit pink from the street below
+    ctx.save(); ctx.filter = "blur(22px)";
+    for (let i = 0; i < 8; i++) {
+      const x = rnd(450, 1000), y = rnd(90, 330), w = rnd(110, 320), h = rnd(14, 38);
+      ctx.fillStyle = `rgba(34,22,62,${rnd(0.18, 0.34)})`;
+      ctx.beginPath(); ctx.ellipse(x, y, w, h, rnd(-0.04, 0.04), 0, 6.283); ctx.fill();
+      ctx.fillStyle = `rgba(255,110,170,${rnd(0.03, 0.075)})`;
+      ctx.beginPath(); ctx.ellipse(x + rnd(-30, 30), y + h * 0.65, w * 0.75, h * 0.42, 0, 0, 6.283); ctx.fill();
+    }
+    ctx.restore();
+
+    // haze around the street's vanishing point, and a cold cyan counter-glow
+    radial(ctx, 468, 470, 520, "255,86,160", 0.20);
+    radial(ctx, 468, 490, 300, "255,140,190", 0.14);
+    radial(ctx, 215, 250, 300, "70,210,255", 0.085);
+    radial(ec, 468, 470, 440, "255,70,150", 0.16);
+  }
+
+  function windows(g, eg, x0, y0, cols, rows, cw, ch, gx, gy, s, lit, warmBias = 0.72) {
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const x = x0 + c * (cw + gx), y = y0 + r * (ch + gy);
+        const ww = cw * (0.82 + 0.18 * h2(c, r, s + 13.1));
+        const hh = ch * (0.86 + 0.14 * h2(c, r, s + 17.7));
+        const v = h2(c, r, s);
+        const on = v < lit;
+        if (!on) {
+          g.fillStyle = `rgba(16,19,44,${rnd(0.35, 0.7)})`;
+          g.fillRect(x, y, ww, hh);
+          continue;
+        }
+        const col = h2(r, c, s + 3.7) < warmBias ? GOLD : (h2(c, r, s + 9.1) < 0.45 ? "#ff9c6a" : "#8fe6ff");
+        g.globalAlpha = rnd(0.55, 0.95); g.fillStyle = col;
+        g.fillRect(x, y, ww, hh); g.globalAlpha = 1;
+        // dark frame, an occasional blind, and a painted halo so the plate stays soft
+        g.strokeStyle = "rgba(6,6,18,0.55)"; g.lineWidth = 1; g.strokeRect(x - 0.5, y - 0.5, ww + 1, hh + 1);
+        if (h2(c, r, s + 5.1) < 0.30) {
+          g.fillStyle = "rgba(30,18,26,0.35)"; g.fillRect(x, y, ww * rnd(0.2, 0.5), hh);
+        }
+        radial(g, x + ww / 2, y + hh / 2, ww * 2.2, col === GOLD ? "255,180,90" : "120,220,255", 0.055);
+        // lit rooms smear sideways in the painted plate
+        const G = g.createLinearGradient(x - ww * 0.6, 0, x + ww * 1.8, 0);
+        G.addColorStop(0, "rgba(255,180,90,0)"); G.addColorStop(0.5, `rgba(255,170,90,0.10)`); G.addColorStop(1, "rgba(255,180,90,0)");
+        g.fillStyle = G; g.fillRect(x - ww, y - 1, ww * 3, hh + 2);
+        eg.save(); eg.globalAlpha = 0.55; eg.shadowColor = col; eg.shadowBlur = 7;
+        eg.fillStyle = col; eg.fillRect(x, y, ww, hh); eg.restore();
+      }
+    }
+  }
+
+  function drawCity() {
+    // far skyline, low contrast, softened by haze
+    const far = ["#191735", "#1d193a", "#211b3e"];
+    for (let i = 0; i < 26; i++) {
+      const x = rnd(330, 1080), w = rnd(20, 66), h = rnd(40, 200), base = rnd(420, 486);
+      ctx.fillStyle = pick(far, i * 2.3); ctx.fillRect(x, base - h, w, h);
+      if (h2(i, 3, 4.4) < 0.24) { ctx.fillRect(x + w * 0.45, base - h - 14, 1.6, 14); }
+    }
+    // tiny far windows: pinpricks, not grids
+    for (let i = 0; i < 220; i++) {
+      const x = rnd(340, 1070), y = rnd(300, 474);
+      const c = h2(i, 7, 3.8) < 0.7 ? "255,196,110" : "130,220,255";
+      ctx.fillStyle = `rgba(${c},${rnd(0.12, 0.42)})`; ctx.fillRect(x, y, 1.6, 2.4);
+      if (h2(i, 9, 5.2) < 0.12) { ec.fillStyle = `rgba(${c},0.25)`; ec.fillRect(x, y, 1.8, 2.6); }
+    }
+
+    // left block: a flat-on facade with a stepped roofline
+    const left = ctx.createLinearGradient(0, 140, 0, 520);
+    left.addColorStop(0, "#17132f"); left.addColorStop(0.55, "#241a3c"); left.addColorStop(1, "#2c1d40");
+    ctx.fillStyle = left;
+    ctx.beginPath();
+    ctx.moveTo(-20, 520); ctx.lineTo(-20, 196); ctx.lineTo(96, 196); ctx.lineTo(96, 232);
+    ctx.lineTo(214, 232); ctx.lineTo(214, 168); ctx.lineTo(330, 168); ctx.lineTo(330, 214);
+    ctx.lineTo(430, 214); ctx.lineTo(476, 300); ctx.lineTo(486, 520); ctx.closePath(); ctx.fill();
+    // parapet edges, floor bands, piers and rooftop clutter: the facade must read as a building
+    line(ctx, [[0, 196], [96, 196]], "rgba(160,120,205,0.30)", 2);
+    line(ctx, [[96, 232], [214, 232]], "rgba(160,120,205,0.26)", 2);
+    line(ctx, [[214, 168], [330, 168]], "rgba(160,120,205,0.28)", 2);
+    line(ctx, [[330, 214], [430, 214]], "rgba(160,120,205,0.24)", 2);
+    for (let y = 222; y < 496; y += 34) { ctx.fillStyle = "rgba(7,8,20,0.20)"; ctx.fillRect(0, y, 472, 1.5); }
+    for (let x = 44; x < 452; x += 86) { ctx.fillStyle = "rgba(9,8,22,0.26)"; ctx.fillRect(x, 196, 4, 310); }
+    for (let i = 0; i < 8; i++) {
+      const ax = rnd(30, 430), ay = rnd(252, 462);
+      ctx.fillStyle = "#0e0c22"; ctx.fillRect(ax, ay, 18, 13);
+      ctx.strokeStyle = "rgba(140,120,180,0.26)"; ctx.lineWidth = 1; ctx.strokeRect(ax, ay, 18, 13);
+    }
+    // rooftop water tank and antenna
+    ctx.fillStyle = "#0d0b1e"; ctx.fillRect(52, 148, 26, 48);
+    ctx.beginPath(); ctx.ellipse(65, 148, 13, 5, 0, 0, 6.283); ctx.fill();
+    line(ctx, [[78, 152], [88, 120]], "rgba(20,16,40,0.9)", 2);
+    line(ctx, [[88, 120], [96, 128]], "rgba(20,16,40,0.9)", 1.4);
+    windows(ctx, ec, 12, 218, 7, 9, 34, 20, 22, 14, 1.7, 0.28);
+    windows(ctx, ec, 236, 246, 4, 8, 28, 18, 22, 16, 4.2, 0.24);
+    radial(ctx, 255, 300, 230, "70,210,255", 0.09);
+    const low = ctx.createLinearGradient(0, 330, 0, 520);
+    low.addColorStop(0, "rgba(10,8,24,0)"); low.addColorStop(1, "rgba(8,7,20,0.35)");
+    ctx.fillStyle = low; ctx.fillRect(0, 330, 486, 190);
+    // painted light spill down the facade
+    ctx.save(); ctx.globalCompositeOperation = "screen";
+    radial(ctx, 250, 340, 190, "255,120,180", 0.10); ctx.restore();
+
+    // right block, mostly hidden behind the cels
+    const right = ctx.createLinearGradient(0, 60, 0, 520);
+    right.addColorStop(0, "#141129"); right.addColorStop(0.5, "#221838"); right.addColorStop(1, "#2a1a3e");
+    ctx.fillStyle = right;
+    ctx.beginPath();
+    ctx.moveTo(944, 520); ctx.lineTo(944, 136); ctx.lineTo(1040, 136); ctx.lineTo(1040, 74);
+    ctx.lineTo(1132, 74); ctx.lineTo(1132, 118); ctx.lineTo(1240, 118); ctx.lineTo(1240, 168);
+    ctx.lineTo(1300, 168); ctx.lineTo(1300, 520); ctx.closePath(); ctx.fill();
+    windows(ctx, ec, 958, 176, 3, 8, 22, 18, 16, 18, 7.7, 0.30);
+    windows(ctx, ec, 1152, 148, 3, 9, 24, 16, 18, 18, 8.9, 0.26);
+
+    // distant center block, softened and pushed back
+    ctx.save(); ctx.filter = "blur(1.2px)";
+    ctx.fillStyle = "#241b40";
+    ctx.beginPath(); ctx.moveTo(476, 480); ctx.lineTo(476, 344); ctx.lineTo(612, 344);
+    ctx.lineTo(612, 402); ctx.lineTo(760, 402); ctx.lineTo(760, 368); ctx.lineTo(900, 368);
+    ctx.lineTo(900, 480); ctx.closePath(); ctx.fill();
+    windows(ctx, ec, 496, 366, 4, 5, 24, 14, 12, 14, 11.3, 0.28);
+    windows(ctx, ec, 776, 386, 4, 4, 24, 12, 12, 14, 12.7, 0.24);
+    ctx.restore();
+
+    // painted haze over the far blocks so they sit behind the neon
+    ctx.save(); ctx.globalCompositeOperation = "screen";
+    const hz = ctx.createLinearGradient(0, 300, 0, 500);
+    hz.addColorStop(0, "rgba(90,30,90,0)"); hz.addColorStop(1, "rgba(160,60,120,0.13)");
+    ctx.fillStyle = hz; ctx.fillRect(320, 300, 700, 200);
+    ctx.restore();
+
+    // airbrush glazes: broad colour drifts that break the flat grid
+    for (let i = 0; i < 34; i++) {
+      const x = rnd(-120, 1400), y = rnd(110, 530), rr = rnd(70, 320);
+      const warm = h2(i, 3, 7.3) < 0.55;
+      const G = ctx.createRadialGradient(x, y, 0, x, y, rr);
+      G.addColorStop(0, warm ? `rgba(255,120,170,${rnd(0.015, 0.05)})` : `rgba(70,180,255,${rnd(0.015, 0.045)})`);
+      G.addColorStop(1, "rgba(0,0,0,0)");
+      ctx.fillStyle = G; ctx.fillRect(x - rr, y - rr, rr * 2, rr * 2);
+    }
+    // a low band of fog across the street's end
+    const fog = ctx.createLinearGradient(0, 400, 0, 500);
+    fog.addColorStop(0, "rgba(120,60,120,0)"); fog.addColorStop(1, "rgba(150,70,130,0.16)");
+    ctx.fillStyle = fog; ctx.fillRect(0, 400, W, 100);
+
+    // backlit afterglow behind the far skyline, then airbrushed clouds over the blocks
+    ctx.save(); ctx.globalCompositeOperation = "screen";
+    const ag = ctx.createRadialGradient(470, 438, 0, 470, 438, 360);
+    ag.addColorStop(0, "rgba(255,150,120,0.18)"); ag.addColorStop(0.5, "rgba(255,80,150,0.09)");
+    ag.addColorStop(1, "rgba(255,80,150,0)");
+    ctx.fillStyle = ag; ctx.fillRect(100, 60, 740, 440);
+    ctx.restore();
+    ctx.save(); ctx.filter = "blur(18px)";
+    for (let i = 0; i < 6; i++) {
+      const x = rnd(180, 1120), y = rnd(296, 438), w = rnd(180, 470), h = rnd(12, 30);
+      ctx.fillStyle = `rgba(86,48,108,${rnd(0.10, 0.20)})`;
+      ctx.beginPath(); ctx.ellipse(x, y, w, h, 0, 0, 6.283); ctx.fill();
+      ctx.fillStyle = `rgba(255,120,160,${rnd(0.03, 0.065)})`;
+      ctx.beginPath(); ctx.ellipse(x, y + h * 0.6, w * 0.8, h * 0.35, 0, 0, 6.283); ctx.fill();
+    }
+    ctx.restore();
+
+    // near building corner, dark and out of focus, framing the left edge
+    const near = ctx.createLinearGradient(0, 0, 70, 0);
+    near.addColorStop(0, "#080714"); near.addColorStop(0.75, "#0e0b20"); near.addColorStop(1, "#141028");
+    ctx.fillStyle = near;
+    ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(58, 0); ctx.lineTo(50, 540); ctx.lineTo(34, 720); ctx.lineTo(0, 720); ctx.closePath(); ctx.fill();
+    line(ctx, [[58, 0], [50, 540], [34, 720]], "rgba(80,200,230,0.18)", 2);
+    line(ctx, [[56, 0], [48, 540], [32, 720]], "rgba(255,80,160,0.10)", 4);
+    ctx.fillStyle = "rgba(255,180,90,0.10)"; ctx.fillRect(10, 180, 18, 2);
+    ctx.fillStyle = "rgba(80,220,255,0.08)"; ctx.fillRect(8, 320, 22, 2);
+  }
+  function drawSigns() {
+    // left horizontal sign: CAFE, cold cyan
+    ctx.fillStyle = "rgba(9,8,22,0.86)"; ctx.fillRect(114, 172, 282, 68);
+    ctx.fillStyle = "rgba(8,16,28,0.9)"; ctx.fillRect(120, 178, 270, 56);
+    ctx.save();
+    ctx.strokeStyle = CYAN; ctx.lineWidth = 3; ctx.shadowColor = CYAN; ctx.shadowBlur = 16;
+    ctx.strokeRect(114, 172, 282, 68);
+    ctx.strokeStyle = "rgba(180,250,255,0.85)"; ctx.lineWidth = 1;
+    ctx.strokeRect(120, 178, 270, 56);
+    ctx.restore();
+    neonText(ctx, "C A F E", 255, 208, 42, CYAN, "#e8ffff", 14);
+    neonText(ec, "C A F E", 255, 208, 42, CYAN, "#d8fdff", 18);
+    ec.save(); ec.strokeStyle = CYAN; ec.lineWidth = 2.2; ec.shadowColor = CYAN; ec.shadowBlur = 18;
+    ec.strokeRect(114, 172, 282, 68); ec.restore();
+    radial(ec, 255, 208, 210, "60,220,255", 0.22);
+    // steel brackets that hold the sign off the facade
+    line(ctx, [[132, 172], [112, 148]], "rgba(8,7,20,0.95)", 4.5);
+    line(ctx, [[378, 172], [398, 148]], "rgba(8,7,20,0.95)", 4.5);
+    line(ctx, [[132, 172], [112, 148]], "rgba(110,210,235,0.30)", 1.2);
+    line(ctx, [[378, 172], [398, 148]], "rgba(110,210,235,0.30)", 1.2);
+
+    // right vertical sign: HOTEL, hot magenta; this is the character's key light
+    ctx.fillStyle = "rgba(14,7,20,0.9)"; ctx.fillRect(982, 88, 74, 304);
+    ctx.fillStyle = "rgba(30,10,34,0.92)"; ctx.fillRect(988, 94, 62, 292);
+    ctx.save();
+    ctx.strokeStyle = MAGENTA; ctx.lineWidth = 3; ctx.shadowColor = MAGENTA; ctx.shadowBlur = 18;
+    ctx.strokeRect(982, 88, 74, 304);
+    ctx.restore();
+    const letters = "HOTEL";
+    for (let i = 0; i < letters.length; i++) {
+      const y = 128 + i * 56;
+      neonText(ctx, letters[i], 1019, y, 38, MAGENTA, "#ffe6fa", 12);
+      neonText(ec, letters[i], 1019, y, 38, MAGENTA, "#ffd6f4", 20);
+    }
+    ec.save(); ec.strokeStyle = MAGENTA; ec.lineWidth = 2.4; ec.shadowColor = MAGENTA; ec.shadowBlur = 22;
+    ec.strokeRect(982, 88, 74, 304); ec.restore();
+    radial(ec, 1019, 238, 250, "255,50,150", 0.30);
+    radial(ctx, 1019, 238, 260, "255,60,150", 0.10);
+    line(ctx, [[1019, 88], [1000, 64]], "rgba(8,7,20,0.95)", 4);
+    line(ctx, [[1019, 88], [1000, 64]], "rgba(255,90,170,0.28)", 1.2);
+
+    // a small warm round sign near the vanishing point
+    ctx.save();
+    ctx.fillStyle = "rgba(20,10,20,0.85)"; ctx.beginPath(); ctx.arc(520, 356, 36, 0, 6.283); ctx.fill();
+    ctx.strokeStyle = "rgba(255,196,120,0.95)"; ctx.lineWidth = 2.6; ctx.shadowColor = GOLD; ctx.shadowBlur = 12;
+    ctx.stroke(); ctx.restore();
+    neonText(ctx, "24", 520, 357, 26, GOLD, "#fff0cf", 10);
+    neonText(ec, "24", 520, 357, 26, GOLD, "#ffe8c0", 14);
+    radial(ec, 520, 356, 96, "255,180,90", 0.22);
+
+    // small BAR sign on the left, dim and far
+    ctx.save(); ctx.globalAlpha = 0.8;
+    neonText(ctx, "B A R", 420, 316, 20, "#ff8f70", "#ffe0d0", 7);
+    neonText(ec, "B A R", 420, 316, 20, "#ff8f70", "#ffd0c0", 9);
+    ctx.restore();
+    radial(ec, 420, 316, 70, "255,120,90", 0.14);
+
+    // sagging cables, inked dark but catching a little sky
+    for (let i = 0; i < 3; i++) {
+      const y0 = 34 + i * 17, sag = 26 + i * 12;
+      ctx.beginPath(); ctx.moveTo(-10, y0);
+      ctx.quadraticCurveTo(360, y0 + sag, 760, y0 - 4 + i * 3);
+      ctx.strokeStyle = "rgba(8,8,20,0.85)"; ctx.lineWidth = 2.4; ctx.stroke();
+      ctx.strokeStyle = "rgba(120,90,150,0.25)"; ctx.lineWidth = 0.8; ctx.stroke();
+    }
+  }
+
+  function drawStreet() {
+    // wet road
+    const road = ctx.createLinearGradient(0, 470, 0, 720);
+    road.addColorStop(0, "#2a1a38"); road.addColorStop(0.24, "#191327"); road.addColorStop(0.6, "#0d0f1c"); road.addColorStop(1, "#070912");
+    ctx.fillStyle = road;
+    ctx.beginPath(); ctx.moveTo(0, 720); ctx.lineTo(0, 628); ctx.lineTo(470, 476); ctx.lineTo(1280, 628); ctx.lineTo(1280, 720); ctx.closePath(); ctx.fill();
+
+    // curbs / pavements
+    ctx.fillStyle = "#171329";
+    ctx.beginPath(); ctx.moveTo(0, 720); ctx.lineTo(0, 612); ctx.lineTo(468, 474); ctx.lineTo(410, 474); ctx.lineTo(0, 560); ctx.closePath(); ctx.fill();
+    ctx.beginPath(); ctx.moveTo(1280, 720); ctx.lineTo(1280, 612); ctx.lineTo(472, 474); ctx.lineTo(530, 474); ctx.lineTo(1280, 560); ctx.closePath(); ctx.fill();
+    line(ctx, [[0, 612], [468, 474]], "rgba(150,130,190,0.35)", 2);
+    line(ctx, [[1280, 612], [472, 474]], "rgba(150,130,190,0.30)", 2);
+    line(ctx, [[0, 628], [470, 476]], "rgba(255,120,180,0.18)", 1.2);
+    line(ctx, [[1280, 628], [470, 476]], "rgba(255,120,180,0.14)", 1.2);
+
+    // lane paint, wet and broken
+    ctx.save(); ctx.globalCompositeOperation = "screen";
+    line(ctx, [[470, 492], [352, 720]], "rgba(190,190,220,0.050)", 5);
+    line(ctx, [[470, 492], [640, 720]], "rgba(190,190,220,0.035)", 4);
+    for (let i = 0; i < 26; i++) {
+      const y = rnd(540, 712), x = 470 + rnd(-150, 170) * ((y - 480) / 240);
+      ctx.fillStyle = `rgba(220,215,240,${rnd(0.03, 0.10)})`;
+      ctx.fillRect(x, y, rnd(6, 34), 1.2);
+    }
+    ctx.restore();
+
+    // reflected neon: vertically smeared, broken by ripple bands
+    ctx.save(); ctx.globalCompositeOperation = "screen";
+    const refl = (x, w, col, a, top) => {
+      const G = ctx.createLinearGradient(0, top, 0, 720);
+      G.addColorStop(0, `rgba(${col},0)`); G.addColorStop(0.12, `rgba(${col},${a})`);
+      G.addColorStop(0.55, `rgba(${col},${a * 0.45})`); G.addColorStop(1, `rgba(${col},${a * 0.06})`);
+      ctx.fillStyle = G; ctx.fillRect(x - w / 2, top, w, 720 - top);
+      ctx.globalCompositeOperation = "destination-out";
+      for (let i = 0; i < 14; i++) {
+        const yy = top + rnd(10, 240), hh = rnd(1, 5);
+        ctx.fillStyle = `rgba(0,0,0,${rnd(0.25, 0.7)})`; ctx.fillRect(x - w / 2 - 4, yy, w + 8, hh);
+      }
+      ctx.globalCompositeOperation = "screen";
+    };
+    refl(246, 168, "70,210,255", 0.16, 500);
+    refl(1012, 150, "255,60,150", 0.19, 498);
+    refl(520, 80, "255,180,90", 0.10, 490);
+    refl(860, 120, "255,120,70", 0.06, 512);
+    // scattered window gold on the wet ground
+    for (let i = 0; i < 90; i++) {
+      const y = rnd(520, 716), x = rnd(0, W), len = rnd(2, 18);
+      ctx.fillStyle = `rgba(255,190,110,${rnd(0.03, 0.14)})`; ctx.fillRect(x, y, len, 1);
+    }
+    // broad wet sheen at the horizon
+    const sheen = ctx.createLinearGradient(0, 476, 0, 620);
+    sheen.addColorStop(0, "rgba(255,150,190,0.075)"); sheen.addColorStop(1, "rgba(255,150,190,0)");
+    ctx.fillStyle = sheen; ctx.fillRect(0, 476, W, 144);
+    ctx.restore();
+
+    // the sign itself, mirrored and stretched in the wet asphalt
+    function wetSign(text, x, y, size, color, core, alpha) {
+      const rc = document.createElement("canvas"); rc.width = W; rc.height = H;
+      const rg = rc.getContext("2d");
+      rg.save(); rg.translate(x, 490); rg.scale(1.28, -0.36); rg.translate(-x, -490);
+      neonText(rg, text, x, y, size, color, core, 12);
+      rg.restore();
+      ctx.save();
+      ctx.globalCompositeOperation = "screen"; ctx.globalAlpha = alpha; ctx.filter = "blur(1.7px)";
+      ctx.drawImage(rc, 0, 0);
+      ctx.filter = "none"; ctx.globalCompositeOperation = "source-over";
+      for (let yy = 556; yy < 706; yy += 9) {
+        ctx.fillStyle = `rgba(7,9,18,${rnd(0.10, 0.30)})`; ctx.fillRect(0, yy, W, rnd(1, 2.6));
+      }
+      ctx.restore();
+    }
+    wetSign("C A F E", 255, 208, 42, CYAN, "#d8fdff", 0.27);
+    wetSign("24", 520, 357, 26, GOLD, "#ffe8c0", 0.15);
+
+    // a small backlit figure under an umbrella, near the vanishing point
+    (function distantFigure() {
+      const x = 598, y = 516;
+      ctx.fillStyle = "#0a0918";
+      ctx.beginPath(); ctx.moveTo(x - 5, y - 28); ctx.lineTo(x + 5, y - 28);
+      ctx.lineTo(x + 8, y); ctx.lineTo(x - 8, y); ctx.closePath(); ctx.fill();
+      ctx.fillRect(x - 4, y, 3, 8); ctx.fillRect(x + 1, y, 3, 8);
+      ctx.fillStyle = "#0b0a1a";
+      ctx.beginPath(); ctx.ellipse(x, y - 34, 18, 7, 0, Math.PI, 0); ctx.fill();
+      line(ctx, [[x, y - 34], [x, y - 18]], "#0b0a1a", 1.4);
+      line(ctx, [[x - 18, y - 34], [x - 8, y - 40], [x + 8, y - 40], [x + 18, y - 34]], "rgba(255,70,150,0.55)", 1.4);
+      radial(ec, x, y - 34, 28, "255,60,140", 0.16);
+      ctx.save(); ctx.globalAlpha = 0.16; ctx.fillStyle = "#0c0b1c";
+      ctx.fillRect(x - 6, y + 10, 12, 20); ctx.restore();
+    })();
+
+    // puddle rims
+    for (let i = 0; i < 18; i++) {
+      const x = rnd(20, 1260), y = rnd(560, 712), rx = rnd(14, 80), ry = rx * rnd(0.08, 0.16);
+      ctx.strokeStyle = `rgba(190,170,230,${rnd(0.03, 0.09)})`; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.ellipse(x, y, rx, ry, 0, 0, 6.283); ctx.stroke();
+    }
+  }
+
+  function drawRain(front) {
+    ctx.save();
+    ctx.lineCap = "round";
+    const n = front ? 34 : 150;
+    for (let i = 0; i < n; i++) {
+      const x = rnd(-40, W + 40), y = rnd(-40, front ? 700 : 560);
+      const len = rnd(18, front ? 92 : 62), ang = rnd(0.10, 0.22);
+      const near = front ? rnd(0.16, 0.34) : rnd(0.03, 0.16);
+      ctx.strokeStyle = `rgba(190,210,255,${near})`; ctx.lineWidth = front ? rnd(0.8, 1.7) : rnd(0.4, 1.0);
+      ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + len * ang, y + len); ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  drawSky();
+  drawCity();
+  drawSigns();
+  drawStreet();
+  drawRain(false);
+
+  // ================================================================ CELS
+  // Flat fills, hard-edged crescents, coloured outlines. Light comes from the
+  // magenta sign behind camera-right; the city is the only fill light.
+  const LX = 14, LY = -4;              // shadow shift: toward the key light
+
+  const face = new Path2D();
+  face.moveTo(828, 188);
+  face.bezierCurveTo(806, 192, 792, 212, 788, 242);
+  face.bezierCurveTo(784, 276, 790, 312, 804, 338);
+  face.bezierCurveTo(812, 351, 822, 358, 830, 355);
+  face.bezierCurveTo(842, 351, 856, 340, 866, 322);
+  face.bezierCurveTo(880, 298, 888, 268, 889, 240);
+  face.bezierCurveTo(890, 214, 878, 196, 858, 190);
+  face.bezierCurveTo(848, 187, 838, 187, 828, 188);
+  face.closePath();
+
+  const hairBack = new Path2D();
+  hairBack.moveTo(786, 240);
+  hairBack.bezierCurveTo(780, 196, 806, 158, 848, 152);
+  hairBack.bezierCurveTo(896, 146, 934, 178, 942, 230);
+  hairBack.bezierCurveTo(948, 272, 944, 320, 932, 366);
+  hairBack.lineTo(920, 348); hairBack.lineTo(912, 374); hairBack.lineTo(900, 352);
+  hairBack.lineTo(888, 376); hairBack.lineTo(878, 354); hairBack.lineTo(864, 372);
+  hairBack.lineTo(854, 350); hairBack.lineTo(838, 364); hairBack.lineTo(832, 342);
+  hairBack.bezierCurveTo(806, 326, 790, 284, 786, 240);
+  hairBack.closePath();
+
+  const neck = polyP([[814, 326], [850, 330], [858, 420], [810, 424]]);
+
+  const body = new Path2D();
+  body.moveTo(800, 398);
+  body.bezierCurveTo(748, 404, 714, 432, 696, 478);
+  body.bezierCurveTo(670, 548, 656, 640, 650, 720);
+  body.lineTo(1088, 720);
+  body.bezierCurveTo(1080, 632, 1066, 548, 1038, 486);
+  body.bezierCurveTo(1018, 440, 980, 412, 926, 398);
+  body.bezierCurveTo(886, 390, 842, 390, 800, 398);
+  body.closePath();
+
+  const scarfBand = new Path2D();
+  scarfBand.moveTo(798, 392);
+  scarfBand.bezierCurveTo(832, 382, 878, 380, 916, 390);
+  scarfBand.lineTo(920, 414);
+  scarfBand.bezierCurveTo(884, 426, 840, 428, 804, 418);
+  scarfBand.bezierCurveTo(798, 410, 796, 400, 798, 392);
+  scarfBand.closePath();
+
+  const knot = polyP([[804, 410], [830, 402], [844, 424], [822, 440], [802, 426]]);
+
+  const scarfTail = new Path2D();
+  scarfTail.moveTo(808, 424);
+  scarfTail.bezierCurveTo(778, 452, 724, 484, 656, 502);
+  scarfTail.lineTo(642, 486);
+  scarfTail.lineTo(638, 504);
+  scarfTail.lineTo(654, 520);
+  scarfTail.bezierCurveTo(720, 508, 780, 482, 818, 454);
+  scarfTail.bezierCurveTo(822, 444, 818, 432, 808, 424);
+  scarfTail.closePath();
+
+  const bangs = new Path2D();
+  bangs.moveTo(786, 236);
+  bangs.bezierCurveTo(786, 194, 812, 164, 850, 158);
+  bangs.bezierCurveTo(892, 152, 926, 180, 936, 222);
+  bangs.lineTo(944, 240); bangs.lineTo(930, 236); bangs.lineTo(922, 258);
+  bangs.lineTo(912, 232); bangs.lineTo(902, 264); bangs.lineTo(890, 238);
+  bangs.lineTo(878, 268); bangs.lineTo(864, 238); bangs.lineTo(852, 270);
+  bangs.lineTo(838, 240); bangs.lineTo(826, 266); bangs.lineTo(812, 240);
+  bangs.lineTo(802, 272); bangs.lineTo(792, 246); bangs.lineTo(782, 262);
+  bangs.closePath();
+
+  const sideR = new Path2D();
+  sideR.moveTo(918, 224);
+  sideR.bezierCurveTo(934, 258, 938, 316, 928, 364);
+  sideR.lineTo(916, 342); sideR.lineTo(910, 370); sideR.lineTo(900, 338);
+  sideR.bezierCurveTo(898, 300, 900, 258, 904, 228);
+  sideR.closePath();
+
+  const sideL = new Path2D();
+  sideL.moveTo(786, 236);
+  sideL.bezierCurveTo(778, 264, 774, 302, 774, 332);
+  sideL.lineTo(784, 316); sideL.lineTo(788, 338); sideL.lineTo(794, 300);
+  sideL.bezierCurveTo(794, 278, 792, 254, 792, 240);
+  sideL.closePath();
+
+  const ear = ellipseP(884, 292, 11, 18);
+
+  // the silhouette is stamped into the emissive plate so glow cannot bleed through
+  for (const P of [hairBack, face, neck, body, scarfBand, scarfTail, sideR, sideL, ear]) {
+    ec.fillStyle = "#000"; ec.fill(P);
+  }
+
+  // ---- back hair: behind the head, the face is painted over it
+  ctx.fillStyle = HAIR; ctx.fill(hairBack);
+  shade(ctx, hairBack, LX, LY, HAIR_S, 0.95);
+  shade(ctx, hairBack, -8, 4, HAIR_HI, 0.45);
+  outline(ctx, hairBack, HAIR_L, 2.6);
+
+  // ---- neck (before the jacket, which covers its base)
+  ctx.fillStyle = SKIN; ctx.fill(neck);
+  shade(ctx, neck, LX * 0.7, LY * 0.7, SKIN_S, 0.95);
+  // jaw shadow
+  ctx.save(); ctx.clip(neck);
+  ctx.fillStyle = SKIN_S; ctx.globalAlpha = 0.9; ctx.fillRect(800, 326, 70, 28); ctx.restore();
+  outline(ctx, neck, SKIN_L, 1.8, 0.9);
+
+  // ---- body / oversized jacket
+  ctx.fillStyle = JACKET; ctx.fill(body);
+  // broad hard shadow plane on the camera-left, lit edge on the right
+  ctx.save(); ctx.clip(body);
+  ctx.fillStyle = JACKET_S; ctx.globalAlpha = 0.95;
+  ctx.beginPath(); ctx.moveTo(646, 720); ctx.lineTo(668, 540); ctx.lineTo(724, 468);
+  ctx.lineTo(772, 520); ctx.lineTo(748, 720); ctx.closePath(); ctx.fill();
+  ctx.globalAlpha = 0.55;
+  ctx.beginPath(); ctx.moveTo(1038, 720); ctx.lineTo(1030, 596); ctx.lineTo(1000, 512);
+  ctx.lineTo(980, 720); ctx.closePath();
+  ctx.fillStyle = JACKET_S; ctx.fill();
+  // cast shadow under the scarf
+  ctx.globalAlpha = 0.7; ctx.fillStyle = JACKET_S;
+  ctx.beginPath(); ctx.ellipse(856, 470, 112, 44, -0.08, 0, 6.283); ctx.fill();
+  ctx.restore();
+  shade(ctx, body, -14, 5, JACKET_HI, 0.55);
+  shade(ctx, body, 9, -2, JACKET_S, 0.55);
+  outline(ctx, body, JACKET_L, 2.6);
+
+  // jacket folds and seams
+  line(ctx, [[712, 468], [700, 560], [694, 646]], JACKET_L, 1.6, 0.55);
+  line(ctx, [[748, 492], [740, 570], [742, 646]], JACKET_L, 1.2, 0.35);
+  line(ctx, [[1006, 470], [1022, 548], [1034, 638]], JACKET_L, 1.4, 0.40);
+  line(ctx, [[968, 430], [952, 506], [946, 586]], "rgba(120,170,200,0.20)", 2.2, 0.7);
+  // 80s tailoring: shoulder seams, sleeve breaks, a chest pocket, a zip placket
+  line(ctx, [[722, 430], [706, 520], [700, 620]], JACKET_L, 2.0, 0.45);
+  line(ctx, [[1006, 424], [1030, 512], [1048, 620]], JACKET_L, 2.0, 0.45);
+  line(ctx, [[748, 472], [760, 540], [758, 620]], "rgba(90,150,180,0.20)", 2.4, 0.6);
+  const pocket = polyP([[770, 520], [830, 510], [836, 548], [776, 558]]);
+  ctx.fillStyle = JACKET_S; ctx.fill(pocket); outline(ctx, pocket, JACKET_L, 1.6, 0.7);
+  line(ctx, [[776, 548], [828, 538]], JACKET_L, 1.2, 0.5);
+  ctx.fillStyle = "#9fb8c4"; ctx.beginPath(); ctx.arc(803, 531, 2.2, 0, 6.283); ctx.fill();
+  line(ctx, [[888, 540], [884, 630], [882, 720]], JACKET_L, 2.0, 0.55);
+  line(ctx, [[892, 540], [888, 630], [886, 720]], "rgba(140,190,210,0.20)", 1.2, 0.7);
+
+  // inner shirt in the collar V, plus lapels
+  const shirt = polyP([[818, 400], [890, 400], [866, 520]]);
+  ctx.fillStyle = "#101526"; ctx.fill(shirt);
+  line(ctx, [[818, 400], [866, 520]], SCARF, 2.4, 0.9);
+  line(ctx, [[890, 400], [866, 520]], SCARF, 2.4, 0.9);
+  const lapelL = polyP([[798, 402], [818, 400], [872, 548], [840, 540]]);
+  const lapelR = polyP([[904, 402], [890, 400], [862, 552], [888, 540]]);
+  ctx.fillStyle = JACKET_S; ctx.fill(lapelL); ctx.fill(lapelR);
+  outline(ctx, lapelL, JACKET_L, 2.0, 0.9); outline(ctx, lapelR, JACKET_L, 2.0, 0.9);
+  line(ctx, [[802, 408], [846, 536]], SCARF, 1.4, 0.55);
+  line(ctx, [[900, 408], [878, 538]], SCARF, 1.4, 0.45);
+
+  // ---- face
+  ctx.fillStyle = SKIN; ctx.fill(face);
+  // bangs cast a hard shadow across the forehead
+  ctx.save(); ctx.clip(face);
+  ctx.fillStyle = SKIN_S; ctx.globalAlpha = 0.92;
+  ctx.beginPath(); ctx.moveTo(780, 214); ctx.lineTo(900, 210); ctx.lineTo(900, 244);
+  ctx.lineTo(882, 252); ctx.lineTo(866, 238); ctx.lineTo(850, 258); ctx.lineTo(834, 240);
+  ctx.lineTo(818, 254); ctx.lineTo(802, 238); ctx.lineTo(790, 252); ctx.closePath(); ctx.fill();
+  ctx.restore();
+  // hard shadow crescent on the camera-left, lit crescent on the right
+  shade(ctx, face, LX, LY, SKIN_S, 0.95);
+  shade(ctx, face, -7, 3, SKIN_HI, 0.5);
+  // cheekbone turn (3/4) and nose plane
+  ctx.save(); ctx.clip(face);
+  ctx.fillStyle = SKIN_S; ctx.globalAlpha = 0.35;
+  ctx.beginPath(); ctx.moveTo(790, 286); ctx.bezierCurveTo(796, 300, 806, 306, 818, 304);
+  ctx.bezierCurveTo(810, 292, 804, 282, 802, 274); ctx.closePath(); ctx.fill();
+  ctx.globalAlpha = 0.7;
+  ctx.beginPath(); ctx.moveTo(812, 288); ctx.lineTo(803, 307); ctx.lineTo(793, 316);
+  ctx.lineTo(801, 321); ctx.lineTo(811, 310); ctx.lineTo(818, 294); ctx.closePath(); ctx.fill();
+  ctx.restore();
+  // hard cheek highlight, then one faint blush layer, never hatched
+  ctx.save(); ctx.clip(face);
+  shade(ctx, ellipseP(860, 300, 28, 36), -6, 3, SKIN_HI, 0.45);
+  ctx.restore();
+  // one faint blush layer, never hatched
+  const blush = ctx.createRadialGradient(842, 306, 0, 842, 306, 26);
+  blush.addColorStop(0, "rgba(224,120,130,0.16)"); blush.addColorStop(1, "rgba(224,120,130,0)");
+  ctx.save(); ctx.clip(face); ctx.fillStyle = blush; ctx.fillRect(810, 278, 64, 54); ctx.restore();
+  outline(ctx, face, SKIN_L, 2.0);
+
+  // ear
+  ctx.fillStyle = SKIN; ctx.fill(ear);
+  shade(ctx, ear, LX * 0.6, LY * 0.6, SKIN_S, 0.9);
+  outline(ctx, ear, SKIN_L, 1.6, 0.9);
+  line(ctx, [[880, 284], [886, 294], [882, 304]], SKIN_L, 1.2, 0.7);
+
+  // ---- eyes: almond, tall oval iris, thick lash line with an outward flick
+  function eye(cx, cy, rx, ry, far) {
+    const E = new Path2D();
+    E.moveTo(cx - rx, cy);
+    E.bezierCurveTo(cx - rx * 0.55, cy - ry * 1.35, cx + rx * 0.5, cy - ry * 1.25, cx + rx, cy - ry * 0.18);
+    E.bezierCurveTo(cx + rx * 0.55, cy + ry * 1.1, cx - rx * 0.55, cy + ry * 1.1, cx - rx, cy);
+    E.closePath();
+    ctx.save(); ctx.fillStyle = "#f5e6d8"; ctx.fill(E); ctx.clip(E);
+    // iris
+    const irx = rx * 0.52, iry = ry * 1.40;
+    ctx.fillStyle = "#7a4526"; ctx.beginPath(); ctx.ellipse(cx + rx * 0.06, cy + 1, irx, iry, 0, 0, 6.283); ctx.fill();
+    ctx.fillStyle = "#d89a4a"; ctx.beginPath(); ctx.ellipse(cx + rx * 0.06, cy + 2, irx * 0.8, iry * 0.84, 0, 0, 6.283); ctx.fill();
+    ctx.fillStyle = "#f3cd82"; ctx.beginPath(); ctx.ellipse(cx + rx * 0.02, cy + 4, irx * 0.42, iry * 0.48, 0, 0, 6.283); ctx.fill();
+    ctx.fillStyle = "#241018"; ctx.beginPath(); ctx.ellipse(cx + rx * 0.06, cy + 1, irx * 0.34, iry * 0.46, 0, 0, 6.283); ctx.fill();
+    // the upper lid's shadow falls across the top of the iris
+    ctx.fillStyle = "rgba(70,40,30,0.55)";
+    ctx.beginPath(); ctx.ellipse(cx, cy - ry * 0.75, rx * 1.1, ry * 0.55, 0, 0, 6.283); ctx.fill();
+    // two highlights
+    ctx.fillStyle = "rgba(255,250,240,0.95)"; ctx.beginPath(); ctx.ellipse(cx - irx * 0.30, cy - iry * 0.34, irx * 0.26, iry * 0.20, 0, 0, 6.283); ctx.fill();
+    ctx.fillStyle = "rgba(190,240,255,0.85)"; ctx.beginPath(); ctx.ellipse(cx + irx * 0.30, cy + iry * 0.30, irx * 0.15, iry * 0.12, 0, 0, 6.283); ctx.fill();
+    ctx.restore();
+    // lash line: thick on top, flicked outward
+    ctx.save();
+    ctx.strokeStyle = "#4e2a35"; ctx.lineWidth = far ? 2.3 : 3.1; ctx.lineCap = "round";
+    ctx.beginPath();
+    ctx.moveTo(cx - rx, cy - 0.5);
+    ctx.bezierCurveTo(cx - rx * 0.55, cy - ry * 1.45, cx + rx * 0.5, cy - ry * 1.35, cx + rx, cy - ry * 0.30);
+    ctx.stroke();
+    const dir = far ? -1 : 1;
+    ctx.fillStyle = "#4e2a35";
+    ctx.beginPath();
+    ctx.moveTo(cx + rx * 0.92 * dir, cy - ry * 0.35);
+    ctx.lineTo(cx + rx * 1.32 * dir, cy - ry * 1.05);
+    ctx.lineTo(cx + rx * 1.02 * dir, cy + ry * 0.10);
+    ctx.closePath(); ctx.fill();
+    ctx.restore();
+    // lower lid
+    line(ctx, [[cx - rx * 0.8, cy + ry * 0.55], [cx + rx * 0.75, cy + ry * 0.55]], SKIN_L, 0.9, 0.55);
+    outline(ctx, E, SKIN_L, 0.9, 0.35);
+  }
+  // far eye is foreshortened, near eye larger
+  eye(806, 281, 11.5, 7.5, true);
+  eye(852, 279, 16, 9, false);
+
+  // brows: long, thin, soft
+  line(ctx, [[796, 257], [806, 253], [818, 253]], "#4a2a3e", 2.6, 0.95);
+  line(ctx, [[840, 251], [853, 247], [868, 246]], "#4a2a3e", 3.0, 0.95);
+
+  // nose: one shadow plane + one stroke
+  line(ctx, [[794, 318], [801, 322], [808, 316]], SKIN_L, 1.4, 0.8);
+  line(ctx, [[801, 322], [796, 320]], SKIN_L, 1.0, 0.45);
+
+  // mouth: small, a little parted
+  line(ctx, [[813, 334], [823, 335], [835, 334]], "#7a4148", 1.8, 0.95);
+  ctx.save(); ctx.globalAlpha = 0.45; ctx.fillStyle = "#df9a98";
+  ctx.beginPath(); ctx.moveTo(815, 336); ctx.quadraticCurveTo(824, 341, 834, 335);
+  ctx.lineTo(832, 339); ctx.quadraticCurveTo(824, 344, 817, 339); ctx.closePath(); ctx.fill(); ctx.restore();
+
+  // ---- front hair: locks, then the angel ring
+  ctx.fillStyle = HAIR; ctx.fill(bangs);
+  ctx.fillStyle = HAIR; ctx.fill(sideR); ctx.fill(sideL);
+  shade(ctx, bangs, LX, LY, HAIR_S, 0.9);
+  shade(ctx, sideR, LX, LY, HAIR_S, 0.9);
+  shade(ctx, sideL, LX, LY, HAIR_S, 0.9);
+  shade(ctx, bangs, -6, 3, HAIR_HI, 0.35);
+  outline(ctx, bangs, HAIR_L, 2.6);
+  outline(ctx, sideR, HAIR_L, 2.4);
+  outline(ctx, sideL, HAIR_L, 2.2);
+
+  // lock lines
+  line(ctx, [[900, 190], [892, 226], [888, 260]], HAIR_L, 1.4, 0.65);
+  line(ctx, [[866, 176], [862, 214], [856, 250]], HAIR_L, 1.2, 0.55);
+  line(ctx, [[830, 176], [822, 212], [812, 248]], HAIR_L, 1.2, 0.45);
+  line(ctx, [[918, 292], [912, 324], [918, 354]], HAIR_L, 1.4, 0.6);
+
+  // angel ring: a continuous band with a zigzag lower edge
+  const halo = new Path2D();
+  halo.moveTo(788, 218);
+  halo.bezierCurveTo(812, 190, 852, 180, 892, 190);
+  halo.bezierCurveTo(914, 196, 926, 206, 934, 220);
+  halo.lineTo(926, 230); halo.lineTo(918, 222); halo.lineTo(909, 232);
+  halo.lineTo(900, 223); halo.lineTo(890, 234); halo.lineTo(880, 224);
+  halo.lineTo(870, 236); halo.lineTo(858, 225); halo.lineTo(848, 234);
+  halo.lineTo(836, 223); halo.lineTo(826, 232); halo.lineTo(816, 221);
+  halo.lineTo(806, 230); halo.lineTo(796, 220);
+  halo.closePath();
+  ctx.fillStyle = "#b98fd8"; ctx.globalAlpha = 0.42; ctx.fill(halo);
+  ctx.globalAlpha = 0.35; line(ctx, [[794, 216], [824, 200], [860, 194], [898, 200], [928, 218]], "#e6cfff", 1.6, 0.55);
+  ctx.globalAlpha = 1;
+  // a second quiet sheen on the near lock
+  ctx.save(); ctx.globalAlpha = 0.5; ctx.fillStyle = "#9b74bc";
+  ctx.beginPath(); ctx.ellipse(914, 300, 6, 18, 0.1, 0, 6.283); ctx.fill(); ctx.restore();
+
+  // ---- scarf: the one accent that must pop in every lighting set
+  ctx.fillStyle = SCARF; ctx.fill(scarfBand); ctx.fill(scarfTail); ctx.fill(knot);
+  shade(ctx, scarfBand, 8, -2, SCARF_S, 0.95);
+  shade(ctx, scarfTail, 8, -2, SCARF_S, 0.95);
+  shade(ctx, knot, 6, -2, SCARF_S, 0.95);
+  shade(ctx, scarfBand, -4, 2, SCARF_HI, 0.75);
+  shade(ctx, scarfTail, -4, 3, SCARF_HI, 0.6);
+  outline(ctx, scarfBand, SCARF_L, 2.2);
+  outline(ctx, scarfTail, SCARF_L, 2.2);
+  outline(ctx, knot, SCARF_L, 2.0);
+  line(ctx, [[808, 400], [852, 406], [904, 400]], SCARF_L, 1.4, 0.55);
+  line(ctx, [[662, 500], [706, 490], [770, 468]], SCARF_L, 1.4, 0.45);
+  line(ctx, [[810, 418], [828, 420], [842, 424]], SCARF_L, 1.2, 0.5);
+  const scarfFold = polyP([[738, 474], [762, 464], [752, 492], [730, 498]]);
+  ctx.fillStyle = SCARF_S; ctx.globalAlpha = 0.85; ctx.fill(scarfFold); ctx.globalAlpha = 1;
+  line(ctx, [[738, 474], [752, 492]], SCARF_L, 1.2, 0.6);
+
+  // ---- rim light: magenta from the sign behind, cyan from the far side
+  function rim(P, dx, dy, color, alpha) {
+    shade(ctx, P, dx, dy, color, alpha);
+  }
+  rim(face, -5, 2, MAGENTA, 0.70);
+  rim(hairBack, -6, 2, MAGENTA, 0.90);
+  rim(bangs, -5, 2, MAGENTA, 0.60);
+  rim(sideR, -4, 2, MAGENTA, 0.72);
+  rim(body, -5, 2, MAGENTA, 0.60);
+  rim(scarfBand, -4, 2, MAGENTA, 0.50);
+  rim(knot, -3, 2, MAGENTA, 0.45);
+  rim(face, 4, -2, CYAN, 0.35);
+  rim(body, 5, -2, CYAN, 0.35);
+  rim(scarfTail, 5, -2, CYAN, 0.35);
+
+  // a small emissive rim on the plate, so the silhouette blooms into the tape
+  ec.save(); ec.globalAlpha = 0.5;
+  shade(ec, hairBack, -6, 2, MAGENTA, 0.85);
+  shade(ec, body, -5, 2, MAGENTA, 0.55);
+  shade(ec, face, -5, 2, MAGENTA, 0.45);
+  ec.restore();
+
+  // earring: a tiny magenta drop at the tip of the near lock
+  ctx.fillStyle = MAGENTA;
+  ctx.beginPath(); ctx.ellipse(917, 372, 4.2, 7.4, 0.1, 0, 6.283); ctx.fill();
+  outline(ctx, ellipseP(917, 372, 4.2, 7.4), SCARF_L, 1.2, 0.9);
+  radial(ec, 917, 372, 26, "255,50,150", 0.55);
+  ec.fillStyle = "#ffd6f4"; ec.beginPath(); ec.ellipse(917, 370, 2.2, 3.6, 0.1, 0, 6.283); ec.fill();
+
+  drawRain(true);
+
+  // ================================================================ COMPOSITE
+  // Bloom from the emissive plate: tight phosphor glow, wide halation in red-orange.
+  function blurred(src, px) {
+    const c = document.createElement("canvas"); c.width = W; c.height = H;
+    const g = c.getContext("2d");
+    g.filter = `blur(${px}px)`; g.drawImage(src, 0, 0);
+    return c;
+  }
+  ctx.save();
+  ctx.globalCompositeOperation = "screen";
+  ctx.globalAlpha = 0.48; ctx.drawImage(blurred(emis, 9), 0, 0);
+  ctx.globalAlpha = 0.26; ctx.drawImage(blurred(emis, 28), 0, 0);
+  const haloPlate = blurred(emis, 58);
+  const hg = haloPlate.getContext("2d");
+  hg.globalCompositeOperation = "multiply"; hg.fillStyle = "#ff6a3a"; hg.fillRect(0, 0, W, H);
+  ctx.globalAlpha = 0.17; ctx.drawImage(haloPlate, 0, 0);
+  ctx.restore();
+
+  // ================================================================ CRT / TAPE
+  function channel(hex) {
+    const c = document.createElement("canvas"); c.width = W; c.height = H;
+    const g = c.getContext("2d"); g.drawImage(page, 0, 0);
+    g.globalCompositeOperation = "multiply"; g.fillStyle = hex; g.fillRect(0, 0, W, H);
+    return c;
+  }
+  // chroma bleed: sharp luma stays put, chroma is shifted and softened
+  ctx.save();
+  ctx.globalCompositeOperation = "screen"; ctx.filter = "blur(0.9px)";
+  ctx.globalAlpha = 0.15; ctx.drawImage(channel("#ff0000"), 2.0, 0);
+  ctx.globalAlpha = 0.11; ctx.drawImage(channel("#0000ff"), -2.0, 0);
+  ctx.restore();
+  // phosphor glow: a weak, wide lift of the whole picture
+  ctx.save(); ctx.globalCompositeOperation = "screen"; ctx.globalAlpha = 0.10;
+  ctx.drawImage(blurred(page, 12), 0, 0); ctx.restore();
+
+  // scanlines anchored to output rows; the dark gap shrinks on bright rows
+  const small = document.createElement("canvas"); small.width = 160; small.height = 90;
+  const sg = small.getContext("2d"); sg.drawImage(page, 0, 0, 160, 90);
+  const sd = sg.getImageData(0, 0, 160, 90).data;
+  const rowLum = new Float32Array(90);
+  for (let y = 0; y < 90; y++) {
+    let s = 0;
+    for (let x = 0; x < 160; x++) {
+      const i = (y * 160 + x) * 4;
+      s += (sd[i] * 0.2126 + sd[i + 1] * 0.7152 + sd[i + 2] * 0.0722) / 255;
+    }
+    rowLum[y] = s / 160;
+  }
+  for (let y = 0; y < H; y += 3) {
+    const lum = rowLum[Math.min(89, Math.floor(y / 8))];
+    ctx.fillStyle = `rgba(3,4,12,${(0.21 * (1 - 0.72 * lum)).toFixed(3)})`;
+    ctx.fillRect(0, y, W, 1);
+  }
+
+  // faint RGB aperture grille
+  for (let x = 0; x < W; x += 3) {
+    const m = x % 9;
+    ctx.fillStyle = m === 0 ? "rgba(255,40,60,0.022)" : m === 3 ? "rgba(40,255,120,0.014)" : "rgba(60,90,255,0.022)";
+    ctx.fillRect(x, 0, 1, H);
+  }
+
+  // faint rolling band and one soft tear
+  const bandY = (88 + Math.floor(t * 40)) % H;
+  ctx.save(); ctx.globalAlpha = 0.10;
+  ctx.drawImage(page, 0, bandY, W, 24, 2, bandY + 1, W, 24);
+  ctx.fillStyle = "rgba(200,220,255,0.05)"; ctx.fillRect(0, bandY, W, 2);
+  ctx.restore();
+  line(ctx, [[0, 462], [W, 463]], "rgba(210,230,255,0.04)", 1);
+
+  // darkened corners, no curved borders
+  const vg = ctx.createRadialGradient(640, 360, 230, 640, 360, 800);
+  vg.addColorStop(0, "rgba(0,0,0,0)");
+  vg.addColorStop(0.62, "rgba(2,2,12,0.08)");
+  vg.addColorStop(1, "rgba(0,0,10,0.46)");
+  ctx.fillStyle = vg; ctx.fillRect(0, 0, W, H);
+
+  // faint signal noise, deterministic
+  const nz = document.createElement("canvas"); nz.width = 320; nz.height = 180;
+  const ng = nz.getContext("2d"); const nd = ng.createImageData(320, 180);
+  for (let i = 0; i < nd.data.length; i += 4) {
+    const v = 96 + Math.floor(h2(i, i >> 3, 13.7) * 64);
+    nd.data[i] = nd.data[i + 1] = nd.data[i + 2] = v; nd.data[i + 3] = 255;
+  }
+  ng.putImageData(nd, 0, 0);
+  ctx.save(); ctx.globalCompositeOperation = "overlay"; ctx.globalAlpha = 0.055;
+  ctx.imageSmoothingEnabled = false; ctx.drawImage(nz, 0, 0, W, H); ctx.restore();
+
+  // subtitles live on the tape: composited inside the pass, after grading
+  ctx.save();
+  const line1 = "今夜、この街だけが光ってる。";
+  ctx.font = '700 50px "Barlow Semi Condensed", "Arial Narrow", "Yu Gothic", "Meiryo", sans-serif';
+  ctx.letterSpacing = "2px";
+  ctx.textAlign = "center"; ctx.textBaseline = "alphabetic";
+  ctx.lineJoin = "round";
+  ctx.shadowColor = "rgba(0,0,0,0.7)"; ctx.shadowBlur = 7; ctx.shadowOffsetY = 3;
+  ctx.strokeStyle = "#101a33"; ctx.lineWidth = 11; ctx.strokeText(line1, 640, 626);
+  ctx.shadowBlur = 0; ctx.shadowOffsetY = 0;
+  ctx.fillStyle = CREAM; ctx.fillText(line1, 640, 626);
+  ctx.fillStyle = "rgba(255,252,220,0.30)"; ctx.fillText(line1, 640, 624);
+  ctx.restore();
+
+  // ---------------------------------------------------------------- film stage
+  const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById("c"), antialias: true, preserveDrawingBuffer: true });
+  renderer.setPixelRatio(1);
+  renderer.setSize(W, H, false);
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  renderer.toneMapping = THREE.NoToneMapping;
+
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x05060a);
+  const camera = new THREE.OrthographicCamera(-6.4, 6.4, 3.6, -3.6, 0.1, 100);
+  camera.position.set(0, 0, 8);
+
+  const tex = new THREE.CanvasTexture(page);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.minFilter = THREE.LinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.generateMipmaps = false;
+  const print = new THREE.Mesh(
+    new THREE.PlaneGeometry(12.8, 7.2),
+    new THREE.MeshBasicMaterial({ map: tex, toneMapped: false, depthTest: false, depthWrite: false })
+  );
+  print.renderOrder = 2;
+  scene.add(print);
+
+  function finish() {
+    renderer.render(scene, camera);
+    const url = renderer.domElement.toDataURL("image/png");
+    const div = document.createElement("div");
+    div.id = "frame";
+    div.textContent = url;
+    document.body.appendChild(div);
+    const gl = renderer.getContext();
+    const bw = gl.drawingBufferWidth, bh = gl.drawingBufferHeight;
+    const buf = new Uint8Array(bw * bh * 4);
+    gl.readPixels(0, 0, bw, bh, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+    let sum = 0, clip = 0, dark = 0;
+    for (let i = 0; i < buf.length; i += 4) {
+      const lum = (0.2126 * buf[i] + 0.7152 * buf[i + 1] + 0.0722 * buf[i + 2]) / 255;
+      sum += lum;
+      if (buf[i] > 250 && buf[i + 1] > 250 && buf[i + 2] > 250) clip += 1;
+      if (lum < 8 / 255) dark += 1;
+    }
+    const n = bw * bh;
+    document.title = `t=${t} mean:${(sum / n).toFixed(4)} clip:${(clip / n).toFixed(4)} dark:${(dark / n).toFixed(4)}`;
+  }
+
+  new GLTFLoader().load(set, (gltf) => {
+    gltf.scene.traverse((o) => {
+      if (!o.isMesh) return;
+      o.material = new THREE.MeshBasicMaterial({ color: 0x05060a, depthWrite: false });
+      o.renderOrder = -10;
+    });
+    gltf.scene.position.z = -0.6;
+    scene.add(gltf.scene);
+    finish();
+  }, undefined, (err) => {
+    document.title = "LOAD FAILED: " + err.message;
+    document.body.insertAdjacentHTML("beforeend", `<pre id="err">${err.message}</pre>`);
+  });
+} else {
+  // ==========================================================================
+  // The 3D stage (unchanged): sets, lights, camera, deterministic frame harvest.
+  // ==========================================================================
+  const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById("c"), antialias: true, preserveDrawingBuffer: true });
+  renderer.setPixelRatio(1);
+  renderer.setSize(W, H, false);
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.05;
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x05060a);
+  scene.fog = new THREE.FogExp2(0x05060a, 0.035);
+
+  // A metal with no environment reflects nothing and renders black. This one line is
+  // the difference between "brass ring" and "black ring".
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+  scene.environmentIntensity = 0.35;
+
+  const camera = new THREE.PerspectiveCamera(32, W / H, 0.1, 200);
+
+  // A slow dolly: the shot is the move, not the object.
+  const z = 13.0 - t * 0.55;
+  const y = 2.2 + t * 0.06;
+  camera.position.set(Math.sin(t * 0.05) * 0.6, y, z);
+  camera.lookAt(0, 2.9, 0);
+
+  // Cold ambient fill, one warm key from behind the monolith, one cool rim from camera-left.
+  scene.add(new THREE.HemisphereLight(0x3b4a63, 0x141018, 0.9));
+
+  const key = new THREE.DirectionalLight(0xffb070, 1.9);
+  key.position.set(2.5, 7.5, -5.5);
+  key.castShadow = true;
+  key.shadow.mapSize.set(1024, 1024);
+  key.shadow.camera.near = 1;
+  key.shadow.camera.far = 40;
+  key.shadow.camera.left = -12; key.shadow.camera.right = 12;
+  key.shadow.camera.top = 12; key.shadow.camera.bottom = -12;
+  key.shadow.bias = -0.0012;
+  scene.add(key);
+
+  const rim = new THREE.DirectionalLight(0x6fa8ff, 1.1);
+  rim.position.set(-6, 4, 6);
+  scene.add(rim);
+
+  const bounce = new THREE.PointLight(0xff7a3c, 5, 18, 2);
+  bounce.position.set(0, 1.4, 3.2);
+  scene.add(bounce);
+
+  new GLTFLoader().load(set, (gltf) => {
+    const stage = gltf.scene;
+    // Sculta exports Z-up, three.js is Y-up. Without this the floor stands up as a wall
+    // and fills the frame with one flat surface - a bug no error message reports.
+    stage.rotation.x = 0; // Sculta exports glTF Y-up: the set is already oriented.
+    stage.traverse((o) => {
+      if (!o.isMesh) return;
+      o.castShadow = true;
+      o.receiveShadow = true;
+      o.material.envMapIntensity = 1.0;
+    });
+    scene.add(stage);
+    renderer.render(scene, camera);
+    // Harvest the frame as a data URL: screenshots race the compositor, the canvas does not.
+    const url = renderer.domElement.toDataURL("image/png");
+    const div = document.createElement("div");
+    div.id = "frame";
+    div.textContent = url;
+    document.body.appendChild(div);
+    // Measure the frame from the drawing buffer, not from opinion: exposure errors are
+    // invisible in code and obvious in pixels. Reported through the title because a
+    // headless Chrome with --dump-dom has no other channel back.
+    const gl = renderer.getContext();
+    const bw = gl.drawingBufferWidth, bh = gl.drawingBufferHeight;
+    const buf = new Uint8Array(bw * bh * 4);
+    gl.readPixels(0, 0, bw, bh, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+    let sum = 0, clip = 0, dark = 0;
+    for (let i = 0; i < buf.length; i += 4) {
+      const lum = (0.2126 * buf[i] + 0.7152 * buf[i + 1] + 0.0722 * buf[i + 2]) / 255;
+      sum += lum;
+      if (buf[i] > 250 && buf[i + 1] > 250 && buf[i + 2] > 250) clip += 1;
+      if (lum < 8 / 255) dark += 1;
+    }
+    const n = bw * bh;
+    document.title = `t=${t} mean:${(sum / n).toFixed(4)} clip:${(clip / n).toFixed(4)} dark:${(dark / n).toFixed(4)}`;
+  }, undefined, (err) => {
+    document.title = "LOAD FAILED: " + err.message;
+    document.body.insertAdjacentHTML("beforeend", `<pre id="err">${err.message}</pre>`);
+  });
+}
+</script></body></html>

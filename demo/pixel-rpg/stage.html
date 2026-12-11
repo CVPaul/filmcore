@@ -1,0 +1,604 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>html,body{margin:0;background:#000;overflow:hidden}canvas{display:block}</style>
+<script type="importmap">
+{ "imports": { "three": "/three/build/three.module.js" } }
+</script>
+</head>
+<body><canvas id="c"></canvas>
+<script type="module">
+import * as THREE from "three";
+
+const W = 1280, H = 720;
+window.addEventListener("error", (e) => {
+  document.title = "JS ERROR: " + (e.message || e.error);
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${e.message}</pre>`);
+});
+
+// ---------------------------------------------------------------------------
+// 16-bit pixel RPG, frame 0. This style is a framebuffer, so the whole film is
+// painted into a 320x180 indexed buffer and presented through a palette LUT.
+// 320x180 x4 = 1280x720 exactly: one source pixel becomes a 4x4 block, nearest.
+// The .glb is only the screen's backing plate; the image never leaves the buffer.
+// Master palette: ENDESGA-32. Index 8 (red) is protected: no future palette
+// effect may touch it - it is the scarf that will run through the short.
+// ---------------------------------------------------------------------------
+const PAL = [
+  "#be4a2f","#d77643","#ead4aa","#e4a672","#b86f50","#733e39","#3e2731","#a22633",
+  "#e43b44","#f77622","#feae34","#fee761","#63c74d","#3e8948","#265c42","#193c3e",
+  "#124e89","#0099db","#2ce8f5","#ffffff","#c0cbdc","#8b9bb4","#5a6988","#3a4466",
+  "#262b44","#181425","#ff0044","#68386c","#b55088","#f6757a","#e8b796","#c28569",
+].map((h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16)));
+const PROTECTED = 8;
+
+const NW = 320, NH = 180;
+const fb = new Uint8Array(NW * NH);
+const set = (x, y, i) => {
+  x |= 0; y |= 0;
+  if (x >= 0 && x < NW && y >= 0 && y < NH) fb[y * NW + x] = i;
+};
+const get = (x, y) => (x >= 0 && x < NW && y >= 0 && y < NH) ? fb[y * NW + x] : 0;
+const rect = (x, y, w, h, i) => { for (let yy = y; yy < y + h; yy++) for (let xx = x; xx < x + w; xx++) set(xx, yy, i); };
+const BAYER = [[0,8,2,10],[12,4,14,6],[3,11,1,9],[15,7,13,5]];
+const bayer = (x, y) => BAYER[y & 3][x & 3];
+const mix = (x, y, a, b, f) => bayer(x, y) < f * 16 ? b : a;
+const ellipse = (cx, cy, rx, ry, i) => {
+  for (let y = Math.floor(cy - ry); y <= Math.ceil(cy + ry); y++)
+    for (let x = Math.floor(cx - rx); x <= Math.ceil(cx + rx); x++) {
+      const dx = (x - cx) / rx, dy = (y - cy) / ry;
+      if (dx * dx + dy * dy <= 1) set(x, y, i);
+    }
+};
+const ellipseMix = (cx, cy, rx, ry, a, b, f) => {
+  for (let y = Math.floor(cy - ry); y <= Math.ceil(cy + ry); y++)
+    for (let x = Math.floor(cx - rx); x <= Math.ceil(cx + rx); x++) {
+      const dx = (x - cx) / rx, dy = (y - cy) / ry;
+      if (dx * dx + dy * dy <= 1) set(x, y, mix(x, y, a, b, f));
+    }
+};
+const seed = (s) => () => {
+  s |= 0; s = (s + 0x6D2B79F5) | 0;
+  let r = Math.imul(s ^ (s >>> 15), 1 | s);
+  r = (r + Math.imul(r ^ (r >>> 7), 61 | r)) ^ r;
+  return ((r ^ (r >>> 14)) >>> 0) / 4294967296;
+};
+
+// ---------------------------------------------------------------------------
+// Original 5x7 variable-width pixel font. No system font, no asset: the dialog
+// box truly lives in the framebuffer, one pixel at a time.
+// ---------------------------------------------------------------------------
+const GLYPHS = {
+  "A":[".###.","#...#","#...#","#####","#...#","#...#","#...#"],
+  "B":["####.","#...#","#...#","####.","#...#","#...#","####."],
+  "C":[".####","#....","#....","#....","#....","#....",".####"],
+  "D":["####.","#...#","#...#","#...#","#...#","#...#","####."],
+  "E":["#####","#....","#....","####.","#....","#....","#####"],
+  "F":["#####","#....","#....","####.","#....","#....","#...."],
+  "G":[".####","#....","#....","#..##","#...#","#...#",".####"],
+  "H":["#...#","#...#","#...#","#####","#...#","#...#","#...#"],
+  "I":["###",".#.",".#.",".#.",".#.",".#.","###"],
+  "J":["..###","...#.","...#.","...#.","...#.","#..#.",".##.."],
+  "K":["#...#","#..#.","#.#..","##...","#.#..","#..#.","#...#"],
+  "L":["#....","#....","#....","#....","#....","#....","#####"],
+  "M":["#...#","##.##","#.#.#","#...#","#...#","#...#","#...#"],
+  "N":["#...#","##..#","#.#.#","#..##","#...#","#...#","#...#"],
+  "O":[".###.","#...#","#...#","#...#","#...#","#...#",".###."],
+  "P":["####.","#...#","#...#","####.","#....","#....","#...."],
+  "Q":[".###.","#...#","#...#","#...#","#.#.#","#..#.",".##.#"],
+  "R":["####.","#...#","#...#","####.","#.#..","#..#.","#...#"],
+  "S":[".####","#....","#....",".###.","....#","....#","####."],
+  "T":["#####","..#..","..#..","..#..","..#..","..#..","..#.."],
+  "U":["#...#","#...#","#...#","#...#","#...#","#...#",".###."],
+  "V":["#...#","#...#","#...#","#...#","#...#",".#.#.","..#.."],
+  "W":["#...#","#...#","#...#","#...#","#.#.#","##.##","#...#"],
+  "X":["#...#","#...#",".#.#.","..#..",".#.#.","#...#","#...#"],
+  "Y":["#...#","#...#",".#.#.","..#..","..#..","..#..","..#.."],
+  "Z":["#####","....#","...#.","..#..",".#...","#....","#####"],
+  "0":[".###.","#...#","#..##","#.#.#","##..#","#...#",".###."],
+  "1":["..#..",".##..","..#..","..#..","..#..","..#..",".###."],
+  "2":[".###.","#...#","....#","...#.","..#..",".#...","#####"],
+  "3":["####.","....#","....#",".###.","....#","....#","####."],
+  "4":["...#.","..##.",".#.#.","#..#.","#####","...#.","...#."],
+  "5":["#####","#....","####.","....#","....#","#...#",".###."],
+  "6":[".###.","#....","#....","####.","#...#","#...#",".###."],
+  "7":["#####","....#","...#.","..#..",".#...",".#...",".#..."],
+  "8":[".###.","#...#","#...#",".###.","#...#","#...#",".###."],
+  "9":[".###.","#...#","#...#",".####","....#","....#",".###."],
+  ".":["." ,"." ,"." ,"." ,"." ,"." ,"#"],
+  ",":["." ,"." ,"." ,"." ,"." ,"#","#"],
+  ":":["." ,"#","." ,"." ,"#","." ,"."],
+  "-":["...","...","...","###","...","...","..."],
+  "'":["#","#",".",".",".",".","."],
+  "?":[".###.","#...#","....#","...#.","..#..",".....","..#.."],
+  "!":["#","#","#","#","#",".","#"],
+};
+const glyphW = (ch) => {
+  if (ch === " ") return 3;
+  const g = GLYPHS[ch] || GLYPHS["?"];
+  let w = 0;
+  for (const r of g) w = Math.max(w, r.replace(/\.+$/, "").length);
+  return Math.max(1, w);
+};
+const textW = (s) => {
+  let w = 0;
+  for (const ch of s) w += glyphW(ch) + 1;
+  return Math.max(0, w - 1);
+};
+function text(s, x, y, col, shadow) {
+  const px = [];
+  let cx = x;
+  for (const ch of s.toUpperCase()) {
+    if (ch === " ") { cx += 4; continue; }
+    const g = GLYPHS[ch] || GLYPHS["?"];
+    for (let ry = 0; ry < 7; ry++)
+      for (let rx = 0; rx < g[ry].length; rx++)
+        if (g[ry][rx] === "#") px.push([cx + rx, y + ry]);
+    cx += glyphW(ch) + 1;
+  }
+  if (shadow != null) for (const [x0, y0] of px) set(x0 + 1, y0 + 1, shadow);
+  for (const [x0, y0] of px) set(x0, y0, col);
+}
+
+// ---------------------------------------------------------------------------
+// Sky, sun, sea. Gradients are ordered dither, never blends.
+// ---------------------------------------------------------------------------
+function sky() {
+  for (let y = 0; y < NH; y++) {
+    let a = 24, b = 24, f = 0;
+    if (y >= 22 && y < 40) { a = 24; b = 23; f = (y - 22) / 18; }
+    else if (y >= 40 && y < 56) { a = 23; b = 23; }
+    else if (y >= 56 && y < 70) { a = 23; b = 22; f = (y - 56) / 14; }
+    else if (y >= 70 && y < 80) { a = 22; b = 22; }
+    else if (y >= 80 && y < 90) { a = 22; b = 21; f = (y - 80) / 10; }
+    else if (y >= 90) { a = 21; b = 30; f = Math.min(1, (y - 90) / 7); }
+    for (let x = 0; x < NW; x++) set(x, y, mix(x, y, a, b, f));
+  }
+  // Two long, quiet clouds; their undersides stay cool while the tops catch dawn.
+  const cloud = (x0, y0, w, h) => {
+    for (let y = y0; y < y0 + h; y++)
+      for (let x = x0; x < x0 + w; x++) {
+        const dx = (x - (x0 + w / 2)) / (w / 2);
+        if (dx * dx + ((y - (y0 + h / 2)) / (h / 2)) ** 2 > 1) continue;
+        set(x, y, y < y0 + h / 2 ? mix(x, y, 20, 21, 0.45) : mix(x, y, 22, 21, 0.30));
+      }
+  };
+  cloud(70, 34, 96, 7);
+  cloud(232, 26, 66, 5);
+  cloud(188, 55, 42, 4);
+}
+
+function sun() {
+  const sx = 168, sy = 93;
+  for (let y = sy - 26; y <= sy + 26; y++)
+    for (let x = sx - 26; x <= sx + 26; x++) {
+      const d = Math.hypot(x - sx, y - sy);
+      if (d > 26) continue;
+      if (d < 5.5) { set(x, y, 11); continue; }
+      if (d < 7 && bayer(x, y) < 9) { set(x, y, 2); continue; }
+      const f = Math.max(0, 1 - (d - 5.5) / 21);
+      if (bayer(x, y) / 16 >= f) continue;
+      set(x, y, d < 10 ? 10 : d < 15 ? 9 : 30);
+    }
+}
+
+function sea() {
+  const rnd = seed(4711);
+  for (let y = 98; y < NH; y++) {
+    const t = (y - 98) / 34;
+    for (let x = 0; x < NW; x++) set(x, y, mix(x, y, 16, 15, t * 0.62));
+  }
+  // The setting sun keeps a broken column on the water.
+  for (let y = 99; y < 124; y++)
+    for (let x = 154; x <= 184; x++) {
+      const spread = 2 + (y - 99) * 0.42;
+      if (Math.abs(x - 168) > spread) continue;
+      const f = Math.max(0, 1 - (y - 99) / 26);
+      if (bayer(x, y) / 16 >= f * 0.86) continue;
+      set(x, y, y < 107 ? (bayer(x, y) < 8 ? 2 : 10) : (bayer(x, y) < 8 ? 10 : 9));
+    }
+  // Short dashes: nearer water is darker and quieter than the horizon.
+  for (let i = 0; i < 260; i++) {
+    const x = (rnd() * NW) | 0, y = 99 + ((rnd() * 25) | 0), len = 1 + ((rnd() * 4) | 0);
+    const col = y < 108 ? (rnd() < 0.72 ? 17 : 21) : (rnd() < 0.58 ? 15 : 16);
+    for (let k = 0; k < len; k++) set(x + k, y, col);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Far headland, lighthouse, harbour town, cliff. Scale is deliberately small:
+// the story is told by the dialog, the place by a handful of pixels.
+// ---------------------------------------------------------------------------
+function headland() {
+  const top = (x) => 84 + Math.round(6 * Math.sin(x * 0.11) + 3 * Math.sin(x * 0.037));
+  for (let x = 0; x <= 58; x++) {
+    const t = top(x);
+    for (let y = t; y < 100; y++) set(x, y, mix(x, y, 25, 24, 0.28));
+    set(x, t, 23);
+    if (x > 30 && bayer(x, t + 1) < 5) set(x, t + 1, 30);
+  }
+  // Lighthouse: white bands, a small warm lamp, no beam.
+  rect(15, 74, 5, 12, 25);
+  rect(16, 75, 3, 10, 20);
+  rect(16, 77, 3, 1, 21); rect(16, 80, 3, 1, 21);
+  rect(15, 73, 5, 2, 5);
+  set(17, 72, 10); set(17, 71, 11);
+  rect(16, 85, 3, 1, 6);
+}
+
+function town() {
+  // A dark near shore, then roofs no wider than a handful of pixels.
+  for (let x = 58; x <= 146; x++) {
+    for (let y = 116; y < 125; y++) set(x, y, mix(x, y, 25, 6, 0.25));
+    set(x, 116, 6);
+  }
+  const house = (x, y, w, h, wall, roof) => {
+    rect(x, y, w, h, 25);
+    rect(x, y + 1, w - 1, h - 1, wall);
+    for (let i = 0; i < w; i++) set(x + i, y - Math.min(i, w - 1 - i) - 1, roof);
+    if (bayer(x + 1, y + 2) < 11) { set(x + 1, y + 2, 10); set(x + 1, y + 3, 11); }
+  };
+  house(64, 111, 8, 6, 21, 7);
+  house(75, 109, 6, 8, 20, 5);
+  house(84, 112, 9, 5, 21, 7);
+  house(96, 110, 6, 7, 20, 5);
+  house(105, 112, 8, 5, 21, 7);
+  house(116, 111, 7, 6, 20, 5);
+  house(126, 113, 9, 4, 21, 7);
+  house(138, 111, 6, 6, 20, 5);
+  // Quay and one moored boat.
+  rect(60, 117, 86, 1, 21);
+  rect(110, 108, 11, 3, 25);
+  rect(111, 108, 9, 2, 6);
+  rect(115, 103, 1, 6, 5);
+  rect(116, 104, 4, 4, 20);
+  rect(116, 107, 4, 1, 21);
+}
+
+function cliff() {
+  const top = (x) => x < 176 ? Math.min(118, Math.round(124 - (x - 150) * 0.62)) : 108;
+  for (let x = 150; x < NW; x++) {
+    const t = top(x);
+    // The grass is a real ledge, 11px deep: feet at y=117 stand on it.
+    for (let y = t; y <= 118; y++) {
+      const d = y - t;
+      let c = d === 0 ? mix(x, y, 12, 13, 0.5)
+        : y >= 117 ? mix(x, y, 13, 14, 0.55)
+        : bayer(x, y) < 3 ? 12 : 13;
+      if (x < 186 && d < 2 && bayer(x, y) < 6) c = 9;
+      set(x, y, c);
+    }
+    set(x, 119, 25);
+    if (bayer(x, 120) < 7) set(x, 120, 25);
+    // Rock face: wavy strata and speckle, not vertical planks.
+    const rTop = Math.max(120, t);
+    for (let y = rTop; y < NH; y++) {
+      let c = 6;
+      const warp = Math.round(2.4 * Math.sin(x * 0.09) + 2 * Math.sin(x * 0.031));
+      if ((y + warp) % 11 === 0) c = 5;
+      if ((x * 7 + y * 13) % 97 === 0) c = 4;
+      if ((x * 5 + y * 11) % 71 === 0) c = 25;
+      set(x, y, c);
+    }
+    for (let y = 120; y <= 122; y++) if (bayer(x, y) < 7) set(x, y, 25);
+  }
+  // Three jagged faults in the exposed face.
+  const jag = (x0, y0, y1, s) => {
+    const r = seed(s);
+    let x = x0;
+    for (let y = y0; y <= y1; y++) {
+      set(x, y, 25);
+      if (r() < 0.42) x += r() < 0.5 ? -1 : 1;
+    }
+  };
+  jag(206, 121, 131, 17); jag(231, 122, 131, 29); jag(269, 121, 131, 43);
+  // Boulders on the ledge, lit from upper-left.
+  const boulder = (cx, cy, rx, ry) => {
+    ellipse(cx, cy, rx + 1, ry + 1, 25);
+    ellipse(cx, cy, rx, ry, 6);
+    ellipse(cx - rx * 0.35, cy - ry * 0.35, rx * 0.45, ry * 0.4, 4);
+    for (let x = cx - rx; x <= cx + rx; x++) if (bayer(x, cy + ry) < 8) set(x, cy + ry, 5);
+  };
+  boulder(276, 114, 5, 3);
+  boulder(289, 116, 3, 2);
+  boulder(192, 116, 3, 2);
+  // A trodden path between crystal and hero, one pixel of lighter dirt.
+  for (let x = 196; x <= 254; x++) if (bayer(x, 117) < 7) set(x, 117, 5);
+  // Sea foam where the cliff meets the water.
+  for (let x = 145; x < 172; x++) {
+    const y = Math.max(top(x) + 6, 119) + ((x * 3) % 4);
+    if (bayer(x, y) < 9) set(x, y, 20);
+    if (bayer(x + 1, y + 1) < 5) set(x + 1, y + 1, 21);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Save point and the two people. Sprites are built from a rig's palette rules:
+// 3-tone treatment, a global 1px ink outline, and one silhouette mark (scarf).
+// ---------------------------------------------------------------------------
+const SPRITE_KEY = { k: 25, h: 5, s: 30, t: 3, e: 25, r: 8, R: 29, c: 23, C: 22, g: 10, p: 6, b: 5, H: 21, W: 20 };
+function sprite(rows, x0, y0) {
+  const w = Math.max(...rows.map((r) => r.length));
+  for (let y = 0; y < rows.length; y++)
+    for (let x = 0; x < rows[y].length; x++) {
+      const c = rows[y][x];
+      if (c !== "." && SPRITE_KEY[c] != null) set(x0 + x, y0 + y, SPRITE_KEY[c]);
+    }
+  return w;
+}
+
+const HERO = [
+  "......kkkk......",
+  ".....khhhhk.....",
+  "....khhhhhhk....",
+  "....khsssshk....",
+  "....kssssssk....",
+  "....ksessesk....",
+  "....kssttssk....",
+  "....kstssstk....",
+  ".....kssssk.....",
+  "...kkrrrrkk.....",
+  "..kRrrrcccck....",
+  ".krrrkccCCCck...",
+  "krrrkccCCCCck...",
+  ".kkkkccCCCCck...",
+  "....kccCCCCck...",
+  "....kccCCCCck...",
+  "....kccCCCCck...",
+  "....kccccccck...",
+  "....kccggcck....",
+  "....kppkkppk....",
+  "....kppkkppk....",
+  "....kppkkppk....",
+  "....kppkkppk....",
+  "....kbbkkbbk....",
+  "....kbbkkbbk....",
+  "....kkkkkkkk....",
+];
+const KEEPER = [
+  "...kkkkk....",
+  "..kHHHHHk...",
+  ".kHHHHHHHk..",
+  ".kHsssssHk..",
+  ".kHsesesHk..",
+  ".kHsssssHk..",
+  ".kHHsssHHk..",
+  "..kHHHHHk...",
+  ".kkccccckk..",
+  "kccccccccck.",
+  "kcCCCCCCCck.",
+  "kcCCCCCCCck.",
+  "kccccccccck.",
+  ".kccccccck..",
+  ".kpppppppk..",
+  ".kpppkkppk..",
+  ".kbbkkkbbk..",
+  ".kkkkkkkkk..",
+];
+
+function saveCrystal(cx, by) {
+  // A save point glows in rings, each ring thresholded by Bayer: no alpha.
+  for (let y = by - 20; y <= by + 1; y++)
+    for (let x = cx - 17; x <= cx + 17; x++) {
+      const d = Math.hypot(x - cx, y - (by - 7)) / 17;
+      if (d >= 1) continue;
+      const f = (1 - d) ** 2.2;
+      if (bayer(x, y) / 16 < f * 0.75) set(x, y, d < 0.58 ? 18 : 17);
+    }
+  // pedestal
+  rect(cx - 5, by - 3, 11, 4, 25);
+  rect(cx - 4, by - 3, 9, 3, 22);
+  rect(cx - 4, by - 3, 9, 1, 21);
+  // diamond
+  for (let dy = 0; dy < 11; dy++) {
+    const half = dy < 5 ? dy : 10 - dy;
+    for (let dx = -Math.min(4, half); dx <= Math.min(4, half); dx++) {
+      set(cx + dx, by - 13 + dy, dx < 0 ? 18 : dx === 0 ? 19 : 17);
+    }
+  }
+  set(cx - 1, by - 11, 19); set(cx - 2, by - 9, 19);
+  set(cx + 2, by - 14, 19); set(cx - 5, by - 6, 18);
+}
+
+function people() {
+  // Shadows first: contact is what tells the eye they stand on the grass.
+  for (let x = 232; x < 254; x++) set(x, 118, mix(x, 118, 14, 15, 0.6));
+  for (let x = 172; x < 188; x++) set(x, 118, mix(x, 118, 14, 15, 0.6));
+  sprite(KEEPER, 174, 100);
+  // lantern, held out toward the crystal
+  const lx = 185, ly = 108;
+  for (let y = ly - 5; y <= ly + 5; y++)
+    for (let x = lx - 5; x <= lx + 5; x++) {
+      const d = Math.hypot(x - lx, y - ly) / 5;
+      if (d < 1 && bayer(x, y) / 16 < (1 - d) * 0.75) set(x, y, d < 0.5 ? 10 : 9);
+    }
+  rect(lx - 1, ly - 2, 3, 4, 25);
+  rect(lx, ly - 1, 1, 2, 11);
+  set(lx, ly - 3, 5); set(lx, ly + 2, 5);
+  // hero: red scarf tail is the silhouette mark, and index 8 is protected.
+  sprite(HERO, 236, 92);
+  // A few grass blades in front of the feet, not covering them.
+  for (const [x, h] of [[229, 2], [231, 3], [254, 2], [257, 3], [170, 2], [189, 2]]) {
+    for (let i = 0; i < h; i++) set(x + (i === 1 ? 1 : 0), 118 - i, i === h - 1 ? 12 : 13);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// UI: the dialog box is the subtitle, drawn in the framebuffer. Layered ink /
+// white / silver border, dithered dark-blue fill, 32x32 portrait, typed text.
+// ---------------------------------------------------------------------------
+function ring(x, y, w, h, col, cut = 1) {
+  for (let xx = x + cut; xx < x + w - cut; xx++) { set(xx, y, col); set(xx, y + h - 1, col); }
+  for (let yy = y + cut; yy < y + h - cut; yy++) { set(x, yy, col); set(x + w - 1, yy, col); }
+}
+function dialogFill(x, y, w, h) {
+  for (let yy = y; yy < y + h; yy++)
+    for (let xx = x; xx < x + w; xx++)
+      set(xx, yy, bayer(xx, yy) < 5 ? 23 : 24);
+}
+function topWindow() {
+  const x = 6, y = 5, w = 100, h = 15;
+  ring(x, y, w, h, 25);
+  ring(x + 1, y + 1, w - 2, h - 2, 19);
+  ring(x + 2, y + 2, w - 4, h - 4, 21);
+  dialogFill(x + 3, y + 3, w - 6, h - 6);
+  text("HARBOR ROAD", x + 6, y + 4, 19, 25);
+  // save-point diamond, the same cyan as the crystal
+  set(x + 88, y + 4, 18); set(x + 87, y + 5, 18); set(x + 88, y + 5, 19);
+  set(x + 89, y + 5, 18); set(x + 88, y + 6, 18); set(x + 87, y + 6, 17); set(x + 89, y + 6, 17);
+}
+function portrait(ox, oy) {
+  const pset = (x, y, i) => { if (x >= 0 && x < 32 && y >= 0 && y < 32) set(ox + x, oy + y, i); };
+  const pell = (cx, cy, rx, ry, i) => {
+    for (let y = Math.floor(cy - ry); y <= Math.ceil(cy + ry); y++)
+      for (let x = Math.floor(cx - rx); x <= Math.ceil(cx + rx); x++) {
+        const dx = (x - cx) / rx, dy = (y - cy) / ry;
+        if (dx * dx + dy * dy <= 1) pset(x, y, i);
+      }
+  };
+  const pellMix = (cx, cy, rx, ry, a, b, f) => {
+    for (let y = Math.floor(cy - ry); y <= Math.ceil(cy + ry); y++)
+      for (let x = Math.floor(cx - rx); x <= Math.ceil(cx + rx); x++) {
+        const dx = (x - cx) / rx, dy = (y - cy) / ry;
+        if (dx * dx + dy * dy <= 1) pset(x, y, BAYER[y & 3][x & 3] < f * 16 ? b : a);
+      }
+  };
+  // deep plum-backed portrait
+  for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) {
+    let c = (x < 4 || y < 4 || x > 27 || y > 27) ? 25 : 24;
+    if (c === 24 && BAYER[y & 3][x & 3] < 4) c = 27;
+    pset(x, y, c);
+  }
+  // shoulders / cloak
+  pell(16, 36, 18, 12, 25);
+  pell(16, 36, 17, 11, 15);
+  pellMix(12, 36, 8, 9, 15, 14, 0.55);
+  pellMix(22, 37, 9, 8, 15, 6, 0.45);
+  // hood: ink, light rim, mid, dark opening
+  pell(15.5, 15, 14, 16, 25);
+  pell(15.5, 15, 13, 15, 13);
+  pell(15.5, 15, 12, 14, 14);
+  pell(15.5, 15, 10, 12, 6);
+  // face, 3/4 toward the dialog text
+  pell(18, 15, 6.5, 8.5, 25);
+  pell(18, 15, 5.8, 7.8, 30);
+  pellMix(21, 17, 3.4, 6, 30, 3, 0.55);
+  pellMix(18, 20, 5, 3.2, 30, 31, 0.42);
+  pellMix(15, 12, 3, 2, 30, 2, 0.7);
+  // ear and its shadow
+  pell(12, 17, 2, 3, 25);
+  pell(12, 17, 1.4, 2.2, 30);
+  pset(12, 17, 31);
+  // grey hair and sideburns
+  pell(18, 9, 7, 4, 21);
+  pell(16, 9, 4, 2, 20);
+  pell(12, 17, 1.3, 4, 21);
+  pell(24, 16, 1.3, 3.5, 21);
+  // beard, then the mouth cut into it
+  pell(18, 24, 7.6, 7, 21);
+  pellMix(15, 24, 4, 5, 21, 20, 0.55);
+  pellMix(21, 26, 4, 4, 21, 25, 0.25);
+  for (let x = 15; x <= 23; x++) pset(x, 29, 25);
+  // brows, eyes, nose
+  for (let x = 13; x <= 17; x++) pset(x, 12, 25);
+  for (let x = 20; x <= 24; x++) pset(x, 12, 25);
+  pset(14, 14, 19); pset(15, 14, 19); pset(16, 14, 25);
+  pset(21, 14, 19); pset(22, 14, 19); pset(22, 15, 25); pset(21, 15, 19);
+  pset(23, 16, 31); pset(23, 17, 31); pset(23, 18, 31); pset(22, 18, 25);
+  // mouth and moustache
+  pset(18, 20, 20); pset(19, 20, 20); pset(20, 20, 20); pset(21, 20, 20);
+  pset(18, 21, 7); pset(19, 21, 25); pset(20, 21, 25); pset(21, 21, 7);
+  // gold earring
+  pset(11, 20, 25); pset(11, 21, 10); pset(11, 22, 10);
+  // protected red stitch at the collar: the same index as the scarf
+  pset(13, 30, 8); pset(14, 30, 29); pset(15, 30, 8); pset(16, 30, 29);
+}
+function dialog() {
+  const x = 6, y = 132, w = 308, h = 44;
+  dialogFill(x, y, w, h);
+  ring(x, y, w, h, 25);
+  ring(x + 1, y + 1, w - 2, h - 2, 19);
+  ring(x + 2, y + 2, w - 4, h - 4, 21);
+  ring(x + 3, y + 3, w - 6, h - 6, 25);
+  // portrait frame
+  ring(11, 135, 34, 34, 25);
+  ring(12, 136, 32, 32, 21);
+  portrait(13, 137);
+  text("THE FERRY SAILS AT FIRST LIGHT.", 52, 141, 19, 25);
+  text("IF YOU MEAN TO GO, GO NOW.", 52, 151, 19, 25);
+  // blinking cursor, caught visible
+  const cx = 300, cy = 164;
+  for (let i = 0; i < 5; i++) set(cx + i, cy, 19);
+  for (let i = 1; i < 4; i++) set(cx + i, cy + 1, 19);
+  set(cx + 2, cy + 2, 19);
+  set(cx - 1, cy + 1, 25); set(cx + 5, cy + 1, 25); set(cx + 2, cy + 3, 25);
+}
+
+// ---------------------------------------------------------------------------
+// Paint, upload as a nearest-filtered LUT texture, present at exactly 4x.
+// ---------------------------------------------------------------------------
+function paint() {
+  sky();
+  sun();
+  sea();
+  headland();
+  town();
+  cliff();
+  saveCrystal(206, 118);
+  people();
+  topWindow();
+  dialog();
+}
+paint();
+
+const src = document.createElement("canvas");
+src.width = NW; src.height = NH;
+const sctx = src.getContext("2d");
+const img = sctx.createImageData(NW, NH);
+for (let i = 0; i < NW * NH; i++) {
+  const c = PAL[fb[i]] || [255, 0, 255];
+  img.data[i * 4] = c[0]; img.data[i * 4 + 1] = c[1]; img.data[i * 4 + 2] = c[2]; img.data[i * 4 + 3] = 255;
+}
+sctx.putImageData(img, 0, 0);
+
+const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById("c"), antialias: false, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1);
+renderer.setSize(W, H, false);
+renderer.toneMapping = THREE.NoToneMapping;
+renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
+
+const scene = new THREE.Scene();
+const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 2);
+camera.position.z = 1;
+
+const tex = new THREE.CanvasTexture(src);
+tex.magFilter = THREE.NearestFilter;
+tex.minFilter = THREE.NearestFilter;
+tex.generateMipmaps = false;
+tex.colorSpace = THREE.LinearSRGBColorSpace;
+const quad = new THREE.Mesh(
+  new THREE.PlaneGeometry(2, 2),
+  new THREE.MeshBasicMaterial({ map: tex, toneMapped: false, depthTest: false, depthWrite: false })
+);
+scene.add(quad);
+renderer.render(scene, camera);
+
+const url = renderer.domElement.toDataURL("image/png");
+const div = document.createElement("div");
+div.id = "frame";
+div.textContent = url;
+document.body.appendChild(div);
+
+const gl = renderer.getContext();
+const bw = gl.drawingBufferWidth, bh = gl.drawingBufferHeight;
+const buf = new Uint8Array(bw * bh * 4);
+gl.readPixels(0, 0, bw, bh, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+let sum = 0, clip = 0, dark = 0;
+for (let i = 0; i < buf.length; i += 4) {
+  const lum = (0.2126 * buf[i] + 0.7152 * buf[i + 1] + 0.0722 * buf[i + 2]) / 255;
+  sum += lum;
+  if (buf[i] > 250 && buf[i + 1] > 250 && buf[i + 2] > 250) clip += 1;
+  if (lum < 8 / 255) dark += 1;
+}
+const n = bw * bh;
+document.title = `t=0 mean:${(sum / n).toFixed(4)} clip:${(clip / n).toFixed(4)} dark:${(dark / n).toFixed(4)}`;
+</script></body></html>

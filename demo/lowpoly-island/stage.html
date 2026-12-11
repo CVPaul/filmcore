@@ -1,0 +1,143 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>html,body{margin:0;background:#000;overflow:hidden}canvas{display:block}</style>
+<script type="importmap">
+{ "imports": {
+  "three": "/three/build/three.module.js",
+  "three/addons/": "/three/examples/jsm/"
+} }
+</script>
+</head>
+<body><canvas id="c"></canvas>
+<script type="module">
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
+import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
+import { GTAOPass } from "three/addons/postprocessing/GTAOPass.js";
+import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js";
+import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
+
+const W = 1280, H = 720;
+const p = new URLSearchParams(location.search);
+const t = Number(p.get("t") || 0);
+const set = p.get("set") || "/film/sets/hall.glb";
+
+const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById("c"), antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1);
+renderer.setSize(W, H, false);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.NeutralToneMapping; // pastel: keeps the low end soft, no filmic crush
+renderer.toneMappingExposure = 1.02;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+const scene = new THREE.Scene();
+
+// LIGHT-LOWPOLY: the sky has no horizon. An orthographic camera only ever sees the
+// gradient, so distance dissolves into colour and the island reads as a suspended
+// model, not a place with a ground line.
+const sky = document.createElement("canvas");
+sky.width = 4; sky.height = 512;
+const sg = sky.getContext("2d");
+const grad = sg.createLinearGradient(0, 0, 0, 512);
+grad.addColorStop(0.00, "#9dc2da");
+grad.addColorStop(0.38, "#bfd8de");
+grad.addColorStop(0.68, "#e3ddcd");
+grad.addColorStop(1.00, "#f3dfc4");
+sg.fillStyle = grad; sg.fillRect(0, 0, 4, 512);
+const skyTex = new THREE.CanvasTexture(sky);
+skyTex.colorSpace = THREE.SRGBColorSpace;
+scene.background = skyTex;
+
+// Metals still need something to reflect. Even with metallic at 0 this keeps the
+// pipeline honest; it is free at this frame rate.
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environmentIntensity = 0.35;
+
+// True isometric: equal x, y, z from the target, orthographic, no perspective.
+const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 200);
+const view = 14.0;                    // world units of frustum height
+const aspect = W / H;
+camera.left = -view * aspect / 2;
+camera.right = view * aspect / 2;
+camera.top = view / 2;
+camera.bottom = -view / 2;
+camera.position.set(22, 22, 22);
+camera.lookAt(0, 0.15, 0);
+camera.updateProjectionMatrix();
+
+// Airy day: warm sun from camera-left, cool sky fill, one faint cool rim.
+scene.add(new THREE.HemisphereLight(0xc2dcec, 0xe4d2b6, 0.72));
+const sun = new THREE.DirectionalLight(0xfff1d8, 3.0);
+sun.position.set(-12, 13, 8);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+sun.shadow.camera.near = 1;
+sun.shadow.camera.far = 70;
+sun.shadow.camera.left = -11;
+sun.shadow.camera.right = 11;
+sun.shadow.camera.top = 11;
+sun.shadow.camera.bottom = -11;
+sun.shadow.bias = -0.0006;
+sun.shadow.normalBias = 0.02;
+scene.add(sun);
+const rim = new THREE.DirectionalLight(0xb9d4e8, 0.45);
+rim.position.set(10, 7, -12);
+scene.add(rim);
+
+// Mandatory: GTAO draws the seams between tiles and under the eaves; the light
+// tilt-shift of the reference is skipped, bloom is kept very faint for the one lit window.
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, camera));
+const gtao = new GTAOPass(scene, camera, W, H);
+gtao.output = GTAOPass.OUTPUT.Default;
+gtao.blendIntensity = 0.85;
+gtao.updateGtaoMaterial({ radius: 0.28, distanceExponent: 1.2, thickness: 1.0, scale: 1.0, samples: 16, distanceFallOff: 1.0, screenSpaceRadius: false });
+composer.addPass(gtao);
+composer.addPass(new UnrealBloomPass(new THREE.Vector2(W, H), 0.18, 0.45, 0.92));
+composer.addPass(new OutputPass());
+
+new GLTFLoader().load(set, (gltf) => {
+  const stage = gltf.scene;
+  stage.traverse((o) => {
+    if (!o.isMesh) return;
+    o.castShadow = true;
+    o.receiveShadow = true;
+    const mats = Array.isArray(o.material) ? o.material : [o.material];
+    for (const m of mats) {
+      // Low-poly is a lighting decision, not a vertex count: flat normals make every
+      // facet answer the sun on its own.
+      m.flatShading = true;
+      m.roughness = Math.max(m.roughness ?? 1, 0.8);
+      m.envMapIntensity = 0.6;
+      m.needsUpdate = true;
+    }
+  });
+  scene.add(stage);
+  composer.render();
+  const url = renderer.domElement.toDataURL("image/png");
+  const div = document.createElement("div");
+  div.id = "frame";
+  div.textContent = url;
+  document.body.appendChild(div);
+  const gl = renderer.getContext();
+  const bw = gl.drawingBufferWidth, bh = gl.drawingBufferHeight;
+  const buf = new Uint8Array(bw * bh * 4);
+  gl.readPixels(0, 0, bw, bh, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+  let sum = 0, clip = 0, dark = 0;
+  for (let i = 0; i < buf.length; i += 4) {
+    const lum = (0.2126 * buf[i] + 0.7152 * buf[i + 1] + 0.0722 * buf[i + 2]) / 255;
+    sum += lum;
+    if (buf[i] > 250 && buf[i + 1] > 250 && buf[i + 2] > 250) clip += 1;
+    if (lum < 8 / 255) dark += 1;
+  }
+  const n = bw * bh;
+  document.title = `t=${t} mean:${(sum / n).toFixed(4)} clip:${(clip / n).toFixed(4)} dark:${(dark / n).toFixed(4)}`;
+}, undefined, (err) => {
+  document.title = "LOAD FAILED: " + err.message;
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${err.message}</pre>`);
+});
+</script></body></html>

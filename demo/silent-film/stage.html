@@ -1,0 +1,1215 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>html,body{margin:0;background:#000;overflow:hidden}canvas{display:block}</style>
+<script type="importmap">
+{ "imports": {
+  "three": "/three/build/three.module.js",
+  "three/addons/": "/three/examples/jsm/"
+} }
+</script>
+</head>
+<body><canvas id="c"></canvas>
+<script type="module">
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+
+const W = 1280, H = 720, S = 2;
+const PRINT = { x: 160, y: 0, w: 960, h: 720 };
+const PW = PRINT.w, PH = PRINT.h;
+window.addEventListener("error", (e) => {
+  document.title = "JS ERROR: " + (e.message || e.error);
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${e.message}</pre>`);
+});
+const p = new URLSearchParams(location.search);
+const t = Number(p.get("t") || 0);
+const set = p.get("set") || "/film/sets/demo-silent-film.glb";
+
+function mulberry32(a) {
+  return function () {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    let r = Math.imul(a ^ (a >>> 15), 1 | a);
+    r = (r + Math.imul(r ^ (r >>> 7), 61 | r)) ^ r;
+    return ((r ^ (r >>> 14)) >>> 0) / 4294967296;
+  };
+}
+const rnd = mulberry32(19261105);
+const clamp01 = (v) => v < 0 ? 0 : v > 1 ? 1 : v;
+const g = (v, a = 1) => `rgba(${Math.round(clamp01(v) * 255)},${Math.round(clamp01(v) * 255)},${Math.round(clamp01(v) * 255)},${a})`;
+
+function pathOf(c, pts, close = true) {
+  c.beginPath();
+  c.moveTo(pts[0][0], pts[0][1]);
+  for (let i = 1; i < pts.length; i++) c.lineTo(pts[i][0], pts[i][1]);
+  if (close) c.closePath();
+}
+function fillPoly(c, pts, v, a = 1) {
+  c.save(); c.fillStyle = g(v, a); pathOf(c, pts); c.fill(); c.restore();
+}
+function bbox(pts) {
+  let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+  for (const [x, y] of pts) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
+  return [x0, y0, x1, y1];
+}
+// Ink: a broken, slightly wandering line. The wobble and the skipped pieces are
+// what separate an engraved contour from a vector stroke.
+function inkPoly(c, pts, o = {}) {
+  const { w = 1.0, a = 0.9, close = false, jitter = 0.55, col = g(0.065), seed = 0, skip = 0.03 } = o;
+  const q = pts.slice();
+  if (close) q.push(pts[0]);
+  const out = [];
+  for (let i = 1; i < q.length; i++) {
+    const [x0, y0] = q[i - 1], [x1, y1] = q[i];
+    const L = Math.hypot(x1 - x0, y1 - y0) || 1;
+    const n = Math.max(1, Math.round(L / 3));
+    for (let k = 0; k < n; k++) {
+      const u = k / n;
+      const x = x0 + (x1 - x0) * u, y = y0 + (y1 - y0) * u;
+      const nx = -(y1 - y0) / L, ny = (x1 - x0) / L;
+      const off = (Math.sin(out.length * 0.53 + seed) * 0.55 + (rnd() - 0.5) * 0.8) * jitter;
+      out.push([x + nx * off, y + ny * off]);
+    }
+  }
+  out.push(q[q.length - 1]);
+  c.save(); c.lineCap = "round"; c.lineJoin = "round"; c.strokeStyle = col;
+  for (let i = 1; i < out.length; i++) {
+    if (rnd() < skip) continue;
+    c.globalAlpha = a * (0.68 + rnd() * 0.32);
+    c.lineWidth = w * (0.82 + rnd() * 0.36);
+    c.beginPath(); c.moveTo(out[i - 1][0], out[i - 1][1]); c.lineTo(out[i][0], out[i][1]); c.stroke();
+  }
+  c.restore();
+}
+function hatchPoly(c, pts, o = {}) {
+  const { spacing = 5, angle = -Math.PI / 4, w = 0.6, a = 0.28, col = g(0.06), cross = false } = o;
+  const [x0, y0, x1, y1] = bbox(pts);
+  const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+  const d = Math.hypot(x1 - x0, y1 - y0) + 4;
+  c.save(); pathOf(c, pts); c.clip();
+  c.strokeStyle = col; c.lineWidth = w;
+  const rule = (ang) => {
+    c.save(); c.translate(cx, cy); c.rotate(ang); c.globalAlpha = a; c.beginPath();
+    for (let yy = -d; yy <= d; yy += spacing) { c.moveTo(-d, yy); c.lineTo(d, yy); }
+    c.stroke(); c.restore();
+  };
+  rule(angle); if (cross) { c.globalAlpha = a * 0.75; rule(angle + Math.PI / 2); }
+  c.restore();
+}
+function blobPts(cx, cy, r, rough = 0.16, n = 26, seed = 1) {
+  const pts = [];
+  for (let i = 0; i < n; i++) {
+    const a = (i / n) * Math.PI * 2;
+    const rr = r * (1 + Math.sin(a * 3 + seed) * rough * 0.55 + Math.sin(a * 7 + seed * 2.1) * rough * 0.35);
+    pts.push([cx + Math.cos(a) * rr, cy + Math.sin(a) * rr]);
+  }
+  return pts;
+}
+function circlePts(cx, cy, r, n = 48) {
+  const pts = [];
+  for (let i = 0; i < n; i++) { const a = (i / n) * Math.PI * 2; pts.push([cx + Math.cos(a) * r, cy + Math.sin(a) * r]); }
+  return pts;
+}
+function roundRectPath(c, x, y, w, h, r) {
+  r = Math.min(r, w / 2, h / 2);
+  c.beginPath();
+  c.moveTo(x + r, y); c.lineTo(x + w - r, y); c.quadraticCurveTo(x + w, y, x + w, y + r);
+  c.lineTo(x + w, y + h - r); c.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  c.lineTo(x + r, y + h); c.quadraticCurveTo(x, y + h, x, y + h - r);
+  c.lineTo(x, y + r); c.quadraticCurveTo(x, y, x + r, y); c.closePath();
+}
+function spaced(c, text, x, y, size, track = 1, o = {}) {
+  c.save();
+  c.font = `${o.weight || 400} ${size}px ${o.font || 'Georgia, "Times New Roman", serif'}`;
+  c.fillStyle = o.color || g(0.9); c.globalAlpha = o.alpha ?? 0.9;
+  c.textBaseline = o.base || "alphabetic"; c.textAlign = "left";
+  let cx = x;
+  for (const ch of text) { c.fillText(ch, cx, y); cx += c.measureText(ch).width + track; }
+  c.restore();
+  return cx - track;
+}
+function textWidth(c, text, size, track, font) {
+  c.save(); c.font = `400 ${size}px ${font || 'Georgia, "Times New Roman", serif'}`;
+  let w = 0; for (const ch of text) w += c.measureText(ch).width + track;
+  c.restore(); return w - track;
+}
+function softGlow(c, x, y, r, col, a = 1, mode = "source-over") {
+  c.save(); c.globalCompositeOperation = mode;
+  const gr = c.createRadialGradient(x, y, 0, x, y, r);
+  gr.addColorStop(0, col.replace("ALPHA", a));
+  gr.addColorStop(0.35, col.replace("ALPHA", a * 0.42));
+  gr.addColorStop(1, col.replace("ALPHA", 0));
+  c.fillStyle = gr; c.beginPath(); c.arc(x, y, r, 0, Math.PI * 2); c.fill(); c.restore();
+}
+
+// ===========================================================================
+// The print itself. Painted in print densities (ink .07 ... white linen .93),
+// in a 960 x 720 local space. A print pass later maps this to silver stock.
+// ===========================================================================
+const printSrc = document.createElement("canvas");
+printSrc.width = PW * S; printSrc.height = PH * S;
+const pc = printSrc.getContext("2d");
+pc.scale(S, S);
+
+function drawSky(c) {
+  const sky = c.createLinearGradient(0, 0, 0, 430);
+  sky.addColorStop(0, g(0.78));
+  sky.addColorStop(0.55, g(0.87));
+  sky.addColorStop(1, g(0.94));
+  c.fillStyle = sky; c.fillRect(0, 0, PW, PH);
+
+  // Engraved sky: fine horizontal rules, denser and darker toward the top.
+  c.save();
+  for (let y = 20; y < 408; y += 3) {
+    const a = 0.032 + 0.055 * (1 - y / 408);
+    c.strokeStyle = g(0.28, a); c.lineWidth = 0.45;
+    c.beginPath(); c.moveTo(0, y + Math.sin(y * 0.07) * 0.7); c.lineTo(PW, y); c.stroke();
+  }
+  c.restore();
+
+  // Overcast cloud washes: a bright crown, an engraved shadow below.
+  const cloud = (cx, cy, r, seed) => {
+    const pts = blobPts(cx, cy, r, 0.30, 30, seed);
+    const [x0, y0, x1, y1] = bbox(pts);
+    c.save(); pathOf(c, pts); c.clip();
+    const cg = c.createLinearGradient(0, y0, 0, y1);
+    cg.addColorStop(0, g(0.96, 0.88)); cg.addColorStop(0.55, g(0.90, 0.72)); cg.addColorStop(1, g(0.79, 0.66));
+    c.fillStyle = cg; c.fillRect(x0, y0, x1 - x0, y1 - y0);
+    // hatch only the lower half, and let the lines fade into the wash
+    c.beginPath(); c.rect(x0, cy + r * 0.02, x1 - x0, y1 - (cy + r * 0.02)); c.clip();
+    c.lineWidth = 0.5; c.lineCap = "round";
+    for (let yy = cy - r; yy < y1 + 6; yy += 4.2) {
+      const a = 0.05 + 0.13 * clamp01((yy - cy) / (r * 1.1));
+      c.strokeStyle = g(0.52, a);
+      c.beginPath(); c.moveTo(x0 - 2, yy); c.lineTo(x1 + 2, yy + 3); c.stroke();
+    }
+    c.restore();
+    inkPoly(c, pts, { w: 0.9, a: 0.30, close: true, jitter: 1.0, seed });
+    inkPoly(c, [[cx - r * 0.7, cy + r * 0.05], [cx - r * 0.2, cy + r * 0.16], [cx + r * 0.25, cy + r * 0.12], [cx + r * 0.62, cy + r * 0.02]], { w: 0.5, a: 0.20, jitter: 1.0, seed: seed + 1 });
+    inkPoly(c, [[cx - r * 0.45, cy + r * 0.34], [cx - r * 0.05, cy + r * 0.44], [cx + r * 0.40, cy + r * 0.38]], { w: 0.45, a: 0.16, jitter: 0.9, seed: seed + 2 });
+  };
+  cloud(230, 150, 72, 1);
+  cloud(330, 132, 46, 4);
+  cloud(700, 205, 96, 7);
+  cloud(790, 185, 60, 9);
+  cloud(520, 250, 70, 12);
+
+  // birds
+  c.save(); c.strokeStyle = g(0.14, 0.65); c.lineWidth = 0.9; c.lineCap = "round";
+  [[520, 178], [548, 166], [573, 184], [600, 172]].forEach(([x, y], i) => {
+    const s = 4 + (i % 2);
+    c.beginPath(); c.moveTo(x - s, y); c.quadraticCurveTo(x - s * 0.4, y - s * 0.7, x, y);
+    c.quadraticCurveTo(x + s * 0.4, y - s * 0.7, x + s, y); c.stroke();
+  });
+  c.restore();
+
+  // Telegraph wires, sagging toward the vanishing point.
+  c.save();
+  for (let k = 0; k < 3; k++) {
+    c.strokeStyle = g(0.12, 0.26); c.lineWidth = 0.45 + k * 0.12;
+    c.beginPath(); c.moveTo(16, 92 + k * 13);
+    c.quadraticCurveTo(190, 190 + k * 22, 360, 396 + k * 3);
+    c.stroke();
+  }
+  c.restore();
+}
+
+function drawDistance(c) {
+  // Low tree line and hedge, darker under the pale sky.
+  const trees = [
+    [24, 408, 34], [62, 402, 44], [112, 410, 30], [150, 400, 48], [206, 408, 36],
+    [248, 398, 54], [300, 406, 40], [334, 398, 28],
+  ];
+  for (const [x, y, r] of trees) {
+    fillPoly(c, blobPts(x, y, r, 0.28, 22, x), 0.36, 0.85);
+    inkPoly(c, blobPts(x, y, r, 0.28, 22, x), { w: 0.6, a: 0.25, close: true, jitter: 0.8 });
+  }
+  fillPoly(c, [[0, 430], [0, 412], [130, 414], [260, 406], [352, 406], [372, 430]], 0.40, 0.8);
+  hatchPoly(c, [[0, 430], [0, 412], [130, 414], [260, 406], [352, 406], [372, 430]], { spacing: 4.5, a: 0.16, angle: -0.2 });
+
+  // A low hedge running away along the track.
+  const hedge = [[0, 470], [0, 438], [90, 434], [180, 426], [260, 420], [330, 415], [350, 432], [270, 448], [160, 466], [60, 486]];
+  fillPoly(c, hedge, 0.31, 0.9);
+  hatchPoly(c, hedge, { spacing: 4, a: 0.18, angle: -0.9 });
+
+  // The far side of the platform: a low hedge and a few trees at the horizon,
+  // lighter than the train so the middle distance has a floor.
+  const far = [[360, 404], [392, 398], [424, 402], [456, 396], [492, 401], [530, 397], [568, 402], [606, 396], [646, 402], [684, 398], [715, 402], [715, 410], [360, 410]];
+  fillPoly(c, far, 0.56, 0.85);
+  for (const [x, y, r] of [[392, 394, 13], [456, 391, 17], [530, 393, 14], [606, 391, 16], [676, 395, 12]]) {
+    fillPoly(c, blobPts(x, y, r, 0.26, 18, x), 0.49, 0.9);
+    inkPoly(c, blobPts(x, y, r, 0.26, 18, x), { w: 0.55, a: 0.25, close: true, jitter: 0.6 });
+  }
+  inkPoly(c, [[360, 404], [715, 402]], { w: 0.8, a: 0.35, jitter: 0.4 });
+}
+
+function edgeX(y) { return 360 + (y - 402) * ((700 - 360) / (720 - 402)); }
+
+function drawTrack(c) {
+  const bed = [[0, 720], [0, 448], [180, 424], [330, 408], [360, 402], [700, 720]];
+  fillPoly(c, bed, 0.46, 1);
+  hatchPoly(c, bed, { spacing: 7, a: 0.13, angle: 0.10 });
+  // gravel: short stipple strokes
+  c.save(); c.strokeStyle = g(0.18, 0.30); c.lineWidth = 0.5;
+  const gr = mulberry32(31);
+  for (let i = 0; i < 440; i++) {
+    const y = 410 + gr() * 310, x = gr() * edgeX(y) * 0.98;
+    c.beginPath(); c.moveTo(x, y); c.lineTo(x + 1 + gr() * 3, y + (gr() - 0.5) * 1.2); c.stroke();
+  }
+  c.restore();
+
+  // Sleepers in perspective, then rails over them.
+  const L0 = [34, 760], L1 = [344, 408], R0 = [132, 760], R1 = [368, 408];
+  const lerp = (a, b, u) => [a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u];
+  c.save();
+  for (let k = 0; k <= 15; k++) {
+    const u = Math.pow(k / 15, 1.55);
+    const a = lerp(L0, L1, u), b = lerp(R0, R1, u);
+    const ex = 3 + 9 * (1 - u);
+    fillPoly(c, [[a[0] - ex, a[1]], [b[0] + ex, b[1]], [b[0] + ex, b[1] + 2.5 + 7 * (1 - u)], [a[0] - ex, a[1] + 2.5 + 7 * (1 - u)]], 0.25, 0.85);
+  }
+  c.restore();
+  // rails
+  for (const [A, B] of [[L0, L1], [R0, R1]]) {
+    inkPoly(c, [A, B], { w: 2.1, a: 0.8, jitter: 0.35, col: g(0.16) });
+    inkPoly(c, [[A[0] + 1.2, A[1] - 1], [B[0] + 0.4, B[1] - 0.6]], { w: 0.7, a: 0.75, jitter: 0.2, col: g(0.80) });
+  }
+}
+
+function drawPlatform(c) {
+  // face of the platform, then the top surface, then its pale coping.
+  const face = [], coping = [];
+  for (let y = 402; y <= 720; y += 6) {
+    const x = edgeX(y);
+    coping.push([x, y]);
+    face.push([x, y + 2 + (y - 402) * 0.075]);
+  }
+  const facePoly = coping.concat(face.reverse());
+  fillPoly(c, facePoly, 0.27, 1);
+  hatchPoly(c, facePoly, { spacing: 5.5, a: 0.25, angle: -0.7 });
+
+  fillPoly(c, [[360, 402], [PW, 402], [PW, PH], [700, PH]], 0.80, 1);
+  // soft fall of light across the platform
+  const gr = c.createLinearGradient(360, 402, 900, 720);
+  gr.addColorStop(0, g(0.92, 0.35)); gr.addColorStop(0.6, g(0.76, 0.0)); gr.addColorStop(1, g(0.55, 0.16));
+  c.fillStyle = gr; c.fillRect(360, 402, PW - 360, PH - 402);
+
+  // paving joints
+  c.save();
+  for (let k = 1; k <= 5; k++) {
+    const off = k * 24;
+    c.strokeStyle = g(0.22, 0.24); c.lineWidth = 0.8;
+    c.beginPath(); c.moveTo(360 + off, 402); c.lineTo(700 + off * 1.4, 720); c.stroke();
+  }
+  for (let k = 0; k < 7; k++) {
+    const u = Math.pow(k / 7, 1.35);
+    const y = 402 + u * 318;
+    c.strokeStyle = g(0.22, 0.20); c.lineWidth = 0.7;
+    c.beginPath(); c.moveTo(edgeX(y) + 4, y); c.lineTo(PW, y + 10 + u * 20); c.stroke();
+  }
+  c.restore();
+
+  // coping: a bright top line, a dark under-line
+  inkPoly(c, coping, { w: 2.0, a: 0.95, jitter: 0.35, col: g(0.93) });
+  inkPoly(c, coping.map(([x, y]) => [x + 1.5, y + 2.5]), { w: 0.9, a: 0.8, jitter: 0.4, col: g(0.14) });
+
+  // weeds pushing through at the platform edge
+  c.save(); c.strokeStyle = g(0.10, 0.7); c.lineWidth = 0.55; c.lineCap = "round";
+  const wr = mulberry32(19);
+  for (let i = 0; i < 54; i++) {
+    const y = 560 + wr() * 150, x = edgeX(y) - 2 - wr() * 8;
+    const h = 3 + wr() * 11, lean = (wr() - 0.5) * 5;
+    c.beginPath(); c.moveTo(x, y); c.quadraticCurveTo(x + lean * 0.4, y - h * 0.6, x + lean, y - h); c.stroke();
+  }
+  c.restore();
+
+  // the far corner sits down into shadow
+  const dg = c.createRadialGradient(PW, PH, 80, PW, PH, 480);
+  dg.addColorStop(0, g(0.55, 0.15)); dg.addColorStop(1, g(0.55, 0));
+  c.fillStyle = dg; c.fillRect(PW - 360, PH - 300, 360, 300);
+}
+
+function drawStation(c) {
+  // roof mass
+  const roof = [[695, 305], [728, 252], [960, 232], [960, 305]];
+  fillPoly(c, roof, 0.22, 1);
+  hatchPoly(c, roof, { spacing: 5, a: 0.30, angle: -0.75, cross: true });
+  inkPoly(c, roof, { w: 1.5, a: 0.85, close: true, jitter: 0.5 });
+  // roof edge highlight
+  inkPoly(c, [[728, 252], [960, 232]], { w: 1.0, a: 0.55, jitter: 0.3, col: g(0.52) });
+  // chimney
+  fillPoly(c, [[866, 238], [866, 192], [900, 190], [900, 236]], 0.26, 1);
+  hatchPoly(c, [[866, 238], [866, 192], [900, 190], [900, 236]], { spacing: 3.5, a: 0.35, angle: -0.8 });
+  inkPoly(c, [[866, 238], [866, 192], [900, 190], [900, 236]], { w: 1.1, a: 0.8, close: true, jitter: 0.4 });
+  fillPoly(c, [[862, 192], [904, 190], [904, 185], [862, 187]], 0.18, 1);
+
+  // wall
+  fillPoly(c, [[715, 300], [960, 300], [960, 568], [715, 568]], 0.86, 1);
+  const wg = c.createLinearGradient(715, 0, 960, 0);
+  wg.addColorStop(0, g(0.94, 0.34)); wg.addColorStop(0.7, g(0.86, 0.0)); wg.addColorStop(1, g(0.70, 0.15));
+  c.fillStyle = wg; c.fillRect(715, 300, 245, 268);
+  inkPoly(c, [[715, 300], [960, 300], [960, 568], [715, 568]], { w: 1.3, a: 0.75, close: true, jitter: 0.4 });
+  // stone courses
+  c.save();
+  for (let y = 316; y < 568; y += 19) {
+    c.strokeStyle = g(0.28, 0.13); c.lineWidth = 0.55;
+    c.beginPath(); c.moveTo(716, y); c.lineTo(960, y + 0.5); c.stroke();
+    const off = ((y / 19) | 0) % 2 ? 22 : 52;
+    for (let x = 735 + off; x < 960; x += 74) {
+      c.beginPath(); c.moveTo(x, y); c.lineTo(x, y + 19); c.stroke();
+    }
+  }
+  c.restore();
+
+  // shadow under the eaves, and a drainpipe at the corner
+  const es = c.createLinearGradient(0, 300, 0, 340);
+  es.addColorStop(0, g(0.32, 0.40)); es.addColorStop(1, g(0.32, 0));
+  c.fillStyle = es; c.fillRect(715, 300, 245, 40);
+  fillPoly(c, [[946, 300], [952, 300], [952, 568], [946, 568]], 0.26, 1);
+  inkPoly(c, [[946, 300], [952, 300], [952, 568], [946, 568]], { w: 0.8, a: 0.6, close: true, jitter: 0.25 });
+  inkPoly(c, [[949, 306], [949, 560]], { w: 0.4, a: 0.4, jitter: 0.15, col: g(0.62) });
+
+  // station notice board, pinned papers
+  const nb = [[746, 440], [816, 440], [816, 506], [746, 506]];
+  fillPoly(c, nb, 0.60, 1);
+  inkPoly(c, nb, { w: 1.1, a: 0.8, close: true, jitter: 0.3 });
+  const papers = [[752, 446, 24, 18], [780, 448, 28, 22], [754, 470, 30, 20], [788, 476, 20, 16]];
+  for (const [x, y, w, h] of papers) {
+    fillPoly(c, [[x, y], [x + w, y], [x + w, y + h], [x, y + h]], 0.94, 0.94);
+    inkPoly(c, [[x, y], [x + w, y], [x + w, y + h], [x, y + h]], { w: 0.4, a: 0.45, close: true, jitter: 0.2 });
+    for (let ly = y + 4; ly < y + h - 2; ly += 4) inkPoly(c, [[x + 3, ly], [x + w - 3, ly]], { w: 0.25, a: 0.35, jitter: 0.1, col: g(0.2) });
+  }
+
+  // window, with a pale interior wash
+  const win = [[752, 356], [815, 356], [815, 426], [752, 426]];
+  fillPoly(c, win, 0.13, 1);
+  c.save(); c.beginPath(); c.rect(752, 356, 63, 70); c.clip();
+  const wglow = c.createRadialGradient(790, 396, 2, 790, 396, 62);
+  wglow.addColorStop(0, g(0.94, 0.55)); wglow.addColorStop(0.55, g(0.60, 0.20)); wglow.addColorStop(1, g(0.10, 0));
+  c.fillStyle = wglow; c.fillRect(752, 356, 63, 70);
+  c.restore();
+  inkPoly(c, win, { w: 1.1, a: 0.85, close: true, jitter: 0.35 });
+  inkPoly(c, [[783, 356], [783, 426]], { w: 0.8, a: 0.75, jitter: 0.2, col: g(0.82) });
+  inkPoly(c, [[752, 391], [815, 391]], { w: 0.8, a: 0.75, jitter: 0.2, col: g(0.82) });
+  // sill
+  fillPoly(c, [[746, 426], [821, 426], [821, 432], [746, 432]], 0.78, 1);
+  inkPoly(c, [[746, 426], [821, 426], [821, 432], [746, 432]], { w: 0.9, a: 0.7, close: true, jitter: 0.3 });
+
+  // door
+  fillPoly(c, [[873, 430], [937, 430], [937, 568], [873, 568]], 0.12, 1);
+  hatchPoly(c, [[873, 430], [937, 430], [937, 568], [873, 568]], { spacing: 4, a: 0.22, angle: -0.6 });
+  inkPoly(c, [[873, 430], [937, 430], [937, 568], [873, 568]], { w: 1.2, a: 0.85, close: true, jitter: 0.35 });
+  fillPoly(c, [[868, 424], [942, 424], [942, 431], [868, 431]], 0.78, 1);
+  inkPoly(c, [[868, 424], [942, 424], [942, 431], [868, 431]], { w: 0.9, a: 0.7, close: true, jitter: 0.25 });
+  // transom over the door
+  fillPoly(c, [[879, 432], [931, 432], [931, 448], [879, 448]], 0.62, 0.9);
+  inkPoly(c, [[879, 432], [931, 432], [931, 448], [879, 448]], { w: 0.7, a: 0.7, close: true, jitter: 0.25 });
+  // door handles
+  c.fillStyle = g(0.82, 0.9); c.beginPath(); c.arc(929, 502, 1.8, 0, 6.2832); c.fill();
+
+  // station name board
+  const board = [[744, 314], [860, 314], [860, 344], [744, 344]];
+  fillPoly(c, board, 0.10, 1);
+  inkPoly(c, board, { w: 1.3, a: 0.9, close: true, jitter: 0.3, col: g(0.75) });
+  const tw = textWidth(c, "MARDEN", 12, 3.2);
+  spaced(c, "MARDEN", 802 - tw / 2, 335, 12, 3.2, { color: g(0.94), alpha: 0.94, weight: 400 });
+  // a smaller line beneath
+  c.save(); c.strokeStyle = g(0.8, 0.5); c.lineWidth = 0.5;
+  c.beginPath(); c.moveTo(766, 339); c.lineTo(838, 339); c.stroke(); c.restore();
+
+  // clock over the door, stopped at the missed train
+  const cx = 916, cy = 382, r = 21;
+  fillPoly(c, circlePts(cx, cy, r + 3, 40), 0.16, 1);
+  fillPoly(c, circlePts(cx, cy, r, 40), 0.90, 1);
+  inkPoly(c, circlePts(cx, cy, r + 3, 48), { w: 1.3, a: 0.9, close: true, jitter: 0.3 });
+  inkPoly(c, circlePts(cx, cy, r, 48), { w: 0.7, a: 0.7, close: true, jitter: 0.25 });
+  c.save(); c.strokeStyle = g(0.18, 0.85); c.lineWidth = 0.7;
+  for (let i = 0; i < 12; i++) {
+    const a = (i / 12) * Math.PI * 2;
+    const r0 = i % 3 === 0 ? 14 : 16.5, r1 = 18.5;
+    c.beginPath(); c.moveTo(cx + Math.cos(a) * r0, cy + Math.sin(a) * r0); c.lineTo(cx + Math.cos(a) * r1, cy + Math.sin(a) * r1); c.stroke();
+  }
+  // hands: 6:05
+  c.strokeStyle = g(0.10, 0.95); c.lineWidth = 1.7; c.lineCap = "round";
+  c.beginPath(); c.moveTo(cx, cy); c.lineTo(cx + Math.cos(-Math.PI / 2 + 1.005) * 12, cy + Math.sin(-Math.PI / 2 + 1.005) * 12); c.stroke();
+  c.lineWidth = 1.1; c.beginPath(); c.moveTo(cx, cy); c.lineTo(cx + Math.cos(-Math.PI / 2 + 3.20) * 9, cy + Math.sin(-Math.PI / 2 + 3.20) * 9); c.stroke();
+  c.fillStyle = g(0.1); c.beginPath(); c.arc(cx, cy, 1.6, 0, 6.2832); c.fill();
+  c.restore();
+}
+
+function drawBench(c) {
+  const x0 = 516, x1 = 624;
+  // legs
+  fillPoly(c, [[x0 + 8, 548], [x0 + 14, 548], [x0 + 13, 572], [x0 + 7, 572]], 0.16, 1);
+  fillPoly(c, [[x1 - 14, 548], [x1 - 8, 548], [x1 - 7, 572], [x1 - 13, 572]], 0.16, 1);
+  // back slats
+  for (let i = 0; i < 3; i++) {
+    const y = 500 + i * 9;
+    fillPoly(c, [[x0, y], [x1, y - 3], [x1, y + 2], [x0, y + 5]], 0.22, 1);
+    inkPoly(c, [[x0, y], [x1, y - 3], [x1, y + 2], [x0, y + 5]], { w: 0.7, a: 0.65, close: true, jitter: 0.4 });
+  }
+  // seat
+  fillPoly(c, [[x0, 536], [x1, 532], [x1, 542], [x0, 548]], 0.26, 1);
+  hatchPoly(c, [[x0, 536], [x1, 532], [x1, 542], [x0, 548]], { spacing: 3.5, a: 0.2, angle: -0.5 });
+  inkPoly(c, [[x0, 536], [x1, 532], [x1, 542], [x0, 548]], { w: 1.0, a: 0.8, close: true, jitter: 0.35 });
+  // armrests
+  inkPoly(c, [[x0, 536], [x0, 522], [x0 + 5, 522]], { w: 1.6, a: 0.8, jitter: 0.25 });
+  inkPoly(c, [[x1, 532], [x1, 520], [x1 - 5, 520]], { w: 1.6, a: 0.8, jitter: 0.25 });
+}
+
+function drawTrunk(c) {
+  // Her luggage, set down in front of the bench: the only thing she kept hold of.
+  const x0 = 558, x1 = 626, y0 = 558, y1 = 594;
+  const body = [[x0, y0 + 5], [x1, y0 + 2], [x1, y1], [x0, y1]];
+  fillPoly(c, body, 0.20, 1);
+  hatchPoly(c, body, { spacing: 3.8, a: 0.32, angle: -0.7, cross: true });
+  fillPoly(c, [[x0, y0 + 5], [x1, y0 + 2], [x1, y0 - 2], [x0, y0]], 0.27, 1);
+  inkPoly(c, body, { w: 1.1, a: 0.9, close: true, jitter: 0.4 });
+  // straps and a pale label
+  inkPoly(c, [[x0 + 20, y0 - 1], [x0 + 20, y1 - 1]], { w: 1.8, a: 0.75, jitter: 0.2, col: g(0.55) });
+  inkPoly(c, [[x1 - 22, y0 - 2], [x1 - 22, y1 - 1]], { w: 1.8, a: 0.75, jitter: 0.2, col: g(0.55) });
+  fillPoly(c, [[x0 + 30, y0 + 16], [x0 + 52, y0 + 14], [x0 + 52, y0 + 26], [x0 + 30, y0 + 28]], 0.80, 0.92);
+  inkPoly(c, [[x0 + 30, y0 + 16], [x0 + 52, y0 + 14], [x0 + 52, y0 + 26], [x0 + 30, y0 + 28]], { w: 0.5, a: 0.6, close: true, jitter: 0.2 });
+  c.save(); c.strokeStyle = g(0.2, 0.5); c.lineWidth = 0.35;
+  for (let i = 0; i < 3; i++) { c.beginPath(); c.moveTo(x0 + 33, y0 + 19 + i * 3); c.lineTo(x0 + 48, y0 + 18 + i * 3); c.stroke(); }
+  c.restore();
+  // handle
+  c.save(); c.strokeStyle = g(0.10, 0.8); c.lineWidth = 1.2;
+  c.beginPath(); c.arc((x0 + x1) / 2, y0 + 2, 9, Math.PI, 0); c.stroke(); c.restore();
+}
+
+function drawLamp(c) {
+  const x = 718;
+  fillPoly(c, [[x - 10, 588], [x + 10, 588], [x + 7, 566], [x - 7, 566]], 0.14, 1);
+  inkPoly(c, [[x - 10, 588], [x + 10, 588], [x + 7, 566], [x - 7, 566]], { w: 0.9, a: 0.75, close: true, jitter: 0.3 });
+  inkPoly(c, [[x, 566], [x, 306]], { w: 2.2, a: 0.85, jitter: 0.3, col: g(0.13) });
+  inkPoly(c, [[x + 1.1, 566], [x + 1.1, 306]], { w: 0.6, a: 0.5, jitter: 0.2, col: g(0.55) });
+  // little ladder rungs
+  c.save(); c.strokeStyle = g(0.10, 0.55); c.lineWidth = 0.55;
+  for (let y = 340; y < 550; y += 18) { c.beginPath(); c.moveTo(x - 3, y); c.lineTo(x + 3, y); c.stroke(); }
+  c.restore();
+  // lantern
+  const lamp = [[x - 13, 300], [x + 13, 300], [x + 9, 278], [x - 9, 278]];
+  fillPoly(c, lamp, 0.88, 1);
+  c.save(); c.beginPath(); pathOf(c, lamp); c.clip();
+  const lg = c.createRadialGradient(x, 292, 1, x, 292, 26);
+  lg.addColorStop(0, g(0.98, 0.95)); lg.addColorStop(0.5, g(0.85, 0.55)); lg.addColorStop(1, g(0.5, 0.05));
+  c.fillStyle = lg; c.fillRect(x - 20, 270, 40, 40);
+  c.restore();
+  inkPoly(c, lamp, { w: 1.2, a: 0.9, close: true, jitter: 0.25 });
+  inkPoly(c, [[x, 278], [x, 300]], { w: 0.7, a: 0.6, jitter: 0.2 });
+  inkPoly(c, [[x - 11, 289], [x + 11, 289]], { w: 0.7, a: 0.6, jitter: 0.2 });
+  fillPoly(c, [[x - 15, 278], [x + 15, 278], [x + 9, 269], [x - 9, 269]], 0.13, 1);
+  inkPoly(c, [[x - 15, 278], [x + 15, 278], [x + 9, 269], [x - 9, 269]], { w: 1.0, a: 0.8, close: true, jitter: 0.3 });
+  c.fillStyle = g(0.1, 0.9); c.beginPath(); c.arc(x, 266, 2.2, 0, 6.2832); c.fill();
+  softGlow(c, x, 290, 60, "rgba(250,244,222,ALPHA)", 0.20, "screen");
+}
+
+function drawSignal(c) {
+  const x = 444;
+  // concrete footing
+  fillPoly(c, [[x - 12, 556], [x + 12, 556], [x + 9, 544], [x - 9, 544]], 0.30, 1);
+  inkPoly(c, [[x - 12, 556], [x + 12, 556], [x + 9, 544], [x - 9, 544]], { w: 0.8, a: 0.7, close: true, jitter: 0.3 });
+  inkPoly(c, [[x, 544], [x, 326]], { w: 2.4, a: 0.9, jitter: 0.3, col: g(0.11) });
+  inkPoly(c, [[x + 1.2, 544], [x + 1.2, 326]], { w: 0.6, a: 0.5, jitter: 0.2, col: g(0.62) });
+  c.save(); c.strokeStyle = g(0.08, 0.55); c.lineWidth = 0.5;
+  for (let y = 350; y < 530; y += 16) { c.beginPath(); c.moveTo(x - 3, y); c.lineTo(x + 3, y); c.stroke(); }
+  c.restore();
+  // semaphore arm, horizontal: danger
+  fillPoly(c, [[x - 26, 346], [x - 2, 346], [x - 2, 355], [x - 24, 357]], 0.13, 1);
+  inkPoly(c, [[x - 26, 346], [x - 2, 346], [x - 2, 355], [x - 24, 357]], { w: 1.1, a: 0.9, close: true, jitter: 0.3 });
+  // pale stripe on the arm
+  inkPoly(c, [[x - 20, 350], [x - 8, 350]], { w: 2.0, a: 0.55, jitter: 0.15, col: g(0.85) });
+  // lamp: a round red spectacle in a dark iron case
+  fillPoly(c, circlePts(x, 377, 8.5, 26), 0.10, 1);
+  inkPoly(c, circlePts(x, 377, 8.5, 30), { w: 1.1, a: 0.9, close: true, jitter: 0.2 });
+  fillPoly(c, circlePts(x, 377, 5.2, 22), 0.96, 1);
+  c.strokeStyle = g(0.12, 0.9); c.lineWidth = 0.8; c.beginPath(); c.arc(x, 377, 5.2, 0, 6.2832); c.stroke();
+  softGlow(c, x, 377, 26, "rgba(252,246,226,ALPHA)", 0.24, "screen");
+  // finial
+  c.fillStyle = g(0.12, 0.9); c.beginPath(); c.arc(x, 322, 2.0, 0, 6.2832); c.fill();
+}
+
+function drawTrain(c) {
+  // The train has gone. Ground line and roof line converge on the vanishing
+  // point, so the carriages step back instead of sitting in a row.
+  const vpX = 360, vpY = 402;
+  const xAt = (t) => t * 348;
+  const ground = (t) => 508 - t * 100;
+  const roof = (t) => 390 + t * 10;
+  const lerp = (a, b, u) => a + (b - a) * u;
+
+  // far rail under the train
+  inkPoly(c, [[0, 522], [vpX, vpY + 8]], { w: 1.0, a: 0.35, jitter: 0.3, col: g(0.20) });
+  inkPoly(c, [[0, 528], [vpX, vpY + 9]], { w: 0.5, a: 0.25, jitter: 0.2, col: g(0.65) });
+
+  const cars = [[0, 0.33, 3], [0.35, 0.61, 3], [0.63, 0.82, 2]];
+  for (let ci = 0; ci < cars.length; ci++) {
+    const [t0, t1, nwin] = cars[ci];
+    const x0 = xAt(t0), x1 = xAt(t1);
+    const g0 = ground(t0), g1 = ground(t1);
+    const r0 = roof(t0), r1 = roof(t1);
+    const b0 = g0 - (10 - 3 * t0), b1 = g1 - (10 - 3 * t1);
+    const body = [[x0, r0 + 4], [x1, r1 + 4], [x1, b1], [x0, b0]];
+    fillPoly(c, body, 0.21, 1);
+    hatchPoly(c, body, { spacing: 3.4 + ci * 0.55, a: 0.36, angle: -0.72 });
+    // roof strip, pale along the top edge
+    fillPoly(c, [[x0, r0 - (3 - t0 * 2)], [x1, r1 - (3 - t1 * 2)], [x1, r1 + 4], [x0, r0 + 4]], 0.33, 1);
+    inkPoly(c, [[x0, r0 - (3 - t0 * 2)], [x1, r1 - (3 - t1 * 2)]], { w: 1.0, a: 0.7, jitter: 0.25, col: g(0.68) });
+    // waist band
+    inkPoly(c, [[x0, lerp(r0, b0, 0.60)], [x1, lerp(r1, b1, 0.60)]], { w: 0.55, a: 0.45, jitter: 0.2, col: g(0.52) });
+    // windows with mullions and a pale interior
+    const gap = (x1 - x0) / nwin;
+    for (let i = 0; i < nwin; i++) {
+      const wx0 = x0 + gap * (i + 0.20), wx1 = x0 + gap * (i + 0.70);
+      const top0 = lerp(r0, b0, 0.24), top1 = lerp(r1, b1, 0.24);
+      const bot0 = lerp(r0, b0, 0.54), bot1 = lerp(r1, b1, 0.54);
+      fillPoly(c, [[wx0, top0], [wx1, top1], [wx1, bot1], [wx0, bot0]], 0.70, 0.92);
+      fillPoly(c, [[wx0, top0], [wx1, top1], [wx1, lerp(top1, bot1, 0.28)], [wx0, lerp(top0, bot0, 0.28)]], 0.50, 0.55);
+      if (nwin > 1) inkPoly(c, [[(wx0 + wx1) / 2, (top0 + top1) / 2], [(wx0 + wx1) / 2, (bot0 + bot1) / 2]], { w: 0.4, a: 0.5, jitter: 0.15 });
+      inkPoly(c, [[wx0, top0], [wx1, top1], [wx1, bot1], [wx0, bot0]], { w: 0.55, a: 0.8, close: true, jitter: 0.2 });
+    }
+    // body contour and panel / door lines
+    inkPoly(c, body, { w: 1.15, a: 0.9, close: true, jitter: 0.45, seed: 2 + ci * 3 });
+    inkPoly(c, [[x0 + (x1 - x0) * 0.06, r0 + 5], [x0 + (x1 - x0) * 0.06, b0 - 1]], { w: 0.6, a: 0.6, jitter: 0.25 });
+    if (ci < 2) inkPoly(c, [[x1 - 2, r1 + 6], [x1 - 2, b1 - 2]], { w: 0.7, a: 0.65, jitter: 0.2 });
+    // underframe and wheels
+    fillPoly(c, [[x0, b0], [x1, b1], [x1, b1 + 3.5], [x0, b0 + 3.5]], 0.10, 1);
+    const wr = 11 - ci * 2.2;
+    for (let i = 0; i < (ci < 2 ? 2 : 1); i++) {
+      const wx = lerp(x0, x1, ci < 2 ? 0.28 + i * 0.44 : 0.5);
+      const wy = lerp(b0, b1, 0.5) + 6;
+      fillPoly(c, circlePts(wx, wy, wr, 22), 0.10, 1);
+      inkPoly(c, circlePts(wx, wy, wr, 22), { w: 0.7, a: 0.8, close: true, jitter: 0.2 });
+      inkPoly(c, circlePts(wx, wy, wr * 0.35, 14), { w: 0.45, a: 0.5, close: true, jitter: 0.1, col: g(0.55) });
+    }
+    // coupling
+    if (ci < cars.length - 1) inkPoly(c, [[x1, lerp(r1, b1, 0.68)], [x1 + 3, lerp(r1, b1, 0.68)]], { w: 1.2, a: 0.7, jitter: 0.2 });
+    // light catching the nearest carriage's fittings
+    if (ci === 0) {
+      inkPoly(c, [[x0, r0 + 5], [x0, b0 - 1]], { w: 0.9, a: 0.45, jitter: 0.2, col: g(0.62) });
+      const bx = x0 + 18, by = b0 - 6;
+      inkPoly(c, circlePts(bx, by, 4.5, 18), { w: 0.6, a: 0.6, close: true, jitter: 0.15, col: g(0.58) });
+    }
+  }
+
+  // engine at the far end: cab, boiler, chimney, dome
+  const e0 = 0.83, e1 = 0.99;
+  const x0 = xAt(e0), x1 = xAt(e1), g0 = ground(e0), g1 = ground(e1), r0 = roof(e0), r1 = roof(e1);
+  // cab, taller than the boiler, at the rear of the engine
+  fillPoly(c, [[x0 - 3, r0 - 10], [x0 + 12, r0 - 7], [x0 + 12, g0 - 3], [x0 - 3, g0 - 3]], 0.17, 1);
+  inkPoly(c, [[x0 - 3, r0 - 10], [x0 + 12, r0 - 7], [x0 + 12, g0 - 3], [x0 - 3, g0 - 3]], { w: 0.8, a: 0.8, close: true, jitter: 0.25 });
+  // boiler
+  fillPoly(c, [[x0 + 10, r0 - 1], [x1 - 6, r1 - 1], [x1 - 6, g1 - 4], [x0 + 10, g0 - 4]], 0.18, 1);
+  hatchPoly(c, [[x0 + 10, r0 - 1], [x1 - 6, r1 - 1], [x1 - 6, g1 - 4], [x0 + 10, g0 - 4]], { spacing: 3, a: 0.30, angle: -0.6 });
+  inkPoly(c, [[x0 + 10, r0 - 1], [x1 - 6, r1 - 1], [x1 - 6, g1 - 4], [x0 + 10, g0 - 4]], { w: 0.8, a: 0.82, close: true, jitter: 0.25 });
+  // chimney
+  fillPoly(c, [[x1 - 12, r1 - 16], [x1 - 6, r1 - 16], [x1 - 6, r1 + 1], [x1 - 12, r1 + 1]], 0.14, 1);
+  inkPoly(c, [[x1 - 12, r1 - 16], [x1 - 6, r1 - 16], [x1 - 6, r1 + 1], [x1 - 12, r1 + 1]], { w: 0.8, a: 0.85, close: true, jitter: 0.2 });
+  // steam dome
+  fillPoly(c, blobPts(x0 + 24, r0 - 4, 5, 0.1, 12, 3), 0.16, 1);
+  inkPoly(c, blobPts(x0 + 24, r0 - 4, 5, 0.1, 12, 3), { w: 0.6, a: 0.75, close: true, jitter: 0.15 });
+  // wheels
+  for (const wx of [x0 + 8, x0 + 24, x1 - 12]) {
+    const wy = lerp(g0, g1, (wx - x0) / (x1 - x0)) - 3;
+    fillPoly(c, circlePts(wx, wy, 5.5, 14), 0.09, 1);
+    inkPoly(c, circlePts(wx, wy, 5.5, 14), { w: 0.6, a: 0.8, close: true, jitter: 0.15 });
+  }
+  softGlow(c, x1 - 9, r1 - 17, 22, "rgba(250,248,236,ALPHA)", 0.30, "screen");
+
+  // steam, the only thing still moving in the frame
+  const plume = [[341, 386], [325, 366], [300, 344], [265, 322], [220, 302], [170, 286], [115, 274], [55, 266], [6, 262]];
+  // a grey body first: white steam on a white sky is invisible without it
+  c.save();
+  for (let i = 0; i < plume.length; i++) {
+    const [x, y] = plume[i], r = 30 + i * 8;
+    const sg = c.createRadialGradient(x + 5, y + 7, 0, x + 5, y + 7, r);
+    sg.addColorStop(0, g(0.66, 0.32)); sg.addColorStop(0.55, g(0.73, 0.18)); sg.addColorStop(1, g(0.80, 0));
+    c.fillStyle = sg; c.beginPath(); c.arc(x + 5, y + 7, r, 0, 6.2832); c.fill();
+  }
+  c.restore();
+  // the lit crown
+  c.save();
+  for (let i = 0; i < plume.length; i++) {
+    const [x, y] = plume[i], r = 23 + i * 6.5;
+    const sg = c.createRadialGradient(x - 2, y - 5, 0, x - 2, y - 5, r);
+    sg.addColorStop(0, g(0.99, 0.78)); sg.addColorStop(0.42, g(0.96, 0.44)); sg.addColorStop(0.78, g(0.91, 0.14)); sg.addColorStop(1, g(0.87, 0));
+    c.fillStyle = sg; c.beginPath(); c.arc(x - 2, y - 5, r, 0, 6.2832); c.fill();
+  }
+  c.restore();
+  // undercut hatching, so the plume has a shadow side
+  const under = [[0, 310], [60, 300], [130, 306], [200, 320], [260, 340], [305, 360], [340, 382], [330, 396], [288, 374], [242, 354], [188, 334], [128, 318], [58, 314], [0, 330]];
+  fillPoly(c, under, 0.72, 0.07);
+  hatchPoly(c, under, { spacing: 4.5, a: 0.16, angle: 0.30 });
+  // steam contours: the plume has to read against a pale sky
+  inkPoly(c, [[0, 302], [70, 292], [140, 298], [200, 310], [255, 330], [300, 350], [332, 372]], { w: 1.0, a: 0.44, jitter: 1.4, seed: 7 });
+  inkPoly(c, [[0, 272], [78, 260], [160, 266], [225, 284], [280, 306], [320, 330]], { w: 0.9, a: 0.36, jitter: 1.2, seed: 9 });
+  inkPoly(c, [[30, 242], [110, 236], [180, 246], [240, 266]], { w: 0.75, a: 0.28, jitter: 1.0, seed: 11 });
+  inkPoly(c, [[60, 318], [130, 312], [190, 322], [245, 340]], { w: 0.7, a: 0.28, jitter: 1.1, seed: 13 });
+  softGlow(c, 336, 384, 24, "rgba(255,252,240,ALPHA)", 0.45, "screen");
+  // a few steam flecks
+  c.save(); c.fillStyle = g(0.97, 0.55);
+  const sr = mulberry32(71);
+  for (let i = 0; i < 110; i++) {
+    const x = sr() * 350, y = 240 + sr() * 140;
+    c.beginPath(); c.arc(x, y, 0.5 + sr() * 2.4, 0, 6.2832); c.fill();
+  }
+  c.restore();
+}
+
+function drawWoman(c) {
+  // The body does the acting: leaning after the train, hatbox in hand.
+  const foot = 548;
+  c.save(); c.translate(12, 0);
+  // shadow, thrown to the right by the low light
+  fillPoly(c, [[650, foot], [684, foot], [766, foot + 34], [716, foot + 36]], 0.52, 0.5);
+  hatchPoly(c, [[650, foot], [684, foot], [766, foot + 34], [716, foot + 36]], { spacing: 4.5, a: 0.14, angle: -0.4 });
+
+  // legs and shoes
+  fillPoly(c, [[656, 510], [664, 510], [662, 544], [654, 546]], 0.13, 1);
+  fillPoly(c, [[669, 508], [677, 508], [681, 544], [672, 546]], 0.13, 1);
+  fillPoly(c, [[650, 544], [663, 544], [663, 550], [649, 550]], 0.09, 1);
+  fillPoly(c, [[672, 544], [684, 544], [686, 550], [671, 550]], 0.09, 1);
+  // coat: a narrow dark silhouette, leaning left
+  const coat = [[654, 447], [671, 440], [681, 452], [678, 486], [685, 544], [654, 544], [649, 500], [645, 470]];
+  fillPoly(c, coat, 0.17, 1);
+  hatchPoly(c, coat, { spacing: 3.6, a: 0.42, angle: -0.75, cross: true });
+  inkPoly(c, coat, { w: 1.25, a: 0.9, close: true, jitter: 0.5, seed: 2 });
+  // coat highlights: one pale edge on the lit side
+  inkPoly(c, [[654, 447], [650, 476], [653, 512], [655, 542]], { w: 0.8, a: 0.5, jitter: 0.3, col: g(0.78) });
+  // pale collar and scarf end: the only white on her
+  fillPoly(c, [[659, 446], [666, 449], [673, 444], [668, 452], [661, 452]], 0.78, 0.95);
+  inkPoly(c, [[659, 446], [666, 449], [673, 444]], { w: 0.5, a: 0.55, jitter: 0.2 });
+  const scarf = [[658, 449], [649, 452], [643, 463], [647, 466], [654, 457], [661, 453]];
+  fillPoly(c, scarf, 0.72, 0.85);
+  inkPoly(c, scarf, { w: 0.55, a: 0.6, close: true, jitter: 0.3 });
+  // arm down to the hatbox
+  const arm = [[657, 456], [651, 490], [646, 510], [652, 513], [659, 494], [664, 466]];
+  fillPoly(c, arm, 0.12, 1);
+  inkPoly(c, arm, { w: 0.8, a: 0.7, close: true, jitter: 0.35 });
+  // belt
+  inkPoly(c, [[650, 486], [679, 482]], { w: 1.3, a: 0.75, jitter: 0.2 });
+  c.fillStyle = g(0.6, 0.7); c.beginPath(); c.arc(675, 483, 1.4, 0, 6.2832); c.fill();
+
+  // cuff at the wrist
+  fillPoly(c, [[643, 508], [652, 511], [651, 517], [642, 514]], 0.74, 0.9);
+  // hatbox
+  const bx = 643, by = 520;
+  fillPoly(c, circlePts(bx, by, 10, 24), 0.20, 1);
+  c.save(); c.beginPath(); c.arc(bx, by, 10, 0, 6.2832); c.clip();
+  c.strokeStyle = g(0.60, 0.55); c.lineWidth = 1.1;
+  c.beginPath(); c.moveTo(bx - 10, by - 2.5); c.lineTo(bx + 10, by - 2.5); c.stroke();
+  c.restore();
+  inkPoly(c, circlePts(bx, by, 10, 24), { w: 0.9, a: 0.85, close: true, jitter: 0.2 });
+  // handle
+  c.save(); c.strokeStyle = g(0.12, 0.85); c.lineWidth = 1.0;
+  c.beginPath(); c.arc(bx, by - 10, 4.5, Math.PI, 0); c.stroke(); c.restore();
+
+  // neck and head, in profile, facing left
+  fillPoly(c, [[661, 436], [670, 436], [670, 448], [660, 448]], 0.62, 1);
+  const head = [[654, 424], [658, 415], [668, 414], [674, 421], [674, 432], [668, 439], [658, 439], [653, 432]];
+  fillPoly(c, head, 0.84, 1);
+  inkPoly(c, head, { w: 0.9, a: 0.8, close: true, jitter: 0.3 });
+  // profile: nose and chin
+  inkPoly(c, [[654, 424], [651, 428], [654, 432], [653, 435]], { w: 0.8, a: 0.65, jitter: 0.15 });
+  // hair at the nape
+  fillPoly(c, [[668, 419], [674, 423], [675, 436], [669, 434]], 0.12, 1);
+  // cloche hat: a soft bell, close to the head
+  const hat = [[652, 421], [655, 411], [664, 407], [672, 410], [674, 418], [670, 422], [658, 422]];
+  fillPoly(c, hat, 0.09, 1);
+  hatchPoly(c, hat, { spacing: 3, a: 0.35, angle: -0.6 });
+  inkPoly(c, hat, { w: 1.0, a: 0.9, close: true, jitter: 0.3 });
+  // hat band
+  inkPoly(c, [[654, 418], [672, 416]], { w: 1.4, a: 0.5, jitter: 0.15, col: g(0.48) });
+  // eye and mouth: two marks at this scale
+  c.save(); c.strokeStyle = g(0.10, 0.9); c.lineWidth = 0.9; c.lineCap = "round";
+  c.beginPath(); c.moveTo(658, 430); c.lineTo(661, 430); c.stroke();
+  c.strokeStyle = g(0.35, 0.7); c.lineWidth = 0.7;
+  c.beginPath(); c.moveTo(656, 436); c.lineTo(659, 436); c.stroke();
+  c.restore();
+  c.restore();
+}
+
+function drawForeground(c) {
+  // A dark weedy bank at the bottom-left, cropped, to put the platform back in depth.
+  const bank = [[0, 720], [0, 648], [28, 660], [60, 674], [98, 692], [138, 712], [162, 720]];
+  fillPoly(c, bank, 0.18, 1);
+  hatchPoly(c, bank, { spacing: 4, a: 0.32, angle: -0.8, cross: true });
+  inkPoly(c, bank, { w: 1.2, a: 0.8, close: false, jitter: 0.7 });
+  c.save(); c.strokeStyle = g(0.12, 0.75); c.lineWidth = 0.7; c.lineCap = "round";
+  const wr = mulberry32(55);
+  for (let i = 0; i < 34; i++) {
+    const x = 2 + wr() * 150, y = 716 - wr() * 48;
+    const h = 6 + wr() * 22, lean = (wr() - 0.5) * 8;
+    c.beginPath(); c.moveTo(x, y); c.quadraticCurveTo(x + lean * 0.4, y - h * 0.6, x + lean, y - h); c.stroke();
+  }
+  c.restore();
+}
+
+function drawShadows(c) {
+  // The low light comes from the left, so everything throws itself to the right.
+  fillPoly(c, [[715, 568], [960, 568], [960, 620], [700, 720], [640, 720]], 0.58, 0.26);
+  hatchPoly(c, [[715, 568], [960, 568], [960, 620], [700, 720], [640, 720]], { spacing: 5, a: 0.10, angle: 0.3 });
+  fillPoly(c, [[516, 548], [628, 548], [692, 590], [666, 598]], 0.50, 0.26);
+  hatchPoly(c, [[516, 548], [628, 548], [692, 590], [666, 598]], { spacing: 4.5, a: 0.10, angle: 0.2 });
+  fillPoly(c, [[710, 588], [726, 588], [784, 720], [748, 720]], 0.48, 0.20);
+}
+
+drawSky(pc);
+drawDistance(pc);
+drawTrack(pc);
+drawPlatform(pc);
+drawShadows(pc);
+drawStation(pc);
+drawBench(pc);
+drawTrunk(pc);
+drawLamp(pc);
+drawSignal(pc);
+drawTrain(pc);
+drawWoman(pc);
+drawForeground(pc);
+
+// Fine stipple in the deepest darks: the burin never leaves a flat field.
+(function stipple() {
+  const sr = mulberry32(88);
+  pc.save(); pc.fillStyle = g(0.04, 0.25);
+  const areas = [
+    [0, 356, 150, 470, 110], [152, 368, 236, 454, 50], [236, 380, 306, 442, 30],
+    [645, 440, 686, 548, 40], [548, 500, 654, 548, 40], [715, 300, 960, 305, 20],
+    [695, 252, 960, 305, 60], [0, 648, 162, 720, 50],
+  ];
+  for (const [x0, y0, x1, y1, n] of areas) {
+    for (let i = 0; i < n; i++) {
+      pc.fillRect(x0 + sr() * (x1 - x0), y0 + sr() * (y1 - y0), 0.6 + sr() * 0.9, 0.6 + sr() * 0.9);
+    }
+  }
+  pc.restore();
+})();
+
+// ===========================================================================
+// Print pass: silver stock, sepia, S-curve, uneven density, halation, grain.
+// One colour survives: the signal lens, applied through a separate mask.
+// ===========================================================================
+function downscale(src, w, h) {
+  const out = document.createElement("canvas");
+  out.width = w; out.height = h;
+  const c = out.getContext("2d");
+  c.imageSmoothingEnabled = true; c.imageSmoothingQuality = "high";
+  c.drawImage(src, 0, 0, w, h);
+  return out;
+}
+
+function printPass(srcCanvas) {
+  const out = downscale(srcCanvas, PW, PH);
+  const c = out.getContext("2d");
+  const img = c.getImageData(0, 0, PW, PH);
+  const d = img.data;
+
+  // low-res luminance for halation
+  const bw = Math.ceil(PW / 4), bh = Math.ceil(PH / 4);
+  const bl = new Float32Array(bw * bh), b2 = new Float32Array(bw * bh);
+  for (let y = 0; y < bh; y++) {
+    for (let x = 0; x < bw; x++) {
+      const sx = Math.min(PW - 1, x * 4 + 1), sy = Math.min(PH - 1, y * 4 + 1);
+      const i = (sy * PW + sx) * 4;
+      bl[y * bw + x] = (0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2]) / 255;
+    }
+  }
+  const blur = (a, b) => {
+    for (let y = 0; y < bh; y++) for (let x = 0; x < bw; x++) {
+      let s = 0, n = 0;
+      for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) {
+        const xx = x + dx, yy = y + dy;
+        if (xx < 0 || yy < 0 || xx >= bw || yy >= bh) continue;
+        s += a[yy * bw + xx]; n++;
+      }
+      b[y * bw + x] = s / n;
+    }
+  };
+  blur(bl, b2); blur(b2, bl); // two passes, then bl is the blurred map
+
+  const hash = (x, y) => {
+    let n = (x * 374761393 + y * 668265263) | 0;
+    n = Math.imul(n ^ (n >>> 13), 1274126177);
+    return ((n ^ (n >>> 16)) >>> 0) / 4294967296;
+  };
+  const vnoise = (x, y) => {
+    const xi = Math.floor(x), yi = Math.floor(y), xf = x - xi, yf = y - yi;
+    const u = xf * xf * (3 - 2 * xf), v = yf * yf * (3 - 2 * yf);
+    const a = hash(xi, yi), b = hash(xi + 1, yi), c = hash(xi, yi + 1), e = hash(xi + 1, yi + 1);
+    return (a + (b - a) * u) * (1 - v) + (c + (e - c) * u) * v;
+  };
+  const TINT = 0.28;
+
+  for (let y = 0; y < PH; y++) {
+    for (let x = 0; x < PW; x++) {
+      const i = (y * PW + x) * 4;
+      let lum = (0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2]) / 255;
+
+      // uneven coating density
+      const uneven = (vnoise(x * 0.006 + 3.1, y * 0.004 + 8.2) - 0.5) * 0.10
+                   + (vnoise(x * 0.021 + 1.7, y * 0.017 + 4.4) - 0.5) * 0.035;
+      lum = clamp01(lum + uneven);
+
+      // halation, only where the blurred highlight is already bright
+      const bx0 = Math.min(bw - 1, (x / 4) | 0), by0 = Math.min(bh - 1, (y / 4) | 0);
+      const halo = Math.max(0, bl[by0 * bw + bx0] - 0.58);
+      lum = clamp01(lum + halo * 0.42);
+
+      // density: print black 0.055, white 0.93; gentle S-curve
+      let v = 0.055 + lum * (0.93 - 0.055);
+      v = clamp01(0.5 + (v - 0.5) * 1.15);
+      v = clamp01(v + 0.050 * Math.sin(v * Math.PI * 2));
+
+      // vignette on the print
+      const nx = (x - PW / 2) / (PW * 0.60), ny = (y - PH / 2) / (PH * 0.66);
+      const rad = Math.min(1, Math.hypot(nx, ny));
+      v *= 1 - 0.34 * Math.pow(rad, 2.3);
+
+      // brown burn creeping from the edges, heavier at the bottom
+      const ex = Math.min(x, PW - x) / 70, ey = Math.min(y, PH - y) / 70;
+      const edge = Math.max(0, 1 - Math.min(ex, ey));
+      const burn = Math.pow(edge, 2.2) * (0.55 + 0.45 * (y / PH));
+      v *= 1 - burn * 0.38;
+
+      // two-octave silver grain
+      const g1 = hash(x | 0, y | 0) - 0.5;
+      const g2 = hash((x * 0.5) | 0, (y * 0.5) | 0) - 0.5;
+      v += g1 * 0.034 + g2 * 0.026;
+
+      // the plate's 45-degree hatching, only in the deepest washes
+      const dark = clamp01((0.24 - v) / 0.24);
+      if (dark > 0) {
+        const h1 = Math.sin((x + y) * 1.45);
+        const h2 = Math.sin((x - y) * 1.45);
+        v *= 1 - dark * (0.060 * (h1 > 0 ? 1 : 0) + (v < 0.16 ? 0.040 * (h2 > 0 ? 1 : 0) : 0));
+      }
+
+      // exposed exposure band (uneven projector light)
+      const band = Math.exp(-Math.pow((y - PH * 0.34) / (PH * 0.09), 2));
+      v *= 1 - band * 0.030;
+
+      v = clamp01(v);
+      // silver with a little sepia; burn pushes the edge warmer
+      let r = v * (1 + 0.13 * TINT) + burn * 0.085;
+      let gg = v * (1 - 0.015 * TINT) + burn * 0.042;
+      let b = v * (1 - 0.40 * TINT) + burn * 0.012;
+      // keep the stock slightly cool in the silver highlights
+      r -= (1 - v) * 0.006; b += (1 - v) * 0.008;
+      d[i] = clamp01(r) * 255; d[i + 1] = clamp01(gg) * 255; d[i + 2] = clamp01(b) * 255;
+    }
+  }
+  c.putImageData(img, 0, 0);
+
+  // The one colour: the signal lens and its halo keep their hue through the print.
+  const red = document.createElement("canvas");
+  red.width = PW; red.height = PH;
+  const rc = red.getContext("2d");
+  const rg = rc.createRadialGradient(444, 377, 0, 444, 377, 22);
+  rg.addColorStop(0, "rgba(208,56,40,0.95)");
+  rg.addColorStop(0.22, "rgba(200,52,36,0.70)");
+  rg.addColorStop(0.58, "rgba(170,44,30,0.24)");
+  rg.addColorStop(1, "rgba(150,40,30,0)");
+  rc.fillStyle = rg; rc.beginPath(); rc.arc(444, 377, 22, 0, 6.2832); rc.fill();
+  rc.fillStyle = "rgba(206,52,36,1)"; rc.beginPath(); rc.arc(444, 377, 5.2, 0, 6.2832); rc.fill();
+  c.save(); c.globalCompositeOperation = "color"; c.globalAlpha = 0.92; c.drawImage(red, 0, 0); c.restore();
+  c.save(); c.globalCompositeOperation = "screen"; c.globalAlpha = 0.85;
+  c.fillStyle = "rgba(255,236,206,0.55)"; c.beginPath(); c.arc(444, 377, 2.0, 0, 6.2832); c.fill(); c.restore();
+
+  // --- print damage -------------------------------------------------------
+  const dr = mulberry32(404);
+  // vertical scratches: white is scraped emulsion, dark is dirt on the negative
+  const scratch = (x, col, alpha, seed, bias) => {
+    const rr = mulberry32(seed);
+    c.save(); c.strokeStyle = col; c.lineWidth = 0.7 + rr() * 1.0; c.lineCap = "round";
+    let y = 0;
+    while (y < PH) {
+      const len = 12 + rr() * 80;
+      const jx = x + Math.sin(y * 0.03 + seed) * 2.2 + (rr() - 0.5) * 1.6;
+      if (bias === 0 || rr() > 0.28) {
+        c.globalAlpha = alpha * (0.35 + rr() * 0.65);
+        c.beginPath(); c.moveTo(jx, y); c.lineTo(jx + (rr() - 0.5) * 1.2, y + len); c.stroke();
+      }
+      y += len + rr() * 30;
+    }
+    c.restore();
+  };
+  scratch(352, "rgba(238,232,214,1)", 0.46, 13, 0);
+  scratch(512, "rgba(238,232,214,1)", 0.22, 19, 0);
+  scratch(718, "rgba(238,232,214,1)", 0.36, 27, 0);
+  scratch(886, "rgba(24,18,12,1)", 0.32, 51, 0);
+
+  // dust
+  for (let i = 0; i < 190; i++) {
+    const x = dr() * PW, y = dr() * PH;
+    const edge = Math.min(x, PW - x, y, PH - y) < 60;
+    const r = 0.3 + dr() * (edge ? 1.5 : 0.95);
+    const dark = dr() < 0.55;
+    c.fillStyle = dark ? `rgba(22,16,10,${0.14 + dr() * 0.32})` : `rgba(242,235,216,${0.10 + dr() * 0.30})`;
+    c.beginPath(); c.arc(x, y, r, 0, 6.2832); c.fill();
+  }
+  // a hair in the gate
+  c.save(); c.strokeStyle = "rgba(28,21,14,0.38)"; c.lineWidth = 0.85; c.lineCap = "round";
+  c.beginPath(); c.moveTo(842, -4);
+  c.bezierCurveTo(858, 26, 830, 46, 852, 64);
+  c.bezierCurveTo(868, 78, 858, 90, 846, 96); c.stroke(); c.restore();
+  // one soft blotch at the edge
+  softGlow(c, 110, 610, 58, "rgba(60,34,18,ALPHA)", 0.16);
+  softGlow(c, 900, 96, 46, "rgba(70,40,20,ALPHA)", 0.10);
+  return out;
+}
+
+const printFlat = printPass(printSrc);
+
+// ===========================================================================
+// The picture house: black walls, oxblood velvet, a gate, screen spill.
+// ===========================================================================
+const theatreSrc = document.createElement("canvas");
+theatreSrc.width = W * S; theatreSrc.height = H * S;
+const tc = theatreSrc.getContext("2d");
+tc.scale(S, S);
+
+function drawTheatre(c) {
+  c.fillStyle = "#060403"; c.fillRect(0, 0, W, H);
+  // wall: a faint vertical weave, almost black
+  c.save();
+  for (let x = 0; x < W; x += 3) {
+    c.strokeStyle = `rgba(60,42,32,${0.02 + rnd() * 0.03})`;
+    c.lineWidth = 1;
+    c.beginPath(); c.moveTo(x, 0); c.lineTo(x, H); c.stroke();
+  }
+  c.restore();
+  // screen spill behind the gate
+  c.save(); c.globalCompositeOperation = "screen";
+  const sg = c.createRadialGradient(640, 360, 280, 640, 360, 720);
+  sg.addColorStop(0, "rgba(205,200,180,0.14)");
+  sg.addColorStop(0.5, "rgba(160,154,136,0.055)");
+  sg.addColorStop(1, "rgba(80,76,66,0)");
+  c.fillStyle = sg; c.fillRect(0, 0, W, H);
+  c.restore();
+}
+
+function drawCurtainPanel(c, o) {
+  const { x0, x1, inner, dir, phase } = o;
+  // wavy inner edge
+  const edge = [];
+  for (let y = 0; y <= H; y += 5) {
+    const wob = Math.sin(y * 0.013 + phase) * 3.0 + Math.sin(y * 0.0042 + phase * 2.3) * 1.6;
+    edge.push([inner + dir * wob, y]);
+  }
+  c.save();
+  const outer = dir < 0 ? x0 : x1;
+  c.beginPath();
+  c.moveTo(outer, 0);
+  c.lineTo(outer, H);
+  for (let i = edge.length - 1; i >= 0; i--) c.lineTo(edge[i][0], edge[i][1]);
+  c.closePath(); c.clip();
+
+  c.fillStyle = "#050302"; c.fillRect(x0, 0, x1 - x0, H);
+  // vertical velvet: each strip is a fold seen edge-on
+  for (let x = x0; x < x1; x += 1.5) {
+    const u = (x - x0) / (x1 - x0);
+    const f = 0.5 + 0.5 * Math.sin(u * 31 + phase * 4) * (0.55 + 0.45 * Math.sin(u * 9.5 + phase));
+    const crest = Math.pow(Math.max(0, f), 3) * 0.048;
+    const base = 0.032 + 0.135 * f + crest;
+    const d = Math.abs(x - inner);
+    const spill = Math.exp(-(d * d) / (2 * 54 * 54)) * 0.145;
+    const R = (base * 1.00 + spill * 0.92) * 255;
+    const G = (base * 0.36 + spill * 0.95) * 255;
+    const B = (base * 0.29 + spill * 0.98) * 255;
+    c.fillStyle = `rgb(${R | 0},${G | 0},${B | 0})`;
+    c.fillRect(x, 0, 1.6, H);
+  }
+  // top/bottom falloff
+  const vg = c.createLinearGradient(0, 0, 0, H);
+  vg.addColorStop(0, "rgba(0,0,0,0.55)");
+  vg.addColorStop(0.16, "rgba(0,0,0,0.08)");
+  vg.addColorStop(0.78, "rgba(0,0,0,0.02)");
+  vg.addColorStop(1, "rgba(0,0,0,0.46)");
+  c.fillStyle = vg; c.fillRect(x0, 0, x1 - x0, H);
+  // a few trough lines and pile texture
+  c.save();
+  for (let k = 0; k < 7; k++) {
+    const x = x0 + (x1 - x0) * ((k + 0.4) / 7);
+    c.strokeStyle = `rgba(0,0,0,${0.16 + rnd() * 0.12})`;
+    c.lineWidth = 1.1;
+    c.beginPath();
+    for (let y = 0; y <= H; y += 14) {
+      const xx = x + Math.sin(y * 0.012 + k) * 2.2;
+      if (y === 0) c.moveTo(xx, y); else c.lineTo(xx, y);
+    }
+    c.stroke();
+  }
+  c.strokeStyle = "rgba(255,205,195,0.022)"; c.lineWidth = 0.6;
+  for (let i = 0; i < 160; i++) {
+    const x = x0 + rnd() * (x1 - x0), y = rnd() * H, h = 8 + rnd() * 30;
+    c.beginPath(); c.moveTo(x, y); c.lineTo(x + (rnd() - 0.5) * 2, y + h); c.stroke();
+  }
+  c.restore();
+
+  // inner edge: a thin bright pile, then a dark seam
+  c.save();
+  c.strokeStyle = "rgba(220,214,196,0.45)"; c.lineWidth = 1.5;
+  c.beginPath(); c.moveTo(edge[0][0], 0);
+  for (let i = 1; i < edge.length; i++) c.lineTo(edge[i][0], edge[i][1]);
+  c.stroke();
+  c.strokeStyle = "rgba(0,0,0,0.55)"; c.lineWidth = 1.0;
+  c.beginPath(); c.moveTo(edge[0][0] + dir * 1.8, 0);
+  for (let i = 1; i < edge.length; i++) c.lineTo(edge[i][0] + dir * 1.8, edge[i][1]);
+  c.stroke();
+  c.restore();
+  c.restore();
+
+  // a warm footlight from below
+  c.save(); c.globalCompositeOperation = "screen";
+  const fg = c.createRadialGradient(inner, H + 30, 20, inner, H + 30, 260);
+  fg.addColorStop(0, "rgba(230,130,60,0.10)");
+  fg.addColorStop(0.55, "rgba(180,95,45,0.03)");
+  fg.addColorStop(1, "rgba(120,60,30,0)");
+  c.fillStyle = fg; c.fillRect(x0, 0, x1 - x0, H);
+  c.restore();
+}
+
+drawTheatre(tc);
+
+// ===========================================================================
+// Compose: theatre, print in the gate, gate, curtains, spill.
+// ===========================================================================
+const final = document.createElement("canvas");
+final.width = W; final.height = H;
+const fc = final.getContext("2d");
+
+const theatreFlat = downscale(theatreSrc, W, H);
+fc.drawImage(theatreFlat, 0, 0);
+
+// the print, with a small gate weave: slightly overscaled so it always fills
+fc.save();
+roundRectPath(fc, PRINT.x, PRINT.y, PRINT.w, PRINT.h, 17);
+fc.clip();
+fc.translate(PRINT.x + PRINT.w / 2 + 1.3, PRINT.y + PRINT.h / 2 - 0.9);
+fc.rotate(-0.0011);
+fc.scale(1.006, 1.006);
+fc.drawImage(printFlat, -PRINT.w / 2, -PRINT.h / 2);
+fc.restore();
+
+// the gate: a dark lip with a tarnished brass edge and a soft inner rim
+fc.save();
+roundRectPath(fc, PRINT.x, PRINT.y, PRINT.w, PRINT.h, 17);
+fc.strokeStyle = "#090706"; fc.lineWidth = 10; fc.stroke();
+fc.strokeStyle = "rgba(150,124,78,0.34)"; fc.lineWidth = 1.0; fc.stroke();
+roundRectPath(fc, PRINT.x + 5, PRINT.y + 5, PRINT.w - 10, PRINT.h - 10, 13);
+fc.strokeStyle = "rgba(0,0,0,0.55)"; fc.lineWidth = 2.0; fc.stroke();
+fc.restore();
+// inner curtain shadows falling on the print edge
+fc.save();
+let sh = fc.createLinearGradient(160, 0, 186, 0);
+sh.addColorStop(0, "rgba(0,0,0,0.34)"); sh.addColorStop(1, "rgba(0,0,0,0)");
+fc.fillStyle = sh; fc.fillRect(160, 0, 26, H);
+sh = fc.createLinearGradient(1120, 0, 1094, 0);
+sh.addColorStop(0, "rgba(0,0,0,0.34)"); sh.addColorStop(1, "rgba(0,0,0,0)");
+fc.fillStyle = sh; fc.fillRect(1094, 0, 26, H);
+fc.restore();
+
+// curtains in front of the gate lips, just clipping the projected picture
+drawCurtainPanel(fc, { x0: 0, x1: 186, inner: 172, dir: -1, phase: 0.8 });
+drawCurtainPanel(fc, { x0: 1094, x1: 1280, inner: 1108, dir: 1, phase: 2.4 });
+
+// screen spill on the curtain edges and the gate
+fc.save(); fc.globalCompositeOperation = "screen";
+let sp = fc.createLinearGradient(172, 0, 92, 0);
+sp.addColorStop(0, "rgba(228,223,205,0.34)"); sp.addColorStop(0.55, "rgba(200,195,178,0.10)"); sp.addColorStop(1, "rgba(160,155,140,0)");
+fc.fillStyle = sp; fc.fillRect(0, 0, 172, H);
+sp = fc.createLinearGradient(1108, 0, 1188, 0);
+sp.addColorStop(0, "rgba(228,223,205,0.34)"); sp.addColorStop(0.55, "rgba(200,195,178,0.10)"); sp.addColorStop(1, "rgba(160,155,140,0)");
+fc.fillStyle = sp; fc.fillRect(1108, 0, 172, H);
+// a little more spill on the gate lip top and bottom
+fc.strokeStyle = "rgba(225,220,200,0.20)"; fc.lineWidth = 1.2;
+roundRectPath(fc, PRINT.x - 6, PRINT.y - 6, PRINT.w + 12, PRINT.h + 12, 20); fc.stroke();
+fc.restore();
+
+// footlights: two warm breaths at the bottom of the curtains
+fc.save(); fc.globalCompositeOperation = "screen";
+const fl = fc.createRadialGradient(90, H + 40, 10, 90, H + 40, 220);
+fl.addColorStop(0, "rgba(240,150,70,0.12)"); fl.addColorStop(0.5, "rgba(200,110,50,0.035)"); fl.addColorStop(1, "rgba(120,60,25,0)");
+fc.fillStyle = fl; fc.fillRect(0, H - 300, 340, 300);
+const fr = fc.createRadialGradient(1190, H + 40, 10, 1190, H + 40, 220);
+fr.addColorStop(0, "rgba(240,150,70,0.12)"); fr.addColorStop(0.5, "rgba(200,110,50,0.035)"); fr.addColorStop(1, "rgba(120,60,25,0)");
+fc.fillStyle = fr; fc.fillRect(940, H - 300, 340, 300);
+fc.restore();
+
+// ===========================================================================
+// Put the finished 2D frame on a plane and shoot it with an orthographic camera.
+// ===========================================================================
+const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById("c"), antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1);
+renderer.setSize(W, H, false);
+renderer.shadowMap.enabled = false;
+renderer.toneMapping = THREE.NoToneMapping;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.setClearColor(0x050403, 1);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x050403);
+
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environmentIntensity = 0.35;
+
+const camera = new THREE.OrthographicCamera(-8, 8, 4.5, -4.5, 0.1, 100);
+camera.position.set(0, 0, 14);
+camera.lookAt(0, 0, 0);
+
+scene.add(new THREE.HemisphereLight(0xdce9ff, 0x0c1830, 0.35));
+const key = new THREE.DirectionalLight(0xf2f6ff, 1.1);
+key.position.set(-5.5, 6.0, 5.2);
+scene.add(key);
+
+const tex = new THREE.CanvasTexture(final);
+tex.colorSpace = THREE.SRGBColorSpace;
+tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+tex.minFilter = THREE.LinearMipmapLinearFilter;
+tex.magFilter = THREE.LinearFilter;
+const screen = new THREE.Mesh(
+  new THREE.PlaneGeometry(16, 9),
+  new THREE.MeshBasicMaterial({ map: tex, toneMapped: false })
+);
+scene.add(screen);
+
+function finish() {
+  renderer.render(scene, camera);
+  const url = renderer.domElement.toDataURL("image/png");
+  const div = document.createElement("div");
+  div.id = "frame";
+  div.textContent = url;
+  document.body.appendChild(div);
+
+  const gl = renderer.getContext();
+  const bw = gl.drawingBufferWidth, bh = gl.drawingBufferHeight;
+  const buf = new Uint8Array(bw * bh * 4);
+  gl.readPixels(0, 0, bw, bh, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+  let sum = 0, clip = 0, dark = 0;
+  for (let i = 0; i < buf.length; i += 4) {
+    const lum = (0.2126 * buf[i] + 0.7152 * buf[i + 1] + 0.0722 * buf[i + 2]) / 255;
+    sum += lum;
+    if (buf[i] > 250 && buf[i + 1] > 250 && buf[i + 2] > 250) clip += 1;
+    if (lum < 8 / 255) dark += 1;
+  }
+  const n = bw * bh;
+  document.title = `t=${t} mean:${(sum / n).toFixed(4)} clip:${(clip / n).toFixed(4)} dark:${(dark / n).toFixed(4)}`;
+}
+
+new GLTFLoader().load(set, (gltf) => {
+  const stage = gltf.scene;
+  // The stock sits behind the painted print; it is the physical substrate, not the image.
+  stage.position.set(0, 0, -0.6);
+  stage.traverse((o) => {
+    if (!o.isMesh) return;
+    o.castShadow = false; o.receiveShadow = false;
+    if (o.material) { o.material.envMapIntensity = 0.6; o.material.needsUpdate = true; }
+  });
+  scene.add(stage);
+  finish();
+}, undefined, (err) => {
+  document.title = "LOAD FAILED: " + err.message;
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${err.message}</pre>`);
+});
+</script></body></html>

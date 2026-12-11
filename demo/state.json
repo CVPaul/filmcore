@@ -1,14 +1,12 @@
 {
   "done": {
     "impasto": {
-      "status": "violations",
-      "taskId": "b9736f9d",
-      "costUsd": 2.1508072000000005,
-      "seconds": 406,
-      "violations": [
-        "thin-axis"
-      ],
-      "at": "2026-12-11T10:21:02.506Z"
+      "status": "ok",
+      "taskId": "afc57e69",
+      "costUsd": 2.1783352,
+      "seconds": 231,
+      "violations": [],
+      "at": "2026-12-11T11:58:55.134Z"
     },
     "whiteboard": {
       "status": "ok",
@@ -17,7 +15,119 @@
       "seconds": 421,
       "violations": [],
       "at": "2026-12-11T10:28:03.894Z"
+    },
+    "city-symphony": {
+      "status": "ok",
+      "taskId": "295839fb",
+      "costUsd": 1.6010984,
+      "seconds": 226,
+      "violations": [],
+      "at": "2026-12-11T10:32:49.075Z"
+    },
+    "watercolor": {
+      "status": "ok",
+      "taskId": "fa50f944",
+      "costUsd": 1.4503527999999997,
+      "seconds": 186,
+      "violations": [],
+      "at": "2026-12-11T11:53:25.518Z"
+    },
+    "chalkboard": {
+      "status": "ok",
+      "taskId": "daeef3de",
+      "costUsd": 2.0600192000000006,
+      "seconds": 301,
+      "violations": [],
+      "at": "2026-12-11T10:47:57.867Z"
+    },
+    "ukiyoe": {
+      "status": "ok",
+      "taskId": "57042127",
+      "costUsd": 3.2652864000000004,
+      "seconds": 401,
+      "violations": [],
+      "at": "2026-12-11T10:54:39.129Z"
+    },
+    "woodcut": {
+      "status": "ok",
+      "taskId": "b394c056",
+      "costUsd": 3.1529184,
+      "seconds": 492,
+      "violations": [],
+      "at": "2026-12-11T11:02:51.539Z"
+    },
+    "bauhaus-shapes": {
+      "status": "ok",
+      "taskId": "bb176c4e",
+      "costUsd": 1.1883224000000001,
+      "seconds": 201,
+      "violations": [],
+      "at": "2026-12-11T11:06:12.052Z"
+    },
+    "blueprint": {
+      "status": "ok",
+      "taskId": "769c2e02",
+      "costUsd": 3.322444,
+      "seconds": 336,
+      "violations": [],
+      "at": "2026-12-11T11:11:48.017Z"
+    },
+    "cel-anime-80s": {
+      "status": "ok",
+      "taskId": "26728958",
+      "costUsd": 5.6333408,
+      "seconds": 446,
+      "violations": [],
+      "at": "2026-12-11T11:19:14.201Z"
+    },
+    "pixel-rpg": {
+      "status": "ok",
+      "taskId": "f0c0ee43",
+      "costUsd": 2.6978072,
+      "seconds": 291,
+      "violations": [],
+      "at": "2026-12-11T11:24:05.061Z"
+    },
+    "silent-film": {
+      "status": "ok",
+      "taskId": "0170c39f",
+      "costUsd": 0.4626224,
+      "seconds": 95,
+      "violations": [],
+      "at": "2026-12-11T11:55:00.784Z"
+    },
+    "hologram-hud": {
+      "status": "ok",
+      "taskId": "7fb742ff",
+      "costUsd": 1.4991983999999996,
+      "seconds": 185,
+      "violations": [],
+      "at": "2026-12-11T11:37:17.620Z"
+    },
+    "neon-tubes": {
+      "status": "ok",
+      "taskId": "a16e5836",
+      "costUsd": 4.1016943999999995,
+      "seconds": 316,
+      "violations": [],
+      "at": "2026-12-11T11:42:33.626Z"
+    },
+    "lowpoly-island": {
+      "status": "ok",
+      "taskId": "9432951d",
+      "costUsd": 1.5834503999999996,
+      "seconds": 201,
+      "violations": [],
+      "at": "2026-12-11T11:45:54.246Z"
+    },
+    "microscope": {
+      "status": "ok",
+      "taskId": "967b0969",
+      "costUsd": 2.0159192,
+      "seconds": 251,
+      "violations": [],
+      "at": "2026-12-11T11:50:05.003Z"
     }
   },
-  "spent": 9.146321600000002
+  "spent": 45.35913119999999
 }

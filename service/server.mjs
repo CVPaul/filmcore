@@ -94,7 +94,11 @@ async function executeTask(task, presetId) {
   const { violations, ran } = await runChecks(await loadSkills(ROOT), kinds, ctx);
   record.checksRun = ran;
   record.violations = violations;
-  record.status = violations.length > 0 ? "violations" : (record.agentOk === false ? "agent-failed" : "ok");
+  // Judge the artifact, not the process. Two runs were marked failed after they had already
+  // produced a good frame; the only thing missing was the closing report.
+  const produced = (record.artifacts.frames ?? []).length > 0;
+  record.truncated = record.agentOk === false;
+  record.status = violations.length > 0 ? "violations" : produced ? "ok" : "error";
 
   for (const violation of violations) {
     await bumpSkill(ROOT, violation.skill, { addFired: 1 });

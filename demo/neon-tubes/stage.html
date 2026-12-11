@@ -1,0 +1,248 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>html,body{margin:0;background:#000;overflow:hidden}canvas{display:block}</style>
+<script type="importmap">
+{ "imports": {
+  "three": "/three/build/three.module.js",
+  "three/addons/": "/three/examples/jsm/"
+} }
+</script>
+</head>
+<body><canvas id="c"></canvas>
+<script type="module">
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+import { Reflector } from "three/addons/objects/Reflector.js";
+import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
+import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
+import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js";
+import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
+import { ShaderPass } from "three/addons/postprocessing/ShaderPass.js";
+
+const W = 1280, H = 720;
+window.addEventListener("error", (e) => {
+  document.title = "JS ERROR: " + (e.message || e.error);
+});
+const p = new URLSearchParams(location.search);
+const t = Number(p.get("t") || 0);
+const set = p.get("set") || "/film/sets/demo-neon-tubes.glb";
+
+const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById("c"), antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1);
+renderer.setSize(W, H, false);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.12;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x05070c);
+scene.fog = new THREE.FogExp2(0x05070c, 0.026);
+
+// Metal and glass need something to reflect. Low intensity: the tubes are the light.
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environmentIntensity = 0.22;
+
+// Low camera looking down the alley; the mascot sign is the brightest thing at
+// the right, the red sign answers from the left, blue and green recede.
+const camera = new THREE.PerspectiveCamera(40, W / H, 0.1, 120);
+camera.position.set(0.55, 1.42, 7.0);
+camera.lookAt(0.1, 3.35, -7.0);
+
+scene.add(new THREE.HemisphereLight(0x1b2436, 0x070609, 0.35));
+
+// Each sign is its own light source. No streetlamp: the signs do the work.
+const neonLights = [
+  [2.95, 4.15, -4.55, 0x1ff2d9, 16, 15],
+  [-2.90, 3.95, -8.60, 0xff5a24, 20, 16],
+  [2.85, 4.35, -15.40, 0x2f62ff, 24, 18],
+  [-3.00, 4.05, -22.60, 0x54ff8c, 24, 18],
+  [-3.8, 1.5, -5.6, 0xffa055, 3.0, 6],
+  [3.8, 1.5, -14.2, 0xffa055, 3.0, 6],
+  [1.15, 2.7, -30.16, 0xff9a50, 9, 10],
+];
+for (const [x, y, z, color, intensity, dist] of neonLights) {
+  const l = new THREE.PointLight(color, intensity, dist, 2);
+  l.position.set(x, y, z);
+  scene.add(l);
+}
+
+// --- wet street: a mirror at y=0, then asphalt laid over it with puddles cut out.
+const reflector = new Reflector(new THREE.PlaneGeometry(7.4, 50), {
+  clipBias: 0.003, textureWidth: W, textureHeight: H, color: 0x7d838c,
+});
+reflector.rotation.x = -Math.PI / 2;
+reflector.position.set(0, 0.001, -8);
+scene.add(reflector);
+
+function mulberry32(a) {
+  return function () {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    let r = Math.imul(a ^ (a >>> 15), 1 | a);
+    r = (r + Math.imul(r ^ (r >>> 7), 61 | r)) ^ r;
+    return ((r ^ (r >>> 14)) >>> 0) / 4294967296;
+  };
+}
+const GW = 1024, GH = 1024;
+const asphalt = document.createElement("canvas");
+asphalt.width = GW; asphalt.height = GH;
+const ac = asphalt.getContext("2d");
+ac.fillStyle = "#111319"; ac.fillRect(0, 0, GW, GH);
+const rnd = mulberry32(41);
+for (let i = 0; i < 26000; i++) {          // aggregate glints
+  const x = rnd() * GW, y = rnd() * GH, s = 0.5 + rnd() * 1.8;
+  const v = 24 + Math.floor(rnd() * 44);
+  ac.fillStyle = `rgba(${v},${v + 3},${v + 8},${0.25 + rnd() * 0.4})`;
+  ac.fillRect(x, y, s, s);
+}
+for (let i = 0; i < 90; i++) {             // wet streaks running with the street
+  const x = rnd() * GW, w = 4 + rnd() * 26;
+  const g = ac.createLinearGradient(x, 0, x + w, 0);
+  g.addColorStop(0, "rgba(60,66,78,0)");
+  g.addColorStop(0.5, `rgba(72,80,94,${0.06 + rnd() * 0.10})`);
+  g.addColorStop(1, "rgba(60,66,78,0)");
+  ac.fillStyle = g; ac.fillRect(x, 0, w, GH);
+}
+const puddles = [];
+for (let i = 0; i < 26; i++) {
+  puddles.push([rnd() * GW, rnd() * GH, 24 + rnd() * 78, 12 + rnd() * 36, rnd() * Math.PI]);
+}
+for (const [x, y, rx, ry, a] of puddles) {
+  ac.save(); ac.translate(x, y); ac.rotate(a);
+  const g = ac.createRadialGradient(0, 0, 0, 0, 0, rx);
+  g.addColorStop(0, "rgba(10,12,16,0.85)");
+  g.addColorStop(0.7, "rgba(12,14,18,0.55)");
+  g.addColorStop(1, "rgba(12,14,18,0)");
+  ac.fillStyle = g; ac.beginPath(); ac.ellipse(0, 0, rx, ry, 0, 0, 6.2832); ac.fill();
+  for (let k = 0; k < 3; k++) {            // rain rings
+    ac.strokeStyle = `rgba(120,150,170,${0.05 + rnd() * 0.06})`;
+    ac.lineWidth = 1.1;
+    ac.beginPath(); ac.ellipse(0, 0, rx * (0.3 + k * 0.22), ry * (0.3 + k * 0.22), 0, 0, 6.2832); ac.stroke();
+  }
+  ac.restore();
+}
+const asphaltTex = new THREE.CanvasTexture(asphalt);
+asphaltTex.colorSpace = THREE.SRGBColorSpace;
+
+const alphaC = document.createElement("canvas");
+alphaC.width = GW; alphaC.height = GH;
+const al = alphaC.getContext("2d");
+al.fillStyle = "rgb(232,232,232)"; al.fillRect(0, 0, GW, GH);
+for (let i = 0; i < 40; i++) {            // smeared wet bands: asphalt goes partly transparent
+  const x = rnd() * GW, w = 8 + rnd() * 40;
+  const g = al.createLinearGradient(x, 0, x + w, 0);
+  g.addColorStop(0, "rgba(90,90,90,0)");
+  g.addColorStop(0.5, `rgba(90,90,90,${0.25 + rnd() * 0.35})`);
+  g.addColorStop(1, "rgba(90,90,90,0)");
+  al.fillStyle = g; al.fillRect(x, 0, w, GH);
+}
+for (const [x, y, rx, ry, a] of puddles) {
+  al.save(); al.translate(x, y); al.rotate(a);
+  const g = al.createRadialGradient(0, 0, 0, 0, 0, rx);
+  g.addColorStop(0, "rgba(8,8,8,0.95)");
+  g.addColorStop(0.72, "rgba(8,8,8,0.82)");
+  g.addColorStop(1, "rgba(8,8,8,0)");
+  al.fillStyle = g; al.beginPath(); al.ellipse(0, 0, rx, ry, 0, 0, 6.2832); al.fill();
+  al.restore();
+}
+const alphaTex = new THREE.CanvasTexture(alphaC);
+
+const ground = new THREE.Mesh(
+  new THREE.PlaneGeometry(7.4, 50),
+  new THREE.MeshStandardMaterial({ map: asphaltTex, alphaMap: alphaTex, transparent: true, roughness: 0.30, metalness: 0.0, color: 0xffffff })
+);
+ground.rotation.x = -Math.PI / 2;
+ground.position.set(0, 0.006, -8);
+ground.receiveShadow = true;
+scene.add(ground);
+
+// --- post: HDR bloom for the gas cores, then fringe / vignette / grain.
+const composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(W, H, { type: THREE.HalfFloatType }));
+composer.addPass(new RenderPass(scene, camera));
+const bloom = new UnrealBloomPass(new THREE.Vector2(W, H), 0.95, 0.62, 0.55);
+composer.addPass(bloom);
+composer.addPass(new OutputPass());
+const finish = new ShaderPass({
+  uniforms: { tDiffuse: { value: null }, resolution: { value: new THREE.Vector2(W, H) } },
+  vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`,
+  fragmentShader: `
+    uniform sampler2D tDiffuse; uniform vec2 resolution; varying vec2 vUv;
+    float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1,311.7))) * 43758.5453); }
+    void main(){
+      vec2 d = vUv - 0.5;
+      float k = 0.0018;
+      vec3 col;
+      col.r = texture2D(tDiffuse, vUv + d * k).r;
+      col.g = texture2D(tDiffuse, vUv).g;
+      col.b = texture2D(tDiffuse, vUv - d * k).b;
+      float v = smoothstep(0.10, 0.72, dot(d, d) * 1.7);
+      col *= 1.0 - 0.58 * v;
+      float g = hash(floor(vUv * resolution) + 11.0) - 0.5;
+      col += g * 0.022;
+      gl_FragColor = vec4(col, 1.0);
+    }`,
+});
+composer.addPass(finish);
+
+new GLTFLoader().load(set, (gltf) => {
+  const stage = gltf.scene;
+  stage.traverse((o) => {
+    if (!o.isMesh) return;
+    o.castShadow = true;
+    o.receiveShadow = true;
+    if (!o.material) return;
+    o.material.envMapIntensity = 0.5;
+    if (o.material.name === "plaster" && !o.material.userData.brick) {
+      // No texture assets: joints and brick tone come from world position.
+      const m = o.material;
+      m.userData.brick = true;
+      m.onBeforeCompile = (sh) => {
+        const V_HEAD = "#include <common>\nvarying vec3 vWPos;";
+        const V_BEGIN = "#include <begin_vertex>\nvWPos = (modelMatrix * vec4(position, 1.0)).xyz;";
+        const F_HEAD = "#include <common>\nvarying vec3 vWPos;\nfloat bh(vec2 p){ return fract(sin(dot(p, vec2(127.1,311.7))) * 43758.5453); }";
+        sh.vertexShader = sh.vertexShader
+          .replace("#include <common>", V_HEAD)
+          .replace("#include <begin_vertex>", V_BEGIN);
+        sh.fragmentShader = sh.fragmentShader
+          .replace("#include <common>", F_HEAD)
+          .replace("#include <color_fragment>", `#include <color_fragment>
+            {
+              float course = floor(vWPos.z / 0.085);
+              float jointV = smoothstep(0.0, 0.10, fract(vWPos.z / 0.085));
+              float u = vWPos.y / 0.20 + 0.5 * mod(course, 2.0);
+              float jointU = smoothstep(0.0, 0.06, fract(u)) * smoothstep(1.0, 0.94, fract(u));
+              float brick = jointV * jointU;
+              float tone = 0.80 + 0.20 * bh(vec2(course, floor(u)));
+              float damp = 0.75 + 0.25 * smoothstep(0.0, 2.5, vWPos.z);
+              diffuseColor.rgb *= (0.40 + 0.60 * brick) * tone * damp;
+            }`);
+      };
+      m.customProgramCacheKey = () => "plaster-brick";
+    }
+  });
+  scene.add(stage);
+  composer.render();
+  const url = renderer.domElement.toDataURL("image/png");
+  const div = document.createElement("div");
+  div.id = "frame";
+  div.textContent = url;
+  document.body.appendChild(div);
+  const gl = renderer.getContext();
+  const bw = gl.drawingBufferWidth, bh = gl.drawingBufferHeight;
+  const buf = new Uint8Array(bw * bh * 4);
+  gl.readPixels(0, 0, bw, bh, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+  let sum = 0, clip = 0, dark = 0;
+  for (let i = 0; i < buf.length; i += 4) {
+    const lum = (0.2126 * buf[i] + 0.7152 * buf[i + 1] + 0.0722 * buf[i + 2]) / 255;
+    sum += lum;
+    if (buf[i] > 250 && buf[i + 1] > 250 && buf[i + 2] > 250) clip += 1;
+    if (lum < 8 / 255) dark += 1;
+  }
+  const n = bw * bh;
+  document.title = `t=${t} mean:${(sum / n).toFixed(4)} clip:${(clip / n).toFixed(4)} dark:${(dark / n).toFixed(4)}`;
+}, undefined, (err) => {
+  document.title = "LOAD FAILED: " + err.message;
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${err.message}</pre>`);
+});
+</script></body></html>

@@ -1,0 +1,9 @@
+# Watercolor studio, frame 0. The picture is a painted journal page: paper, washes,
+# flying-white bristle strokes, annotation. None of that is three-dimensional, so it
+# is drawn in web/stage.html on a 2D canvas and mapped onto an orthographic frame.
+# This pipe supplies the one true object under it: a single sheet of cotton paper.
+# Sculta is Z-up. A sheet standing upright faces +Y, so it is thin in y:
+# x = width, y = thickness, z = height. (Thin in z would lay it flat on the floor.)
+sheet = box(12.8, 0.03, 7.2) | mat("cotton", color=(0.952, 0.914, 0.838), metallic=0, roughness=0.97)
+# A second, slightly larger sheet behind it: the deckle shadow at the frame edge.
+backing = box(12.92, 0.02, 7.32) | move(0, -0.03, 0) | mat("backing", color=(0.86, 0.80, 0.70), metallic=0, roughness=0.98)

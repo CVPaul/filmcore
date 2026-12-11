@@ -1,0 +1,952 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>html,body{margin:0;background:#000;overflow:hidden}canvas{display:block}</style>
+<script type="importmap">
+{ "imports": {
+  "three": "/three/build/three.module.js",
+  "three/addons/": "/three/examples/jsm/"
+} }
+</script>
+</head>
+<body><canvas id="c"></canvas>
+<script type="module">
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+
+const W = 1280, H = 720;
+const p = new URLSearchParams(location.search);
+const t = Number(p.get("t") || 0);
+const set = p.get("set") || "/film/sets/hall.glb";
+
+window.addEventListener("error", (e) => {
+  document.title = "JS ERROR: " + (e.message || e.error);
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${e.message}</pre>`);
+});
+
+if (set.includes("ukiyoe")) {
+  // ==========================================================================
+  // Ukiyo-e, frame 0. A complete woodblock print: washi sheet, double ink border,
+  // flat pigment blocks printed slightly out of register, a sumi key block on top,
+  // bokashi sky, suyari-gasumi mist, cartouches and a carved red seal. The style is
+  // two-dimensional by nature, so the whole picture is drawn with Canvas 2D and
+  // carried into the film by an orthographic camera.
+  // ==========================================================================
+  const PX0 = 48, PY0 = 42, PX1 = 1232, PY1 = 678;   // the printed sheet
+  const R = {
+    paper: [239, 226, 198], paperDeep: [222, 205, 172], cream: [243, 232, 208],
+    sumi: [26, 24, 21], blueDeep: [18, 44, 70], prussian: [26, 64, 96],
+    blue: [52, 100, 132], bluePale: [140, 176, 190], indigo: [36, 48, 80],
+    green: [66, 90, 66], greenDeep: [38, 58, 44], greenPale: [130, 146, 116],
+    brown: [82, 56, 35], ochre: [184, 140, 72], beni: [176, 50, 38],
+  };
+  const rgba = (c, a) => `rgba(${c[0]},${c[1]},${c[2]},${a})`;
+  const mix = (a, b, u) => [a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u, a[2] + (b[2] - a[2]) * u];
+
+  // ---------------------------------------------------------------- determinism
+  let seed = 0x51f15e;
+  const rand = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
+  const rnd = (a, b) => a + (b - a) * rand();
+  function h2(x, y, s) { const n = Math.sin(x * 127.1 + y * 311.7 + s * 74.7) * 43758.5453123; return n - Math.floor(n); }
+  function vnoise(x, y, s) {
+    const xi = Math.floor(x), yi = Math.floor(y), xf = x - xi, yf = y - yi;
+    const u = xf * xf * (3 - 2 * xf), v = yf * yf * (3 - 2 * yf);
+    const a = h2(xi, yi, s), b = h2(xi + 1, yi, s), c = h2(xi, yi + 1, s), d = h2(xi + 1, yi + 1, s);
+    return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
+  }
+
+  // ---------------------------------------------------------------- canvases
+  const page = document.createElement("canvas");
+  page.width = W; page.height = H;
+  const ctx = page.getContext("2d");
+  const blocks = {};
+  for (const n of ["sky", "water", "pale", "green", "brown", "indigo", "red", "key"]) {
+    const cv = document.createElement("canvas");
+    cv.width = W; cv.height = H;
+    blocks[n] = { cv, g: cv.getContext("2d") };
+  }
+
+  // ---------------------------------------------------------------- geometry helpers
+  function resample(pts, step) {
+    if (pts.length < 2) return pts.slice();
+    const L = [0];
+    for (let i = 1; i < pts.length; i++) L.push(L[i - 1] + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]));
+    const total = L[L.length - 1];
+    if (total < 0.001) return pts.slice();
+    const n = Math.max(2, Math.ceil(total / step));
+    const out = []; let j = 0;
+    for (let k = 0; k <= n; k++) {
+      const s = total * k / n;
+      while (j < L.length - 2 && L[j + 1] < s) j++;
+      const den = Math.max(1e-9, L[j + 1] - L[j]);
+      const u = (s - L[j]) / den;
+      out.push([pts[j][0] + (pts[j + 1][0] - pts[j][0]) * u, pts[j][1] + (pts[j + 1][1] - pts[j][1]) * u]);
+    }
+    return out;
+  }
+  function edges(pts, w0, w1, seedv, taper) {
+    const P = resample(pts, 3), n = P.length;
+    const L = [0];
+    for (let i = 1; i < n; i++) L.push(L[i - 1] + Math.hypot(P[i][0] - P[i - 1][0], P[i][1] - P[i - 1][1]));
+    const total = Math.max(1, L[n - 1]);
+    const Lf = [], Rf = [];
+    for (let i = 0; i < n; i++) {
+      const a = P[Math.max(0, i - 1)], b = P[Math.min(n - 1, i + 1)];
+      let tx = b[0] - a[0], ty = b[1] - a[1];
+      const tl = Math.hypot(tx, ty) || 1; tx /= tl; ty /= tl;
+      const tt = L[i] / total;
+      let w = w0 + (w1 - w0) * tt;
+      w *= 1 + 0.32 * (vnoise(L[i] * 0.055, seedv * 3.1, 8.7) - 0.5) * 2;
+      const env = taper > 0 ? Math.min(1, tt / taper, (1 - tt) / taper) : 1;
+      const half = Math.max(0.2, w * 0.5 * env);
+      Lf.push([P[i][0] - ty * half, P[i][1] + tx * half]);
+      Rf.push([P[i][0] + ty * half, P[i][1] - tx * half]);
+    }
+    return { L: Lf, R: Rf };
+  }
+  function path(g, pts, closed = true) {
+    g.beginPath();
+    g.moveTo(pts[0][0], pts[0][1]);
+    for (let i = 1; i < pts.length; i++) g.lineTo(pts[i][0], pts[i][1]);
+    if (closed) g.closePath();
+  }
+  // A filled ribbon: variable width, low-frequency width jitter, tapered at the ends.
+  function ribbon(g, pts, w0, w1, color, alpha, seedv = 1, taper = 0.08) {
+    const E = edges(pts, w0, w1, seedv, taper);
+    const poly = E.L.concat(E.R.slice().reverse());
+    path(g, poly);
+    g.fillStyle = rgba(color, alpha);
+    g.fill();
+  }
+  function ribbonKey(g, pts, w0, w1, alpha, seedv = 1, taper = 0.08) {
+    const E = edges(pts, w0, w1, seedv, taper);
+    g.lineCap = "round"; g.lineJoin = "round";
+    g.strokeStyle = rgba(R.sumi, alpha); g.lineWidth = 1.7;
+    for (const side of [E.L, E.R]) {
+      g.beginPath();
+      for (let i = 0; i < side.length; i += 2) i === 0 ? g.moveTo(side[i][0], side[i][1]) : g.lineTo(side[i][0], side[i][1]);
+      g.stroke();
+    }
+  }
+  function fillPoly(g, pts, color, alpha) { path(g, pts); g.fillStyle = rgba(color, alpha); g.fill(); }
+  function outline(g, pts, w, alpha, rgb = R.sumi) {
+    path(g, pts); g.strokeStyle = rgba(rgb, alpha); g.lineWidth = w; g.lineJoin = "round"; g.lineCap = "round"; g.stroke();
+  }
+  function inkLine(g, pts, w, alpha, seedv = 1) {
+    const P = resample(pts, 4);
+    g.lineCap = "round"; g.lineJoin = "round";
+    g.strokeStyle = rgba(R.sumi, alpha); g.lineWidth = w * (0.8 + 0.4 * vnoise(seedv * 2.3, 1.1, 4.2));
+    g.beginPath();
+    for (let i = 0; i < P.length; i++) i === 0 ? g.moveTo(P[i][0], P[i][1]) : g.lineTo(P[i][0], P[i][1]);
+    g.stroke();
+  }
+
+  // ---------------------------------------------------------------- paper
+  function drawPaper() {
+    const img = ctx.createImageData(W, H), d = img.data;
+    const cx = W * 0.5, cy = H * 0.47;
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        const n = 0.62 * vnoise(x * 0.0045, y * 0.0045, 2.2) + 0.27 * vnoise(x * 0.016, y * 0.016, 7.4) + 0.11 * vnoise(x * 0.055, y * 0.055, 12.1);
+        const dx = (x - cx) / W, dy = (y - cy) / H;
+        let m = (1 + (n - 0.5) * 0.075) * (1 - dx * dx * 0.10 - dy * dy * 0.14);
+        m *= 1 + (rand() - 0.5) * 0.024;
+        const i = (y * W + x) * 4;
+        d[i] = Math.max(0, Math.min(250, R.paper[0] * m));
+        d[i + 1] = Math.max(0, Math.min(248, R.paper[1] * m));
+        d[i + 2] = Math.max(0, Math.min(240, R.paper[2] * m));
+        d[i + 3] = 255;
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+    // long washi fibres, some catching light, some darker
+    ctx.save();
+    for (let i = 0; i < 2800; i++) {
+      const x = rnd(0, W), y = rnd(0, H), len = rnd(5, 28), bend = rnd(-6, 6);
+      const dark = rand() < 0.55;
+      ctx.strokeStyle = dark ? `rgba(120,95,66,${rnd(0.015, 0.055)})` : `rgba(255,250,235,${rnd(0.025, 0.08)})`;
+      ctx.lineWidth = rnd(0.4, 1.1);
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.quadraticCurveTo(x + len * 0.5, y + bend, x + len, y + rnd(-2.5, 2.5));
+      ctx.stroke();
+    }
+    // a few foxing spots, very quiet
+    for (let i = 0; i < 6; i++) {
+      const x = rnd(60, W - 60), y = rnd(60, H - 60), r = rnd(1.5, 4.5);
+      const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+      g.addColorStop(0, "rgba(150,110,70,0.05)");
+      g.addColorStop(1, "rgba(150,110,70,0)");
+      ctx.fillStyle = g; ctx.beginPath(); ctx.arc(x, y, r, 0, 6.283); ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  // ---------------------------------------------------------------- sky: bokashi + rain
+  function drawSky() {
+    const { g } = blocks.sky;
+    const img = g.createImageData(W, H), d = img.data;
+    const ncol = new Float32Array(W), n2 = new Float32Array(W);
+    for (let x = 0; x < W; x++) { ncol[x] = vnoise(x * 0.004, 0.5, 4.1); n2[x] = vnoise(x * 0.016, 3.2, 8.8); }
+    const top = [22, 32, 46], mid = [24, 62, 100], pale = [140, 176, 194];
+    for (let y = PY0; y < 356; y++) {
+      for (let x = PX0 - 24; x < PX1 + 24; x++) {
+        const bot = 330 + (ncol[x] - 0.5) * 36 + (x > 860 ? (x - 860) * 0.035 : 0);
+        if (y > bot) continue;
+        const u = Math.max(0, (y - PY0) / (bot - PY0));
+        const c = u < 0.4 ? mix(top, mid, u / 0.4) : mix(mid, pale, (u - 0.4) / 0.6);
+        // hand-wiped bokashi: ink is dense at the top edge and thins to bare paper
+        const a = 0.99 * Math.pow(1 - u, 0.95) * (0.91 + 0.09 * n2[x]);
+        const i = (y * W + x) * 4;
+        d[i] = c[0]; d[i + 1] = c[1]; d[i + 2] = c[2]; d[i + 3] = a * 255;
+      }
+    }
+    g.putImageData(img, 0, 0);
+    // rain: two sets of fine straight lines at slightly different angles. Drawn in
+    // the sky block so the foreground pine covers them instead of floating above.
+    g.save();
+    g.beginPath(); g.rect(PX0 - 24, PY0 - 24, PX1 - PX0 + 48, 358 - PY0 + 24); g.clip();
+    for (let i = 0; i < 180; i++) {
+      const x = rnd(PX0 - 40, PX1 + 40), y = rnd(PY0 - 8, 342), L = rnd(12, 42), s = rnd(0.18, 0.34);
+      g.strokeStyle = rgba(R.sumi, rnd(0.10, 0.23)); g.lineWidth = rnd(0.6, 1.1);
+      g.beginPath(); g.moveTo(x, y); g.lineTo(x + L * s, y + L); g.stroke();
+    }
+    for (let i = 0; i < 95; i++) {
+      const x = rnd(PX0 - 40, PX1 + 40), y = rnd(PY0 - 8, 338), L = rnd(7, 24), s = rnd(-0.16, -0.04);
+      g.strokeStyle = rgba(R.sumi, rnd(0.07, 0.16)); g.lineWidth = rnd(0.5, 0.9);
+      g.beginPath(); g.moveTo(x, y); g.lineTo(x + L * s, y + L); g.stroke();
+    }
+    g.restore();
+  }
+
+  // ---------------------------------------------------------------- water: banded blues
+  function drawWater() {
+    const { g } = blocks.water;
+    const img = g.createImageData(W, H), d = img.data;
+    const bands = [
+      { y0: 338, y1: 376, c0: [140, 176, 190], c1: [190, 203, 204], a: 0.58, x0: PX0 - 20, x1: 930 },
+      { y0: 380, y1: 414, c0: [40, 86, 120], c1: [140, 176, 190], a: 0.85, x0: PX0 - 20, x1: PX1 + 20 },
+      { y0: 418, y1: 452, c0: [140, 176, 190], c1: [44, 90, 126], a: 0.62, x0: PX0 - 20, x1: PX1 + 20 },
+      { y0: 456, y1: 494, c0: [18, 46, 76], c1: [88, 132, 156], a: 0.90, x0: PX0 - 20, x1: PX1 + 20 },
+      { y0: 498, y1: 536, c0: [14, 38, 64], c1: [40, 88, 124], a: 0.94, x0: PX0 - 20, x1: PX1 + 20 },
+      { y0: 540, y1: 578, c0: [12, 32, 56], c1: [22, 54, 86], a: 0.95, x0: PX0 - 20, x1: PX1 + 20 },
+    ];
+    const colOff = new Float32Array(W), colN = new Float32Array(W);
+    for (let x = 0; x < W; x++) {
+      colOff[x] = (vnoise(x * 0.006, 3.3, 7.7) - 0.5) * 8;
+      colN[x] = vnoise(x * 0.013, 9.1, 5.4);
+    }
+    for (const b of bands) {
+      const span = b.y1 - b.y0;
+      for (let y = Math.floor(b.y0) - 12; y < b.y1 + 12; y++) {
+        for (let x = Math.max(0, b.x0); x < Math.min(W, b.x1); x++) {
+          const top = b.y0 + colOff[x], bot = b.y1 + colOff[x];
+          if (y < top || y >= bot) continue;
+          const u = (y - top) / span;
+          const c = mix(b.c0, b.c1, u);
+          let a = b.a * (0.42 + 0.58 * (1 - u));
+          a *= Math.min(1, (y - top) / 2.5);
+          const edgeFade = Math.min(1, (x - b.x0) / 90, (b.x1 - x) / 90);
+          a *= 0.86 + 0.14 * colN[x] * (0.4 + edgeFade);
+          const i = (y * W + x) * 4;
+          d[i] = c[0]; d[i + 1] = c[1]; d[i + 2] = c[2]; d[i + 3] = a * 255;
+        }
+      }
+    }
+    g.putImageData(img, 0, 0);
+    // foam and glints are paper: erase thin wandering lines out of the printed bands
+    g.save();
+    g.globalCompositeOperation = "destination-out";
+    for (let i = 0; i < 90; i++) {
+      const y = rnd(352, 572), x0 = rnd(PX0, PX1 - 60), len = rnd(24, 180);
+      g.strokeStyle = `rgba(0,0,0,${rnd(0.3, 0.8)})`; g.lineWidth = rnd(0.8, 3.4);
+      g.beginPath();
+      for (let x = x0; x <= x0 + len; x += 12) {
+        const yy = y + 2.2 * Math.sin(x * 0.05 + i) + 1.4 * (vnoise(x * 0.03, i * 1.7, 3.3) - 0.5);
+        x === x0 ? g.moveTo(x, yy) : g.lineTo(x, yy);
+      }
+      g.stroke();
+    }
+    // wake: the boat sits in a few wiped strokes of bare paper
+    for (let i = 0; i < 7; i++) {
+      const y = 506 + i * 5, x0 = 486 - rnd(0, 26), len = rnd(60, 150);
+      g.strokeStyle = `rgba(0,0,0,${rnd(0.3, 0.6)})`; g.lineWidth = rnd(1.0, 2.6);
+      g.beginPath();
+      for (let x = x0; x <= x0 + len; x += 10) {
+        const yy = y + 2 * Math.sin(x * 0.04 + i * 2);
+        x === x0 ? g.moveTo(x, yy) : g.lineTo(x, yy);
+      }
+      g.stroke();
+    }
+    g.restore();
+    // one dark reflection under the hull, printed on the water block
+    g.save();
+    g.globalAlpha = 0.20; g.fillStyle = rgba(R.blueDeep, 0.8);
+    g.beginPath(); g.ellipse(632, 520, 120, 8, 0, 0, 6.283); g.fill();
+    g.restore();
+  }
+
+  // ---------------------------------------------------------------- far hill
+  function drawHill() {
+    const { g } = blocks.pale;
+    const crest = (x) => 306 - 24 * Math.exp(-Math.pow((x - 360) / 250, 2)) + 9 * (vnoise(x * 0.006, 1.7, 6.4) - 0.5) + 4 * (vnoise(x * 0.021, 3.9, 9.3) - 0.5);
+    const pts = [];
+    for (let x = PX0 - 20; x <= 900; x += 8) pts.push([x, crest(x)]);
+    pts.push([900, 360], [PX0 - 20, 360]);
+    fillPoly(g, pts, [150, 176, 188], 0.90);
+    g.save(); path(g, pts); g.clip();
+    // distant hatching: parallel lines, low contrast; distance is pale, not detailed
+    g.strokeStyle = rgba([96, 126, 144], 0.30); g.lineWidth = 1;
+    for (let b = -260; b < 920; b += 15) {
+      g.beginPath(); g.moveTo(0, b); g.lineTo(W, b + 0.30 * W); g.stroke();
+    }
+    // a low tree line on the crest: scale only, almost the colour of the hill
+    g.strokeStyle = rgba([84, 112, 130], 0.5); g.lineWidth = 1;
+    for (let i = 0; i < 30; i++) {
+      const x = rnd(120, 820), y = crest(x) + 3;
+      g.beginPath(); g.moveTo(x, y); g.lineTo(x + rnd(-1.2, 1.2), y - rnd(3, 10)); g.stroke();
+    }
+    g.restore();
+    g.strokeStyle = rgba([96, 126, 144], 0.55); g.lineWidth = 1.5;
+    g.beginPath();
+    for (let x = PX0 - 20; x <= 900; x += 8) x === PX0 - 20 ? g.moveTo(x, crest(x)) : g.lineTo(x, crest(x));
+    g.stroke();
+    // both ends of the ridge dissolve into mist instead of ending on a vertical cut
+    g.save();
+    g.globalCompositeOperation = "destination-in";
+    const lg = g.createLinearGradient(PX0, 0, 940, 0);
+    lg.addColorStop(0, "rgba(0,0,0,0)");
+    lg.addColorStop(0.10, "rgba(0,0,0,1)");
+    lg.addColorStop(0.70, "rgba(0,0,0,1)");
+    lg.addColorStop(1, "rgba(0,0,0,0)");
+    g.fillStyle = lg; g.fillRect(0, 0, W, H);
+    g.restore();
+  }
+
+  // ---------------------------------------------------------------- far fields (right)
+  function drawFields() {
+    const { g } = blocks.green;
+    const fc = document.createElement("canvas");
+    fc.width = W; fc.height = H;
+    const fg = fc.getContext("2d");
+    const band = (pts, color, alpha) => {
+      fillPoly(fg, pts, color, alpha);
+      fg.save(); path(fg, pts); fg.clip();
+      fg.strokeStyle = rgba(R.greenDeep, 0.30); fg.lineWidth = 1.1;
+      for (let b = -140; b < 1100; b += 15) {
+        fg.beginPath(); fg.moveTo(0, b); fg.lineTo(W, b - 0.33 * W); fg.stroke();
+      }
+      // parallel cross rows: never converging, so the field stays flat
+      fg.strokeStyle = rgba([186, 196, 162], 0.20); fg.lineWidth = 1;
+      for (let b = 60; b < 900; b += 34) {
+        fg.beginPath(); fg.moveTo(0, b); fg.lineTo(W, b - 0.33 * W); fg.stroke();
+      }
+      fg.restore();
+      // top edge stays crisp: one darker contour per terrace
+      fg.strokeStyle = rgba(R.greenDeep, 0.5); fg.lineWidth = 1.2;
+      fg.beginPath(); fg.moveTo(pts[0][0], pts[0][1]);
+      for (let i = 1; i < 4; i++) fg.lineTo(pts[i][0], pts[i][1]);
+      fg.stroke();
+    };
+    band([[858, 328], [1234, 318], [1234, 344], [858, 350]], R.greenPale, 0.64);
+    band([[878, 352], [1234, 342], [1234, 370], [878, 374]], R.green, 0.60);
+    band([[900, 378], [1234, 368], [1234, 396], [900, 398]], R.greenDeep, 0.54);
+    // the terraces dissolve into mist at their near end, not on a ruler cut
+    fg.globalCompositeOperation = "destination-in";
+    const lg = fg.createLinearGradient(790, 0, 940, 0);
+    lg.addColorStop(0, "rgba(0,0,0,0)");
+    lg.addColorStop(0.55, "rgba(0,0,0,1)");
+    lg.addColorStop(1, "rgba(0,0,0,1)");
+    fg.fillStyle = lg; fg.fillRect(0, 0, W, H);
+    g.drawImage(fc, 0, 0);
+  }
+
+  // ---------------------------------------------------------------- pines, cropped foreground
+  function padPath(g, cx, cy, w, h) {
+    g.beginPath();
+    g.moveTo(cx - w / 2 + 8, cy - h / 2);
+    g.lineTo(cx + w / 2 - 8, cy - h / 2);
+    g.quadraticCurveTo(cx + w / 2, cy - h / 2, cx + w / 2 - 4, cy - h * 0.1);
+    g.quadraticCurveTo(cx + w * 0.2, cy + h / 2, cx, cy + h / 2);
+    g.quadraticCurveTo(cx - w * 0.2, cy + h / 2, cx - w / 2 + 4, cy - h * 0.1);
+    g.quadraticCurveTo(cx - w / 2, cy - h / 2, cx - w / 2 + 8, cy - h / 2);
+    g.closePath();
+  }
+  function pinePad(cx, cy, w, h) {
+    const { g } = blocks.green, kg = blocks.key.g;
+    padPath(g, cx, cy, w, h);
+    g.fillStyle = rgba(R.green, 0.97); g.fill();
+    // flat-topped needle pad: needles fan downward from the branch side and break
+    // the silhouette, the way a printed pine cluster frays at the edge
+    for (let i = 0; i < 210; i++) {
+      const t = rnd(-0.5, 0.5);
+      const px = cx + t * w * 0.92 + rnd(-4, 4);
+      const py = cy - h * 0.36 + rnd(-4, h * 0.30);
+      const a = Math.PI * rnd(0.10, 0.90);
+      const L = rnd(6, 23) * (0.55 + 0.45 * Math.min(1, Math.abs(t) * 2.2));
+      g.strokeStyle = rgba(rand() < 0.58 ? [110, 132, 92] : [36, 50, 36], rnd(0.35, 0.8));
+      g.lineWidth = rnd(0.55, 1.15);
+      g.beginPath(); g.moveTo(px, py); g.lineTo(px + Math.cos(a) * L, py + Math.sin(a) * L); g.stroke();
+    }
+    // a few sprays hanging below the pad
+    for (let i = 0; i < 18; i++) {
+      const px = cx + rnd(-w * 0.42, w * 0.42), py = cy + h * 0.34;
+      g.strokeStyle = rgba([80, 100, 70], rnd(0.3, 0.55)); g.lineWidth = rnd(0.5, 0.9);
+      g.beginPath(); g.moveTo(px, py); g.lineTo(px + rnd(-7, 7), py + rnd(4, 16)); g.stroke();
+    }
+    padPath(kg, cx, cy, w, h);
+    kg.strokeStyle = rgba(R.sumi, 0.96); kg.lineWidth = 3.0; kg.lineJoin = "round"; kg.stroke();
+    // the flat top gets the strongest line: it is the shape's signature
+    kg.beginPath(); kg.moveTo(cx - w / 2 + 8, cy - h / 2); kg.lineTo(cx + w / 2 - 8, cy - h / 2);
+    kg.lineWidth = 3.2; kg.stroke();
+  }
+  function drawPine() {
+    const { g: bg } = blocks.brown, kg = blocks.key.g;
+    const branch = [[1254, 26], [1180, 60], [1112, 94], [1046, 130], [998, 158]];
+    ribbon(bg, branch, 32, 8, R.brown, 0.98, 11, 0.05);
+    ribbonKey(kg, branch, 32, 8, 0.92, 11, 0.05);
+    // bark: short cross-strokes, key only
+    for (let i = 0; i < 14; i++) {
+      const t = rnd(0.1, 0.9);
+      const x = 1254 - (1254 - 998) * t, y = 26 + (158 - 26) * t;
+      inkLine(kg, [[x - 4, y - 4], [x + 3, y + 5]], 1.0, 0.35, i + 120);
+    }
+    // a short twig carrying the lowest pad
+    ribbon(bg, [[1168, 68], [1204, 98], [1212, 120]], 9, 4, R.brown, 0.96, 12, 0.1);
+    pinePad(1148, 104, 176, 58);
+    pinePad(1058, 150, 140, 48);
+    pinePad(1002, 178, 96, 40);
+    pinePad(1212, 146, 110, 44);
+  }
+
+  // ---------------------------------------------------------------- banks
+  function drawBanks() {
+    const { g } = blocks.green, kg = blocks.key.g;
+    const left = [[PX0 - 20, 690], [PX0 - 20, 564], [110, 584], [232, 608], [322, 630], [356, 690]];
+    fillPoly(g, left, R.greenDeep, 0.92);
+    g.save(); path(g, left); g.clip();
+    g.strokeStyle = rgba([38, 52, 40], 0.26); g.lineWidth = 1.2;
+    for (let b = 520; b < 760; b += 16) { g.beginPath(); g.moveTo(PX0 - 30, b); g.lineTo(380, b + 42); g.stroke(); }
+    g.restore();
+    inkLine(kg, left.slice(0, 6), 2.2, 0.75, 4);
+
+    const right = [[926, 690], [946, 566], [1026, 544], [1140, 536], [1242, 530], [1242, 690]];
+    fillPoly(g, right, R.greenDeep, 0.90);
+    g.save(); path(g, right); g.clip();
+    // the same parallel-row logic as the far fields, but nearer and darker
+    g.strokeStyle = rgba([30, 42, 32], 0.30); g.lineWidth = 1.3;
+    for (let b = 380; b < 900; b += 22) { g.beginPath(); g.moveTo(880, b); g.lineTo(1260, b - 120); g.stroke(); }
+    g.restore();
+    inkLine(kg, right.slice(0, 5), 2.1, 0.8, 6);
+    // a strip of grass at the bank lip
+    for (let i = 0; i < 34; i++) {
+      const x = rnd(948, 1232), y = 540 + (x - 948) * 0.028 + rnd(-4, 4);
+      ribbon(g, [[x, y], [x + rnd(-8, 8), y - rnd(8, 26)]], rnd(1.0, 2.2), 0.4, R.greenDeep, rnd(0.35, 0.7), i + 60, 0.15);
+    }
+    for (let i = 0; i < 22; i++) {
+      const x = rnd(56, 300), y = 588 + (x - 56) * 0.16 + rnd(-8, 10);
+      ribbon(g, [[x, y], [x + rnd(-10, 10), y - rnd(10, 34)]], rnd(1.2, 2.6), 0.4, R.greenDeep, rnd(0.4, 0.75), i + 90, 0.15);
+    }
+  }
+
+  // ---------------------------------------------------------------- reeds
+  function drawReeds() {
+    const { g } = blocks.green, kg = blocks.key.g;
+    const stalk = (x, y0, h, lean, sd) => {
+      const pts = [[x, y0], [x + lean * 0.28, y0 - h * 0.52], [x + lean * 0.8, y0 - h * 0.86], [x + lean, y0 - h]];
+      ribbon(g, pts, rnd(1.8, 3.2), 0.6, rand() < 0.25 ? [46, 62, 48] : R.greenDeep, rnd(0.6, 0.95), sd, 0.04);
+      // one drooping blade
+      const t = rnd(0.35, 0.7), bx = x + lean * 0.5 * t, by = y0 - h * t;
+      const dir = rand() < 0.5 ? -1 : 1;
+      ribbon(g, [[bx, by], [bx + dir * rnd(10, 26), by + rnd(-2, 10)], [bx + dir * rnd(26, 52), by + rnd(10, 34)]], rnd(2.2, 4.4), 0.4, R.greenDeep, rnd(0.5, 0.8), sd + 1, 0.12);
+      // feathery seed head
+      const tx = x + lean, ty = y0 - h;
+      for (let k = 0; k < 9; k++) {
+        const a = -Math.PI / 2 + rnd(-0.7, 0.7), L = rnd(7, 26);
+        inkLine(kg, [[tx, ty], [tx + Math.cos(a) * L, ty + Math.sin(a) * L]], rnd(0.7, 1.3), rnd(0.3, 0.65), sd * 9 + k);
+      }
+    };
+    for (let i = 0; i < 26; i++) stalk(rnd(54, 258), rnd(560, 668), rnd(80, 235), rnd(-38, 26), i + 3);
+    // two foreground reeds tall enough to cross the horizon: bold foreground cropping
+    stalk(96, 664, 372, 14, 301);
+    stalk(148, 656, 330, -22, 302);
+    // a few reeds on the right bank, for scale at the figure's feet
+    for (let i = 0; i < 8; i++) {
+      const x = rnd(1150, 1226), y0 = rnd(538, 560), h = rnd(40, 96), lean = rnd(-14, 10);
+      ribbon(g, [[x, y0], [x + lean, y0 - h]], rnd(1.2, 2.0), 0.5, R.greenDeep, rnd(0.5, 0.8), 200 + i, 0.05);
+    }
+  }
+
+  // ---------------------------------------------------------------- boat and boatman
+  function drawBoat() {
+    const { g: bg } = blocks.brown, { g: ig } = blocks.indigo, kg = blocks.key.g;
+    const hull = [[508, 492], [536, 512], [650, 516], [730, 508], [760, 486], [742, 479], [660, 492], [548, 487]];
+    fillPoly(bg, hull, R.brown, 0.97);
+    outline(kg, hull, 2.6, 0.92);
+    // planking line inside the hull
+    inkLine(bg, [[526, 500], [640, 507], [748, 493]], 1.2, 0.55, 21);
+    // cargo bundle at the bow
+    fillPoly(bg, [[552, 478], [582, 477], [583, 491], [552, 492]], [110, 82, 52], 0.95);
+    outline(kg, [[552, 478], [582, 477], [583, 491], [552, 492]], 1.8, 0.8);
+    // boatman: indigo robe, paper head, straw hat. 90 px tall, a silhouette first.
+    const robe = [[636, 495], [678, 495], [674, 449], [667, 438], [648, 438], [640, 449]];
+    fillPoly(ig, robe, R.indigo, 0.97);
+    outline(kg, robe, 2.2, 0.9);
+    ig.beginPath(); ig.arc(659, 428, 8.6, 0, 6.283); ig.fillStyle = rgba(R.cream, 1); ig.fill();
+    kg.beginPath(); kg.arc(659, 428, 8.6, 0, 6.283); kg.strokeStyle = rgba(R.sumi, 0.9); kg.lineWidth = 1.9; kg.stroke();
+    // face: two strokes, no features beyond that
+    kg.strokeStyle = rgba(R.sumi, 0.85); kg.lineWidth = 1.1;
+    kg.beginPath(); kg.moveTo(653, 427); kg.lineTo(656.5, 427); kg.stroke();
+    kg.beginPath(); kg.moveTo(662, 427); kg.lineTo(665.5, 427.4); kg.stroke();
+    // conical straw hat
+    bg.beginPath(); bg.moveTo(627, 426); bg.lineTo(691, 426); bg.quadraticCurveTo(659, 403, 627, 426); bg.closePath();
+    bg.fillStyle = rgba(R.ochre, 0.96); bg.fill();
+    kg.beginPath(); kg.moveTo(627, 426); kg.lineTo(691, 426); kg.quadraticCurveTo(659, 403, 627, 426); kg.closePath();
+    kg.strokeStyle = rgba(R.sumi, 0.9); kg.lineWidth = 2.2; kg.stroke();
+    kg.beginPath(); kg.moveTo(646, 422); kg.lineTo(659, 408); kg.stroke();
+    // pole
+    ribbon(kg, [[673, 452], [710, 476], [772, 520]], 2.0, 1.2, R.sumi, 0.85, 33, 0.03);
+    // a second oar / tiller line crossing the hull
+    inkLine(kg, [[754, 486], [778, 500]], 1.6, 0.7, 44);
+  }
+
+  // ---------------------------------------------------------------- umbrella figure on the right bank
+  function drawUmbrella() {
+    const { g: ig } = blocks.indigo, { g: rg } = blocks.red, kg = blocks.key.g;
+    const robe = [[1082, 549], [1116, 549], [1112, 500], [1106, 491], [1091, 491], [1085, 500]];
+    fillPoly(ig, robe, R.indigo, 0.97);
+    outline(kg, robe, 2.2, 0.9);
+    ig.beginPath(); ig.arc(1099, 481, 8, 0, 6.283); ig.fillStyle = rgba(R.cream, 1); ig.fill();
+    kg.beginPath(); kg.arc(1099, 481, 8, 0, 6.283); kg.strokeStyle = rgba(R.sumi, 0.9); kg.lineWidth = 1.9; kg.stroke();
+    kg.strokeStyle = rgba(R.sumi, 0.85); kg.lineWidth = 1.1;
+    kg.beginPath(); kg.moveTo(1093, 480); kg.lineTo(1096.5, 480); kg.stroke();
+    kg.beginPath(); kg.moveTo(1102, 480); kg.lineTo(1105.5, 480.4); kg.stroke();
+    // beni umbrella: the one red note besides the seals
+    rg.beginPath(); rg.ellipse(1099, 464, 39, 23, 0, Math.PI, 2 * Math.PI); rg.closePath();
+    rg.fillStyle = rgba(R.beni, 0.93); rg.fill();
+    kg.beginPath(); kg.ellipse(1099, 464, 39, 23, 0, Math.PI, 2 * Math.PI); kg.closePath();
+    kg.strokeStyle = rgba(R.sumi, 0.9); kg.lineWidth = 2.3; kg.stroke();
+    for (let k = 0; k <= 6; k++) {
+      const a = Math.PI + (k / 6) * Math.PI;
+      kg.strokeStyle = rgba(R.sumi, 0.55); kg.lineWidth = 1.0;
+      kg.beginPath(); kg.moveTo(1099, 464); kg.lineTo(1099 + Math.cos(a) * 39, 464 + Math.sin(a) * 23); kg.stroke();
+    }
+    inkLine(kg, [[1099, 464], [1099, 500]], 1.8, 0.85, 51);
+    // a bundle at the feet
+    fillPoly(blocks.brown.g, [[1118, 540], [1136, 540], [1136, 549], [1118, 549]], [110, 82, 52], 0.9);
+    outline(kg, [[1118, 540], [1136, 540], [1136, 549], [1118, 549]], 1.4, 0.7);
+  }
+
+  // ---------------------------------------------------------------- key-block water lines
+  function drawWaterKey() {
+    const kg = blocks.key.g;
+    for (let i = 0; i < 12; i++) {
+      const y0 = rnd(430, 570), x0 = rnd(PX0, PX1 - 300), len = rnd(90, 320);
+      const pts = [];
+      for (let x = x0; x <= x0 + len; x += 24) pts.push([x, y0 + 2.2 * Math.sin(x * 0.021 + i * 1.7)]);
+      inkLine(kg, pts, rnd(0.9, 1.7), rnd(0.22, 0.42), i + 70);
+    }
+    // rain-wet ripples around the hull
+    for (let i = 0; i < 5; i++) {
+      const y = 518 + i * 6;
+      inkLine(kg, [[500 - i * 10, y], [560, y + 2], [640, y - 1]], 1.1, 0.3, i + 90);
+    }
+  }
+
+  // ---------------------------------------------------------------- block texture
+  // Every colour is its own block: woodgrain, baren rubbing, goma-zuri specks.
+  // The key block gets specks only, so the outline erodes like a worn cherry block.
+  function textureBlock(name) {
+    const { cv, g } = blocks[name];
+    const T = {
+      sky: { wg: 0.038, step: 5, baren: 0.45, specks: 3200 },
+      water: { wg: 0.050, step: 4, baren: 1.25, specks: 3400 },
+      pale: { wg: 0.024, step: 6, baren: 0.40, specks: 760 },
+      green: { wg: 0.030, step: 5, baren: 0.55, specks: 950 },
+      brown: { wg: 0.024, step: 4, baren: 0.40, specks: 520 },
+      indigo: { wg: 0.020, step: 5, baren: 0.30, specks: 300 },
+      red: { wg: 0.018, step: 5, baren: 0.30, specks: 220 },
+      key: { wg: 0, step: 0, baren: 0, specks: 1400 },
+    }[name];
+    // woodgrain: iso-lines of a warped noise field, clipped to the printed colour
+    if (T.wg > 0) {
+      g.save();
+      g.globalCompositeOperation = "source-atop";
+      g.strokeStyle = rgba(R.sumi, T.wg); g.lineWidth = 1;
+      for (let y = PY0 - 20; y < PY1 + 20; y += T.step) {
+        g.beginPath();
+        for (let x = PX0 - 20; x <= PX1 + 20; x += 18) {
+          const yy = y + 7 * (vnoise(x * 0.005, y * 0.012, 4.4) - 0.5) * 2 + 1.8 * Math.sin(x * 0.019 + y * 0.031);
+          x === PX0 - 20 ? g.moveTo(x, yy) : g.lineTo(x, yy);
+        }
+        g.stroke();
+      }
+      g.restore();
+    }
+    // baren: circular rubbing streaks and zigzag pressure marks
+    if (T.baren > 0) {
+      g.save();
+      g.globalCompositeOperation = "destination-out";
+      for (let i = 0; i < 15; i++) {
+        const cx = rnd(0, W), cy = rnd(0, H), r = rnd(90, 340);
+        g.strokeStyle = `rgba(0,0,0,${rnd(0.012, 0.036) * T.baren})`;
+        g.lineWidth = rnd(7, 20);
+        g.beginPath(); g.arc(cx, cy, r, rnd(0, 6.283), rnd(0.8, 6.283)); g.stroke();
+      }
+      for (let i = 0; i < 9; i++) {
+        const x = rnd(0, W), y = rnd(0, H), len = rnd(80, 300);
+        g.strokeStyle = `rgba(0,0,0,${rnd(0.012, 0.032) * T.baren})`; g.lineWidth = rnd(3, 9);
+        g.beginPath(); g.moveTo(x, y);
+        for (let k = 1; k < 8; k++) g.lineTo(x + (len * k) / 8, y + rnd(-6, 6));
+        g.stroke();
+      }
+      // a few ink-dense patches where the baren pressed harder
+      g.globalCompositeOperation = "source-atop";
+      for (let i = 0; i < 8; i++) {
+        const cx = rnd(0, W), cy = rnd(0, H), r = rnd(70, 220);
+        const rg = g.createRadialGradient(cx, cy, 0, cx, cy, r);
+        rg.addColorStop(0, rgba(R.sumi, 0.035 * T.baren));
+        rg.addColorStop(1, rgba(R.sumi, 0));
+        g.fillStyle = rg; g.beginPath(); g.arc(cx, cy, r, 0, 6.283); g.fill();
+      }
+      g.restore();
+    }
+    // goma-zuri: the paper shows through as fine specks
+    g.save();
+    g.globalCompositeOperation = "destination-out";
+    for (let i = 0; i < T.specks; i++) {
+      g.fillStyle = `rgba(0,0,0,${rnd(0.12, 0.42)})`;
+      g.beginPath(); g.arc(rnd(0, W), rnd(0, H), rnd(0.35, 1.4), 0, 6.283); g.fill();
+    }
+    g.restore();
+    // darker goma specks, ink squeezed to the edge of a small cut
+    g.save();
+    g.globalCompositeOperation = "source-atop";
+    for (let i = 0; i < Math.min(360, T.specks * 0.18); i++) {
+      g.fillStyle = rgba(R.sumi, rnd(0.06, 0.16));
+      g.beginPath(); g.arc(rnd(0, W), rnd(0, H), rnd(0.4, 1.1), 0, 6.283); g.fill();
+    }
+    g.restore();
+  }
+
+  // ---------------------------------------------------------------- composite
+  function composite() {
+    const REG = {
+      sky: [-2.0, 1.2], water: [2.1, -1.3], pale: [-1.6, -1.9], green: [1.7, 2.0],
+      brown: [-2.2, -1.1], indigo: [2.3, 1.5], red: [-1.8, 2.2], key: [0, 0],
+    };
+    ctx.save();
+    ctx.beginPath(); ctx.rect(PX0, PY0, PX1 - PX0, PY1 - PY0); ctx.clip();
+    ctx.globalCompositeOperation = "multiply";
+    for (const n of ["sky", "water", "pale", "green", "brown", "indigo", "red"]) {
+      const [dx, dy] = REG[n];
+      ctx.drawImage(blocks[n].cv, dx, dy);
+    }
+    ctx.globalCompositeOperation = "source-over";
+    ctx.drawImage(blocks.key.cv, 0, 0);
+    ctx.restore();
+  }
+
+  // ---------------------------------------------------------------- suyari-gasumi
+  function mistBand(x0, x1, y, h, alpha = 0.88) {
+    ctx.save();
+    ctx.globalCompositeOperation = "source-over";
+    const grad = ctx.createLinearGradient(x0, 0, x1, 0);
+    grad.addColorStop(0, rgba(R.paper, 0));
+    grad.addColorStop(0.10, rgba(R.paper, alpha));
+    grad.addColorStop(0.88, rgba(R.paper, alpha));
+    grad.addColorStop(1, rgba(R.paper, 0));
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.roundRect(x0, y - h / 2, x1 - x0, h, h / 2);
+    ctx.fill();
+    // suyari-gasumi carry a thin ink contour on one edge
+    ctx.strokeStyle = rgba(R.sumi, 0.16); ctx.lineWidth = 1.0;
+    ctx.beginPath();
+    for (let x = x0 + h / 2; x <= x1 - h / 2; x += 16) {
+      const yy = y - h / 2 + 1.2 * (vnoise(x * 0.02, y, 6.1) - 0.5);
+      x === x0 + h / 2 ? ctx.moveTo(x, yy) : ctx.lineTo(x, yy);
+    }
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // ---------------------------------------------------------------- type
+  const FONT = '"Yu Mincho","MS Mincho","SimSun","Songti SC",serif';
+  function setFont(g, size, weight = 500) { g.font = `${weight} ${size}px ${FONT}`; }
+  function vtext(g, str, x, y, step, size, weight, alpha) {
+    setFont(g, size, weight);
+    g.fillStyle = rgba(R.sumi, alpha);
+    g.textAlign = "center"; g.textBaseline = "middle";
+    for (const ch of str) { g.fillText(ch, x, y); y += step; }
+  }
+  function trackText(g, str, x, y, track, size, weight, alpha) {
+    setFont(g, size, weight);
+    g.textAlign = "left"; g.textBaseline = "middle";
+    let total = 0; const ws = [];
+    for (const ch of str) { const w = g.measureText(ch).width; ws.push(w); total += w; }
+    total += track * (str.length - 1);
+    let cur = x - total / 2;
+    g.fillStyle = rgba(R.sumi, alpha);
+    for (let i = 0; i < str.length; i++) { g.fillText(str[i], cur, y); cur += ws[i] + track; }
+  }
+  function seal(x, y, s, ch) {
+    ctx.save();
+    // a carved square, chipped at the edges
+    ctx.beginPath();
+    const step = s / 8;
+    for (let i = 0; i <= 8; i++) ctx.lineTo(x + i * step, y + rnd(-0.9, 0.9));
+    for (let i = 1; i <= 8; i++) ctx.lineTo(x + s + rnd(-0.9, 0.9), y + i * step);
+    for (let i = 7; i >= 0; i--) ctx.lineTo(x + i * step, y + s + rnd(-0.9, 0.9));
+    for (let i = 7; i >= 0; i--) ctx.lineTo(x + rnd(-0.9, 0.9), y + i * step);
+    ctx.closePath();
+    ctx.fillStyle = rgba(R.beni, 0.94); ctx.fill();
+    // chips: paper-coloured voids on the rim
+    ctx.fillStyle = rgba(R.cream, 0.9);
+    for (let i = 0; i < 16; i++) {
+      const side = Math.floor(rand() * 4), u = rnd(0.1, 0.9) * s;
+      const px = side === 0 ? x + u : side === 1 ? x + s : side === 2 ? x + u : x;
+      const py = side === 0 ? y : side === 1 ? y + u : side === 2 ? y + s : y + u;
+      ctx.beginPath(); ctx.arc(px + rnd(-1, 1), py + rnd(-1, 1), rnd(0.7, 2.0), 0, 6.283); ctx.fill();
+    }
+    // characters cut out of the red: the paper shows through
+    setFont(ctx, s * 0.60, 700);
+    ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    ctx.fillStyle = rgba(R.paper, 0.97);
+    ctx.fillText(ch, x + s / 2, y + s / 2 + 1);
+    ctx.restore();
+  }
+  function cartoucheBase(x, y, w, h, thick) {
+    ctx.save();
+    ctx.fillStyle = rgba(R.cream, 0.97); ctx.fillRect(x, y, w, h);
+    // a whisper of paper grain on the slip
+    for (let i = 0; i < 220; i++) {
+      ctx.strokeStyle = rand() < 0.5 ? `rgba(150,120,80,${rnd(0.02, 0.06)})` : `rgba(255,252,240,${rnd(0.03, 0.08)})`;
+      ctx.lineWidth = rnd(0.4, 0.9);
+      const px = rnd(x + 4, x + w - 4), py = rnd(y + 4, y + h - 4);
+      ctx.beginPath(); ctx.moveTo(px, py); ctx.lineTo(px + rnd(3, 12), py + rnd(-2, 2)); ctx.stroke();
+    }
+    ctx.strokeStyle = rgba(R.sumi, 0.9);
+    ctx.lineWidth = thick; ctx.strokeRect(x + 2, y + 2, w - 4, h - 4);
+    ctx.lineWidth = 1.1; ctx.strokeRect(x + 8.5, y + 8.5, w - 17, h - 17);
+    ctx.restore();
+  }
+  function drawCartouches() {
+    // vertical view cartouche, top-left
+    const x = 64, y = 62, w = 66, h = 272;
+    cartoucheBase(x, y, w, h, 3.0);
+    ctx.save();
+    ctx.fillStyle = rgba([222, 206, 172], 0.85);
+    ctx.fillRect(x + 8.5, y + 8.5, w - 17, 92);
+    ctx.strokeStyle = rgba(R.sumi, 0.35); ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(x + 8.5, y + 100.5); ctx.lineTo(x + w - 8.5, y + 100.5); ctx.stroke();
+    vtext(ctx, "影核百景", x + w / 2, y + 22, 20, 15, 500, 0.82);
+    ctx.strokeStyle = rgba(R.sumi, 0.45); ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(x + 16, y + 114); ctx.lineTo(x + w - 16, y + 114); ctx.stroke();
+    vtext(ctx, "夜雨渡口", x + w / 2, y + 134, 37, 29, 600, 0.96);
+    ctx.restore();
+    seal(x + 68, y + 232, 30, "雨");
+
+    // subtitle: a horizontal cartouche near the bottom, the print's own subtitle
+    const sx = 356, sy = 590, sw = 568, sh = 60;
+    cartoucheBase(sx, sy, sw, sh, 2.6);
+    seal(sx + 12, sy + 15, 25, "渡");
+    trackText(ctx, "雨点落在橹声之前", sx + sw / 2 + 14, sy + sh / 2 + 1, 2.6, 21, 500, 0.93);
+  }
+
+  // ---------------------------------------------------------------- sheet finish
+  function drawFibresOver() {
+    ctx.save();
+    for (let i = 0; i < 900; i++) {
+      const x = rnd(0, W), y = rnd(0, H), len = rnd(4, 20), bend = rnd(-4, 4);
+      ctx.strokeStyle = rand() < 0.5 ? `rgba(120,95,66,${rnd(0.008, 0.03)})` : `rgba(255,250,235,${rnd(0.012, 0.04)})`;
+      ctx.lineWidth = rnd(0.3, 0.8);
+      ctx.beginPath(); ctx.moveTo(x, y);
+      ctx.quadraticCurveTo(x + len * 0.5, y + bend, x + len, y + rnd(-1.5, 1.5));
+      ctx.stroke();
+    }
+    // edge ageing: warm, not dirty
+    const g = ctx.createRadialGradient(W / 2, H * 0.46, H * 0.34, W / 2, H * 0.46, H * 1.02);
+    g.addColorStop(0, "rgba(140,112,70,0)");
+    g.addColorStop(1, "rgba(140,112,70,0.16)");
+    ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+    ctx.restore();
+  }
+  function drawBorder() {
+    ctx.save();
+    ctx.strokeStyle = rgba(R.sumi, 0.92);
+    ctx.lineWidth = 3.2; ctx.strokeRect(PX0 + 3, PY0 + 3, PX1 - PX0 - 6, PY1 - PY0 - 6);
+    ctx.lineWidth = 1.15; ctx.strokeRect(PX0 + 11, PY0 + 11, PX1 - PX0 - 22, PY1 - PY0 - 22);
+    ctx.restore();
+  }
+
+  // ---------------------------------------------------------------- paint the print
+  drawPaper();
+  drawSky();
+  drawWater();
+  drawHill();
+  drawFields();
+  drawPine();
+  drawBanks();
+  drawReeds();
+  drawBoat();
+  drawUmbrella();
+  drawWaterKey();
+  for (const n of ["sky", "water", "pale", "green", "brown", "indigo", "red", "key"]) textureBlock(n);
+  composite();
+  mistBand(250, 1030, 348, 22, 0.80);
+  mistBand(60, 640, 398, 17, 0.62);
+  drawCartouches();
+  drawFibresOver();
+  drawBorder();
+
+  // ---------------------------------------------------------------- film stage
+  const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById("c"), antialias: true, preserveDrawingBuffer: true });
+  renderer.setPixelRatio(1);
+  renderer.setSize(W, H, false);
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  renderer.toneMapping = THREE.NoToneMapping;
+
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0xefe2c6);
+  const camera = new THREE.OrthographicCamera(-6.4, 6.4, 3.6, -3.6, 0.1, 100);
+  camera.position.set(0, 0, 8);
+
+  const tex = new THREE.CanvasTexture(page);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.minFilter = THREE.LinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.generateMipmaps = false;
+  const print = new THREE.Mesh(
+    new THREE.PlaneGeometry(12.8, 7.2),
+    new THREE.MeshBasicMaterial({ map: tex, toneMapped: false, depthTest: false, depthWrite: false })
+  );
+  print.position.z = 0;
+  print.renderOrder = 2;
+  scene.add(print);
+
+  function finish() {
+    renderer.render(scene, camera);
+    const url = renderer.domElement.toDataURL("image/png");
+    const div = document.createElement("div");
+    div.id = "frame";
+    div.textContent = url;
+    document.body.appendChild(div);
+    const gl = renderer.getContext();
+    const bw = gl.drawingBufferWidth, bh = gl.drawingBufferHeight;
+    const buf = new Uint8Array(bw * bh * 4);
+    gl.readPixels(0, 0, bw, bh, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+    let sum = 0, clip = 0, dark = 0;
+    for (let i = 0; i < buf.length; i += 4) {
+      const lum = (0.2126 * buf[i] + 0.7152 * buf[i + 1] + 0.0722 * buf[i + 2]) / 255;
+      sum += lum;
+      if (buf[i] > 250 && buf[i + 1] > 250 && buf[i + 2] > 250) clip += 1;
+      if (lum < 8 / 255) dark += 1;
+    }
+    const n = bw * bh;
+    document.title = `t=${t} mean:${(sum / n).toFixed(4)} clip:${(clip / n).toFixed(4)} dark:${(dark / n).toFixed(4)}`;
+  }
+
+  new GLTFLoader().load(set, (gltf) => {
+    // the Sculta sheet is the substrate behind the print
+    gltf.scene.traverse((o) => {
+      if (!o.isMesh) return;
+      o.material = new THREE.MeshBasicMaterial({ color: 0xefe2c6, depthWrite: false });
+      o.renderOrder = -10;
+    });
+    gltf.scene.position.z = -0.6;
+    scene.add(gltf.scene);
+    finish();
+  }, undefined, (err) => {
+    document.title = "LOAD FAILED: " + err.message;
+    document.body.insertAdjacentHTML("beforeend", `<pre id="err">${err.message}</pre>`);
+  });
+} else {
+  // ==========================================================================
+  // The 3D stage (unchanged): sets, lights, camera, deterministic frame harvest.
+  // ==========================================================================
+  const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById("c"), antialias: true, preserveDrawingBuffer: true });
+  renderer.setPixelRatio(1);
+  renderer.setSize(W, H, false);
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.05;
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x05060a);
+  scene.fog = new THREE.FogExp2(0x05060a, 0.035);
+
+  // A metal with no environment reflects nothing and renders black. This one line is
+  // the difference between "brass ring" and "black ring".
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+  scene.environmentIntensity = 0.35;
+
+  const camera = new THREE.PerspectiveCamera(32, W / H, 0.1, 200);
+
+  // A slow dolly: the shot is the move, not the object.
+  const z = 13.0 - t * 0.55;
+  const y = 2.2 + t * 0.06;
+  camera.position.set(Math.sin(t * 0.05) * 0.6, y, z);
+  camera.lookAt(0, 2.9, 0);
+
+  // Cold ambient fill, one warm key from behind the monolith, one cool rim from camera-left.
+  scene.add(new THREE.HemisphereLight(0x3b4a63, 0x141018, 0.9));
+
+  const key = new THREE.DirectionalLight(0xffb070, 1.9);
+  key.position.set(2.5, 7.5, -5.5);
+  key.castShadow = true;
+  key.shadow.mapSize.set(1024, 1024);
+  key.shadow.camera.near = 1;
+  key.shadow.camera.far = 40;
+  key.shadow.camera.left = -12; key.shadow.camera.right = 12;
+  key.shadow.camera.top = 12; key.shadow.camera.bottom = -12;
+  key.shadow.bias = -0.0012;
+  scene.add(key);
+
+  const rim = new THREE.DirectionalLight(0x6fa8ff, 1.1);
+  rim.position.set(-6, 4, 6);
+  scene.add(rim);
+
+  const bounce = new THREE.PointLight(0xff7a3c, 5, 18, 2);
+  bounce.position.set(0, 1.4, 3.2);
+  scene.add(bounce);
+
+  new GLTFLoader().load(set, (gltf) => {
+    const stage = gltf.scene;
+    // Sculta exports glTF Y-up: the set is already oriented.
+    stage.rotation.x = 0;
+    stage.traverse((o) => {
+      if (!o.isMesh) return;
+      o.castShadow = true;
+      o.receiveShadow = true;
+      o.material.envMapIntensity = 1.0;
+    });
+    scene.add(stage);
+    renderer.render(scene, camera);
+    const url = renderer.domElement.toDataURL("image/png");
+    const div = document.createElement("div");
+    div.id = "frame";
+    div.textContent = url;
+    document.body.appendChild(div);
+    const gl = renderer.getContext();
+    const bw = gl.drawingBufferWidth, bh = gl.drawingBufferHeight;
+    const buf = new Uint8Array(bw * bh * 4);
+    gl.readPixels(0, 0, bw, bh, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+    let sum = 0, clip = 0, dark = 0;
+    for (let i = 0; i < buf.length; i += 4) {
+      const lum = (0.2126 * buf[i] + 0.7152 * buf[i + 1] + 0.0722 * buf[i + 2]) / 255;
+      sum += lum;
+      if (buf[i] > 250 && buf[i + 1] > 250 && buf[i + 2] > 250) clip += 1;
+      if (lum < 8 / 255) dark += 1;
+    }
+    const n = bw * bh;
+    document.title = `t=${t} mean:${(sum / n).toFixed(4)} clip:${(clip / n).toFixed(4)} dark:${(dark / n).toFixed(4)}`;
+  }, undefined, (err) => {
+    document.title = "LOAD FAILED: " + err.message;
+    document.body.insertAdjacentHTML("beforeend", `<pre id="err">${err.message}</pre>`);
+  });
+}
+</script></body></html>

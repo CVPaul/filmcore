@@ -1,0 +1,4 @@
+# Frame 0, 16-bit pixel RPG. The film is a 320x180 indexed framebuffer painted in
+# web/stage.html; this plate is only the screen's physical backing, 16:9, facing
+# the camera. Sculta is Z-up, so width is x and height is z.
+screen = box(16.0, 0.20, 9.0) | mat("framebuffer_backing", color=(0.03, 0.03, 0.05), metallic=0.0, roughness=0.92) | move(0, 0.5, 0)
