@@ -1,19 +1,14 @@
 ---
 slug: bundle-specifier
-title: A profile bundle is named by its module specifier
+title: profile bundle 写的是模块名，不是插件 id
 status: active
 applies: [profile]
 fired: 0
 confirmed: 0
 ---
 
-`dsh.profile.bundles` takes package names. A plugin published as `@xqli02/filmcore` and
-listed as `filmcore` cannot be resolved: the dsh process prints
-`skipping profile bundle "filmcore"` to stderr and loads nothing. The plugin looks
-installed, the config looks right, and the tools never exist.
+`dsh.profile.bundles` 收的是包名。一个发布为 `@xqli02/filmcore` 的插件，如果在列表里写成 `filmcore`，就解析不到：dsh 进程往 stderr 打一行 `skipping profile bundle "filmcore"`，然后什么也没加载。插件看起来装好了，配置看起来也没问题，工具就是不存在。
 
-This is the same shape of failure as `declares no dsh.bundle`: the system reports success
-in the place you are looking and failure somewhere you are not.
+这和 `declares no dsh.bundle` 是同一种失败形状：系统在你正在看的地方报告成功，在你不看的地方报告失败。
 
-Fix: list the exact specifier, and confirm with `dsh --profile <name> --dump-config`
-showing a `# == <specifier>` section.
+修法：写完整标识符，并用 `dsh --profile <name> --dump-config` 确认能搜到一个 `# == <标识符>` 段落。

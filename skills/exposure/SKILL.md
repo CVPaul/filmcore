@@ -1,17 +1,14 @@
 ---
 slug: exposure
-title: A frame that is clipped or black is not a frame
+title: 过曝或死黑的帧不叫帧
 status: active
 applies: [render]
 fired: 0
 confirmed: 1
 ---
-Tone mapping hides exposure errors in code review and makes them obvious in pixels. The
-renderer reports its own statistics — mean luminance, the fraction of fully clipped
-pixels, the fraction of near-black pixels — so the judgement is a number, not an opinion.
 
-Clipped: more than 4% of the frame at pure white. Dark: mean below 0.04, or more than
-85% of pixels below 8/255. The first bunch is almost always the key light fighting the
-tone mapping exposure; the second is a missing light or a metal with nothing to reflect.
+色调映射会把曝光错误藏进代码里，又在像素里把它摊开。渲染器自报统计——亮度均值、纯白像素占比、接近全黑的像素占比——所以判断是一个数字，不是一种感觉。
 
-Fix: `renderer.toneMappingExposure` first (it scales everything), then the key light.
+过曝：超过 4% 的像素是纯白。过暗：均值低于 0.04，或者超过 85% 的像素低于 8/255。前者几乎总是主光在跟色调映射的曝光值打架；后者一般是少了一盏灯，或者金属没有东西可反射。
+
+修法顺序：先调 `renderer.toneMappingExposure`（它是整体缩放），再动主光。

@@ -1,18 +1,14 @@
 ---
 slug: thin-axis
-title: A floor is thin in z, not in y
+title: 地板薄在 z，不薄在 y
 status: active
 applies: [set]
 fired: 1
 confirmed: 1
 ---
-Sculta authors in Z-up. `box(24, 0.3, 24)` has its thin axis on `y`, which makes a
-vertical plate, not a floor — and the exporter only converts to glTF Y-up on the way out,
-so the mistake survives every layer and only shows up as a wall in the render.
 
-This check reads the eval log and refuses any part that is a wide plate thin in `y`:
-both the x and z spans must exceed four times the thickness before it is called a wall,
-so a tall pillar (thin in x and y, long in z) is left alone.
+Sculta 用 Z-up 建模。`box(24, 0.3, 24)` 的薄轴在 `y` 上，造出来的是一面竖板而不是地板；导出器只在最后转成 glTF 的 Y-up，所以这个错误能穿过每一层，最后在图里表现成一面墙。
 
-Fix: swap the arguments so the thin axis is z — `box(60, 60, 0.3)` — and align with
-`align("z", ...)`.
+这个检查读评估日志，拒绝任何"宽板薄在 y"的部件：x 和 z 两个方向都必须超过厚度的四倍才会被判成墙，所以一根高柱子（x、y 都薄、z 很长）不会被误伤。
+
+修法：把参数换过来，让薄轴落在 z 上——`box(60, 60, 0.3)`——再用 `align("z", ...)` 对齐。

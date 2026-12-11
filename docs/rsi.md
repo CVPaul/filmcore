@@ -1,75 +1,59 @@
-# RSI in Filmcore
+# 影核里的 RSI
 
-## The problem this solves
+## 它解决的问题
 
-Everything working in this repository today depends on a person remembering it. The
-Z-up trap, the black metal, the blown-out monolith — each took one look at a rendered
-image to find, and none of them would survive a fresh session. Next week the same three
-mistakes come back.
+这个仓库里现在能跑的一切，都依赖某个人还记得它。Z-up 那个坑、发黑的金属、过曝的方尖碑——每一个都是看一眼渲染图就能找到的，而没有一个能活过下一次会话。下周这三个错误会原样回来。
 
-RSI here means one thing: **every failure becomes a check that runs before the next
-task, whether or not anyone remembers it.**
+这里的 RSI 只有一件事：**每一次失败，都变成一个在下一次任务之前自动运行的检查，不管有没有人还记得它。**
 
-## What this is not
+## 它不是什么
 
-- Not weight updates. No model is being trained.
-- Not autonomous filmmaking. A human or an agent still decides what the shot is.
-- Not a knowledge base. Documentation that nobody opens changes nothing — that was the
-  lesson of mneme, where a 19-decision ledger produced zero voluntary lookups in a
-  whole session. What changed behaviour was exit codes.
+- 不是改权重。没有任何模型在被训练。
+- 不是自主拍片。拍什么仍然由人或 agent 决定。
+- 不是知识库。没人打开的文档什么也改变不了——这是 mneme 的教训：一个 19 条决策的 ledger，整整一个会话里零次自愿查询。真正改变行为的是退出码。
 
-So a skill here is not a paragraph. **A skill is a predicate plus the paragraph that
-explains it.**
+所以这里的技能不是一个段落。**技能 = 一个谓词 + 解释这个谓词的段落。**
 
-## The three loops
+## 三个环
 
-### 1. Execution loop
+### 一、执行环
 
 ```
-POST /tasks {kind:"set", pipe}     -> sculta eval  -> .glb  + eval log (bbox, watertight)
-POST /tasks {kind:"render", times} -> headless chrome -> png + pixel stats (mean, clip, dark)
+POST /tasks {kind:"set", pipe}     -> sculta eval  -> .glb  + 评估日志（包围盒、水密性）
+POST /tasks {kind:"render", times} -> headless chrome -> png + 像素统计（均值、过曝、死黑）
 ```
 
-Every run leaves evidence. Nothing is judged from memory.
+每次运行都留下证据。没有任何判断来自记忆。
 
-### 2. Check loop
+### 二、检查环
 
-`skills/<slug>/check.mjs` exports `check(ctx)` returning `null` or
-`{ message, fix, skill }`. All checks whose `applies` matches the task kind run
-automatically. A violation blocks the task result and is recorded as a lesson.
+`skills/<slug>/check.mjs` 导出 `check(ctx)`，返回 `null` 或 `{ message, fix, skill }`。所有 `applies` 匹配当前产物类型的检查自动运行。有违规就拦截任务结果，并记成一条教训。
 
-This is the part that makes the loop closed. A skill that cannot fail is decoration:
-- `thin-axis` reads the eval log and refuses a "floor" whose thin axis is not z.
-- `exposure` reads the renderer's own pixel stats and refuses a frame that is clipped
-  or black.
-- `metal-env` refuses a scene with metallic materials and no environment map.
-- `bundle-specifier` refuses a profile whose bundle list disagrees with the package name.
+这是让环闭合的部分。**一个不可能失败的技能就是装饰：**
 
-### 3. Deposition loop
+- `thin-axis` 读评估日志，拒绝一个薄轴不在 z 上的"地板"。
+- `exposure` 读渲染器自报的像素统计，拒绝过曝或全黑的帧。
+- `metal-env` 拒绝"有金属材质但没有环境贴图"的场景。
+- `bundle-specifier` 拒绝 bundle 列表与包名不一致的 profile。
 
-| event | effect |
+### 三、沉淀环
+
+| 事件 | 效果 |
 |---|---|
-| a check fires | `fired += 1`, lesson recorded |
-| feedback score ≥ 4 and verdict `accept` | the skills involved are marked confirmed |
-| feedback verdict `revise` | the note becomes a **draft lesson**, not a skill |
-| the same draft lesson signature appears twice | promoted to `active` — it now blocks |
-| a check has not fired in 50 tasks | `retired` — checks that never fire are cost, not safety |
+| 某个检查触发 | `fired += 1`，记一条教训 |
+| 反馈分数 ≥ 4 且 verdict 为 `accept` | 参与本次任务的技能 `confirmed += 1` |
+| 反馈 verdict 为 `revise` | 备注变成一条**草稿教训**，不是技能 |
+| 同一个草稿签名出现两次 | 升级为 `active`，从此开始拦截 |
+| 某个检查 50 个任务没触发 | 退役（`retired`）——从不触发的检查是成本，不是安全 |
 
-Promotion needs two independent hits because one-off feedback is noise. Retirement
-matters just as much: an over-fitted check list eventually blocks good work, and that
-failure mode is the reason most "self-improving" systems quietly stop being useful.
+升级需要两次独立命中，因为单次反馈是噪声。退役同样重要：检查列表过拟合之后会开始拦截好作品，而这是大多数"自我改进"系统悄悄变得没用的原因。
 
-## The metric
+## 指标
 
-`GET /metrics` returns, per day: tasks, first-pass successes, violations by skill.
+`GET /metrics` 按天返回：任务数、首次通过数、各技能触发次数。
 
-**First-pass rate is the only claim we make.** If it does not rise while you submit
-increasingly ambitious briefs, the RSI loop is not working and should be said out loud
-rather than papered over with more checks.
+**首次通过率是我们唯一敢下的结论。** 如果你交的任务越来越难，而这个数字不涨，那么 RSI 环就是没起作用，应该直说，而不是靠加更多检查来遮住它。
 
-## Why the service is an API and not a chat
+## 为什么做成 API 而不是聊天
 
-So that scoring is part of the protocol. A task cannot be closed without an outcome
-record; feedback is a request, not a conversation. The loop has a shape that can be
-measured, tested, and reviewed — including reviewed by someone who was not in the room
-when the skill was written.
+为了让打分成为协议的一部分。任务不能在没有结果记录的情况下结束；反馈是一次请求，不是一段对话。这个环有形状，可以被测量、被测试、被 review——包括被一个当初写这个技能时并不在场的人 review。
