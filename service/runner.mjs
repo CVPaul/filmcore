@@ -48,7 +48,7 @@ export async function compileSet(root, name, pipe) {
 }
 
 /** Render frames and return per-frame pixel statistics. */
-export async function renderFrames(root, set, times) {
+export async function renderFrames(root, set, times, stage = "stage.html") {
   const dir = join(root, "out", "frames");
   await mkdir(dir, { recursive: true });
   const { server, port } = await listen(0);
@@ -56,7 +56,7 @@ export async function renderFrames(root, set, times) {
   try {
     for (const t of times) {
       const started = Date.now();
-      const { png, pixels } = await frame(port, t, `/film/sets/${set}`);
+      const { png, pixels } = await frame(port, t, `/film/sets/${set}`, undefined, stage);
       const file = join(dir, `t${String(t).replace(".", "p")}.webp`);
       await writeFile(file, png);
       frames.push({ t, bytes: png.length, ms: Date.now() - started, pixels, file: file.replace(root, "") });

@@ -1,0 +1,196 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>html,body{margin:0;background:#000;overflow:hidden}canvas{display:block}</style>
+<script type="importmap">
+{ "imports": {
+  "three": "/three/build/three.module.js",
+  "three/addons/": "/three/examples/jsm/"
+} }
+</script>
+</head>
+<body><canvas id="c"></canvas>
+<script type="module">
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+
+// A shot, not a test render. Everything below is a function of t, so the same t always
+// gives the same frame - a film needs that, otherwise a dropped frame is unrecoverable.
+const W = 1280, H = 720;
+const DURATION = 8.0;
+const p = new URLSearchParams(location.search);
+const t = Number(p.get("t") || 0);
+const set = p.get("set") || "/film/sets/dolly.glb";
+const u = Math.min(1, Math.max(0, t / DURATION));   // 0 at the top of the shot, 1 at the end
+
+// Deterministic noise: Math.random() would make every re-render a different film.
+function rng(seed) {
+  return function () {
+    seed |= 0; seed = (seed + 0x6d2b79f5) | 0;
+    let x = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    x = (x + Math.imul(x ^ (x >>> 7), 61 | x)) ^ x;
+    return ((x ^ (x >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById("c"), antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1);
+renderer.setSize(W, H, false);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.15;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x06070b);
+scene.fog = new THREE.FogExp2(0x06070b, 0.030);
+
+// Brass reflects nothing without an environment and renders as a black hole in frame.
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environmentIntensity = 0.22;
+
+const camera = new THREE.PerspectiveCamera(30, W / H, 0.1, 260);
+
+// The move: a slow push down the corridor, a hand's width of sway, a slight rise.
+// The corridor runs along +z (Sculta's y maps to three's z), the ring sits at z = 30.
+const z = -15 + u * 26;
+const y = 2.05 + u * 0.55 + Math.sin(u * Math.PI * 2) * 0.06;
+const x = Math.sin(u * Math.PI * 1.6) * 0.42;
+camera.position.set(x, y, z);
+camera.lookAt(
+  Math.sin(u * Math.PI * 1.1) * 0.55,
+  4.15 - u * 0.85,
+  30
+);
+camera.rotation.z += Math.sin(u * Math.PI) * 0.006;   // a breath of tilt, no more
+
+scene.add(new THREE.HemisphereLight(0x2c3a52, 0x0b0806, 0.55));
+
+// The ring is the only light source in the story: everything else is its spill.
+const portal = new THREE.PointLight(0xffb45c, 420, 70, 2);
+portal.position.set(0, 4.6, 30);
+scene.add(portal);
+
+const key = new THREE.DirectionalLight(0xffd2a0, 0.9);
+key.position.set(-7, 16, 42);
+scene.add(key);
+
+// Cold counter-light from behind camera so the columns are silhouettes, not flat panels.
+const back = new THREE.DirectionalLight(0x6f9cff, 0.45);
+back.position.set(4, 6, -18);
+scene.add(back);
+
+// Dust in the light. Positions drift with t, so the air moves while the camera moves.
+// Kept small and faint: a particle large enough to read as a square reads as a bug.
+const dust = (() => {
+  const n = 5000, r = rng(20261214);
+  const pos = new Float32Array(n * 3), seedA = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    pos[i * 3] = (r() - 0.5) * 15;
+    pos[i * 3 + 1] = 0.4 + r() * 7.5;
+    pos[i * 3 + 2] = -8 + r() * 40;   // never in front of the lens
+    seedA[i] = r() * 6.283;
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+  const mat = new THREE.PointsMaterial({
+    color: 0xffd2a0, size: 0.018, transparent: true, opacity: 0.30,
+    blending: THREE.AdditiveBlending, depthWrite: false, sizeAttenuation: true,
+  });
+  const pts = new THREE.Points(geo, mat);
+  pts.userData = { seedA, base: pos.slice() };
+  scene.add(pts);
+  return pts;
+})();
+
+// The glow the ring casts into the air. A point light alone gives a lit ring with a hard
+// edge; the halo is what makes it read as a source rather than an object.
+const halo = (() => {
+  const c = document.createElement("canvas");
+  c.width = c.height = 256;
+  const g2 = c.getContext("2d");
+  const grad = g2.createRadialGradient(128, 128, 0, 128, 128, 128);
+  grad.addColorStop(0.00, "rgba(255,196,128,0.95)");
+  grad.addColorStop(0.28, "rgba(255,166,92,0.42)");
+  grad.addColorStop(0.62, "rgba(220,120,60,0.10)");
+  grad.addColorStop(1.00, "rgba(180,90,40,0)");
+  g2.fillStyle = grad;
+  g2.fillRect(0, 0, 256, 256);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const sprite = new THREE.Sprite(new THREE.SpriteMaterial({
+    map: tex, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true, opacity: 0.55,
+  }));
+  sprite.position.set(0, 4.6, 31.6);
+  sprite.scale.set(19, 19, 1);
+  scene.add(sprite);
+  return sprite;
+})();
+
+new GLTFLoader().load(set, (gltf) => {
+  const stage = gltf.scene;
+  stage.traverse((o) => {
+    if (!o.isMesh) return;
+    o.castShadow = true;
+    o.receiveShadow = true;
+    o.material.envMapIntensity = 1.0;
+  });
+  scene.add(stage);
+
+  // Drift the dust: a function of t only.
+  const { seedA, base } = dust.userData;
+  const arr = dust.geometry.attributes.position.array;
+  for (let i = 0; i < seedA.length; i++) {
+    arr[i * 3] = base[i * 3] + Math.sin(seedA[i] + t * 0.35) * 0.16;
+    arr[i * 3 + 1] = base[i * 3 + 1] + Math.cos(seedA[i] * 1.7 + t * 0.22) * 0.22;
+    arr[i * 3 + 2] = base[i * 3 + 2] + Math.sin(seedA[i] * 0.6 + t * 0.15) * 0.10;
+  }
+  dust.geometry.attributes.position.needsUpdate = true;
+
+  renderer.render(scene, camera);
+
+  // Grade and vignette on a 2D canvas: a film look is not a scene property, and doing
+  // it here keeps the 3D stage honest about what it actually drew.
+  const out = document.createElement("canvas");
+  out.width = W; out.height = H;
+  const ctx = out.getContext("2d");
+  ctx.drawImage(renderer.domElement, 0, 0);
+
+  const g = ctx.createRadialGradient(W * 0.5, H * 0.52, H * 0.28, W * 0.5, H * 0.5, H * 0.95);
+  g.addColorStop(0, "rgba(0,0,0,0)");
+  g.addColorStop(1, "rgba(0,0,0,0.62)");
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, W, H);
+
+  // A little grain, seeded by the frame so it flickers like film rather than a static mask.
+  const r = rng(Math.round(t * 1000) + 7);
+  ctx.globalAlpha = 0.035;
+  for (let i = 0; i < 5200; i++) {
+    const v = r() > 0.5 ? 255 : 0;
+    ctx.fillStyle = `rgb(${v},${v},${v})`;
+    ctx.fillRect(r() * W, r() * H, 1, 1);
+  }
+  ctx.globalAlpha = 1;
+
+  const div = document.createElement("div");
+  div.id = "frame";
+  div.textContent = out.toDataURL("image/webp", 0.92);
+  document.body.appendChild(div);
+
+  const data = ctx.getImageData(0, 0, W, H).data;
+  let sum = 0, clip = 0, dark = 0;
+  for (let i = 0; i < data.length; i += 4) {
+    const lum = (0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2]) / 255;
+    sum += lum;
+    if (data[i] > 250 && data[i + 1] > 250 && data[i + 2] > 250) clip += 1;
+    if (lum < 8 / 255) dark += 1;
+  }
+  const n = W * H;
+  document.title = `t=${t} mean:${(sum / n).toFixed(4)} clip:${(clip / n).toFixed(4)} dark:${(dark / n).toFixed(4)}`;
+}, undefined, (err) => {
+  document.title = "LOAD FAILED: " + err.message;
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${err.message}</pre>`);
+});
+</script></body></html>

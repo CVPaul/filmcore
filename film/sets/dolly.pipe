@@ -1,0 +1,21 @@
+# 「长廊」- a corridor that ends in a brass hoop.
+# Sculta is Z-up: the floor is thin in z, and everything that stands up is centred on
+# its own height, so `at` z is half the height.
+#
+# No monolith. A slab behind the ring blocked the only light in the frame and read as a
+# grey wall; the corridor should end in fog with the hoop burning in it.
+
+ground = box(90, 90, 0.4) | mat("basalt", color=(0.075, 0.075, 0.085), metallic=0.0, roughness=0.92) | align("z", "min", 0)
+walk   = box(7.2, 90, 0.10) | mat("worn", color=(0.145, 0.135, 0.128), metallic=0.0, roughness=0.62) | align("z", "min", 0.4) | align("x", "center", 0) | align("y", "center", 0)
+
+# Two ranks of columns, receding, so the corridor has rhythm rather than length.
+_col   = cyl(0.42, 7.0) | mat("pale", color=(0.42, 0.40, 0.37), metallic=0.0, roughness=0.55)
+_pat   = [(-3.9, -28, 3.5), (3.9, -28, 3.5), (-3.9, -20, 3.5), (3.9, -20, 3.5),
+          (-3.9, -12, 3.5), (3.9, -12, 3.5), (-3.9, -4, 3.5), (3.9, -4, 3.5),
+          (-3.9, 4, 3.5), (3.9, 4, 3.5), (-3.9, 12, 3.5), (3.9, 12, 3.5)]
+cols   = inst(_col, at=_pat, name="colonnade")
+
+# The hoop the shot walks into, standing on edge so the corridor can pass through it.
+# Brass needs an environment or it renders black; it needs a light behind it, which is
+# the stage's job, not the set's.
+ring   = torus(4.0, 0.26) | mat("brass", color=(0.78, 0.56, 0.24), metallic=0.92, roughness=0.28) | rot(90, 0, 0) | align("z", "center", 4.6) | align("x", "center", 0) | align("y", "center", -30)
