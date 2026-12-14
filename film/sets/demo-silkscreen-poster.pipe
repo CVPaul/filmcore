@@ -1,0 +1,6 @@
+# Silkscreen travel poster, frame 0. Opaque flat inks on one cream sheet: the
+# artwork is pulled in web/stage.html (Canvas 2D, one Path2D per ink) and carried
+# by an orthographic camera that fills the frame. This pipe supplies the stock.
+# Sculta is Z-up: an upright sheet is thin in y (x = width, y = thickness, z = height).
+stock  = box(12.80, 0.04, 7.20) | mat("paper", color=(0.949, 0.906, 0.824), metallic=0, roughness=1.0)
+deckle = box(12.88, 0.03, 7.28) | move(0, -0.025, 0) | mat("deckle", color=(0.918, 0.871, 0.780), metallic=0, roughness=1.0)

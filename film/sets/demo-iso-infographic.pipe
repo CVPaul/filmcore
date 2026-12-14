@@ -1,0 +1,13 @@
+# Isometric Infographic, frame 0. A cutaway board of one city lot: rain is caught on a
+# flat roof, stored in a buried cistern, then fed to a planter by a drip line. The
+# picture itself is drawn 1:1 in web/stage.html (Canvas2D, true 30-degree projection),
+# so this set declares the same substrate in Sculta so the two descriptions agree:
+# the pale paper, the floating 13x9 board with its soil strata, the cistern tank and
+# its water, and the house on top. Z-up; the board's top surface is z=0.
+paper  = box(40, 40, 0.08) | align("z","min",-2.60) | mat("paper", color=(0.955, 0.929, 0.867), metallic=0.0, roughness=0.95)
+slab   = box(13, 9, 1.10) | align("z","min",-1.10) | mat("board", color=(0.902, 0.875, 0.788), metallic=0.0, roughness=0.92)
+loam   = box(12.9, 8.9, 0.10) | align("z","min",-0.10) | mat("loam", color=(0.420, 0.318, 0.220), metallic=0.0, roughness=0.95)
+house  = box(3.80, 3.00, 2.50) | move(-3.40, -1.80, 1.25) | mat("house_clay", color=(0.784, 0.475, 0.310), metallic=0.0, roughness=0.85)
+tank   = box(2.70, 1.90, 0.74) | move(-0.45, 2.15, -0.55) | mat("cistern_teal", color=(0.184, 0.620, 0.557), metallic=0.0, roughness=0.55)
+water  = box(2.50, 1.70, 0.30) | move(-0.45, 2.15, -0.71) | mat("stored_water", color=(0.235, 0.490, 0.690), metallic=0.0, roughness=0.35)
+bed    = box(3.60, 3.20, 0.18) | move(3.90, -1.50, 0.09) | mat("planter", color=(0.549, 0.651, 0.471), metallic=0.0, roughness=0.94)

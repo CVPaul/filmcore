@@ -1,0 +1,15 @@
+# Helios core: the artifact that is scanned in the hologram.
+# Z-up. Frame 0 sits mid-scan with the upper ring pulled out for inspection.
+
+base  = cyl(1.95, 0.20) | cut(cyl(1.60, 0.34)) | move(0, 0, 0.75) 
+drum  = cyl(1.25, 0.85) | move(0, 0, 1.32)                           
+core  = cyl(0.40, 2.60) | move(0, 0, 2.00)                           
+ring1 = cyl(1.42, 0.18) | cut(cyl(1.10, 0.34)) | move(0, 0, 2.45) 
+ring2 = cyl(1.18, 0.16) | cut(cyl(0.90, 0.32)) | move(0, 0, 3.05) 
+cap   = cyl(0.76, 0.30) | move(0, 0, 3.52)                           
+vane_l = box(0.90, 0.14, 0.12) | move(-1.55, 0, 1.32)
+vane_r = box(0.90, 0.14, 0.12) | move( 1.55, 0, 1.32)
+vane_f = box(0.14, 0.90, 0.12) | move(0, -1.55, 1.32)
+vane_b = box(0.14, 0.90, 0.12) | move(0,  1.55, 1.32)
+_strut = box(0.10, 0.10, 1.55)
+struts = inst(_strut, at=[(1.18,0,2.05),(-1.18,0,2.05),(0,1.18,2.05),(0,-1.18,2.05)], name="struts")

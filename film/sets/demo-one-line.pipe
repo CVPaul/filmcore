@@ -1,0 +1,5 @@
+# One-line Drawing, frame 0. The only real object is the substrate: a warm sheet,
+# thin in y (Z-up), and its slightly larger backing. Everything on the sheet is the
+# single ink line, drawn on Canvas 2D in web/stage.html and carried by an ortho camera.
+sheet   = box(12.8, 0.03, 7.2)  | mat("paper",   color=(0.957, 0.937, 0.894), metallic=0, roughness=0.98)
+backing = box(12.92, 0.02, 7.32) | move(0, -0.03, 0) | mat("backing", color=(0.90, 0.86, 0.77), metallic=0, roughness=0.98)

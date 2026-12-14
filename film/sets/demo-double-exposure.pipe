@@ -1,0 +1,9 @@
+# Double Exposure, frame 0. Two negatives, one print: a hare's backlit profile is a
+# window onto the village it carries, while the world outside is a high-key dusk sea.
+# The picture is painted at 1:1 in web/stage.html (orthographic camera), so this file
+# only declares the substrate: a photographic sheet thin in y (the picture plane), a
+# cold rim, and one warm glass bead to keep the print's only colour anchored to a lamp.
+sheet = box(16, 0.05, 9) | mat("print_emulsion", color=(0.86, 0.855, 0.845), metallic=0.0, roughness=0.92)
+rim   = box(16.2, 0.075, 0.06) | move(0, -0.004, 4.53) | mat("cold_rim", color=(0.30, 0.32, 0.35), metallic=0.6, roughness=0.35)
+rim2  = box(16.2, 0.075, 0.06) | move(0, -0.004, -4.53) | mat("cold_rim", color=(0.30, 0.32, 0.35), metallic=0.6, roughness=0.35)
+bead  = sphere(0.05) | move(5.8, -0.10, -3.2) | mat("lamp_glass", color=(1.0, 0.63, 0.26), metallic=0.0, roughness=0.25)

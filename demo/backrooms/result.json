@@ -1,0 +1,22 @@
+{
+  "style": "Liminal Found Footage",
+  "zh": "后室录像带",
+  "category": "胶片录像 Film & Tape",
+  "taskId": "458c3044",
+  "status": "ok",
+  "costUsd": 2.1576063999999997,
+  "turns": 62,
+  "ms": 231902,
+  "violations": [],
+  "frames": [
+    {
+      "t": 0,
+      "pixels": {
+        "mean": 0.2231,
+        "clip": 0.0011,
+        "dark": 0.2648
+      }
+    }
+  ],
+  "report": "做完了。一帧静帧在 `out/frames/t0.png`。\n\n## 做了什么\n\n**场景（`film/sets/demo-backrooms.pipe`，46 行，由 `scripts/gen-backrooms.mjs` 生成）**\n- 芥末黄办公室走廊：踢脚深棕、墙脚污带、地毯接缝和随机色块、吊顶龙骨网格\n- 规则告示墙 + 一个无门楣的开口，通向重复的隔断门洞（同一开口重复四次）\n- 吊顶荧光灯板两排，一根偏绿；z 深处一段是死灯区\n- 唯一的饱和色：走廊尽头正面朝向镜头的红色报警灯，`emissive_strength=14`\n\n**舞台（`web/stage.html`）**\n- 3D 只渲 720×540，4:3 上采样进 960×720 的 1280×720 画幅，左右加黑边\n- 3D 光源用 6 个点光源 + 半球光近似“平光无影”，加 Bloom，阈值 2.0 只有红灯过阈值\n- 规则告示是 canvas 纹理贴在真实 Plane 上（纸纹、胶带、表单号、五条规则、Management 落款），镜头与纸面平行\n- VHS 是二维 canvas 通路：逐行低幅抖动、桶形、色度右拖、lifted blacks、grain、dropout、一条 tracking 撕裂、底部 head-switching 带、暗角；OSD/标题/字幕在磁带之后画，保持干净\n- OSD：REC 点、电量、NOV 12 1997、02:41:07；片头标题 `EAST WING / TAPE 04`；CEA-608 字幕 `[FLUORESCENT HUM]`\n\n**验证**\n- `sculta eval`：`OK [16ms] parts=36 insts=119`，36 个部件全部 `WT=ok`\n- `node engine/render.mjs /film/sets/demo-backrooms.glb 0`：`mean=0.2231 clip=0.0011 dark=0.2648`\n- `npm test`：12/12 通过；没有改任何 `check.mjs`\n\n## 看图是什么感觉\n\n像一盘录像带停在一个没人上班的楼层：芥末墙很满，纸被胶带压在墙上，五条规则能读；画面右边一眼穿进走廊——吊顶灯板一块接一块退进暗处，同样的门框套着门框，最里面一颗红灯是画面里唯一发亮的东西。颗粒、色偏、柔和暗角和底部那条 head-switch 亮带都在提醒你这不是数码截图。空、重复、礼貌的官僚语气都在，但没有任何东西追人。\n\n## 还不满意\n\n- **光照是近似的**：参考要的是“成千上万盏灯写进浮点纹理、逐像素求和”，这里只有 6 个点光源 + 半球光。因此没有真正的局部光跟随雾，也没有让死灯区成为“光里的洞”；远处变暗主要靠雾和撤灯。\n- **告示是 canvas 贴图**，不是程序化印刷；纸面偏平，下半部分受光比上半暗，最后一条规则略糊。\n- **VHS 不是逐像素 shader**：色度拖尾只是偏移叠加，没有真正的亮度振铃/边缘增强；head-switching 只有一条固定带，tracking 撕裂也是单条。\n- **布景是单点构图**，不是手工排好的行走路线；“无穷重复”目前靠门洞套叠和雾暗示，可靠性取决于这个机位。\n- 吊顶灯板还是略“干净”，OSD 字体是 Courier 而非真正的手工点阵字模。"
+}

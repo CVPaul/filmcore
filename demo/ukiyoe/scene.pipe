@@ -1,0 +1,7 @@
+# Ukiyo-e print, frame 0. The picture is a woodblock print on washi: flat ink blocks,
+# bokashi sky, key lines, a paper margin. None of that is three-dimensional, so it is
+# drawn in web/stage.html on a 2D canvas and carried by an orthographic camera.
+# This pipe supplies the sheet the print is pulled onto. Sculta is Z-up: an upright
+# sheet is thin in y (x = width, y = thickness, z = height).
+sheet = box(12.8, 0.03, 7.2) | mat("washi", color=(0.937, 0.886, 0.776), metallic=0, roughness=0.96)
+backing = box(12.94, 0.02, 7.34) | move(0, -0.035, 0) | mat("backing", color=(0.84, 0.79, 0.69), metallic=0, roughness=0.98)

@@ -1,0 +1,6 @@
+# Scratch Film, frame 0. The style is the film stock itself: warm black emulsion,
+# every bright line a cut through it. It is two-dimensional, so web/stage.html
+# scratches the whole picture on a 2D canvas; this sheet is the substrate the
+# orthographic view faces, not a set to walk around in. Sculta is Z-up: the sheet
+# is wide in x, tall in z, thin in y.
+emulsion = box(15.2, 0.04, 8.55) | align("z","center",0) | align("x","center",0) | mat("emulsion", color=(0.020,0.016,0.012), metallic=0.0, roughness=0.96)

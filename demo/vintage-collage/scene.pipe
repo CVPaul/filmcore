@@ -1,0 +1,7 @@
+# Vintage Engraving Collage, frame 0. Flat craft: the whole picture is printed
+# matter (engravings, a news clipping, a stamp, a data engraving) cut out and
+# pasted on a paper table, so it is drawn in web/stage.html with Canvas 2D and
+# carried by an orthographic camera. This pipe is only the sheet underneath.
+# Sculta is Z-up: an upright sheet is thin in y (x = width, y = thickness, z = height).
+sheet   = box(12.8, 0.03, 7.2) | mat("oldpaper", color=(0.925, 0.875, 0.761), metallic=0, roughness=0.99)
+backing = box(12.92, 0.02, 7.32) | move(0, -0.035, 0) | mat("table", color=(0.66, 0.56, 0.42), metallic=0, roughness=1.0)

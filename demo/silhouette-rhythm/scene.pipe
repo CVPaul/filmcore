@@ -1,0 +1,5 @@
+# Silhouette Rhythm, frame 0. The picture itself - sky, sun, water, silhouettes,
+# reflections and droplets - is one fragment shader in web/stage.html. This file
+# declares the substrate that frame stands on: a wide, dark sheet thin in z (Z-up,
+# so the floor lies flat instead of standing up as a wall).
+sheet = box(24, 14, 0.06) | align("z", "center", 0) | mat("water_sheet", color=(0.035, 0.014, 0.045), metallic=0.0, roughness=0.85)

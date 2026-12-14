@@ -1,0 +1,9 @@
+# Sci-Fi Sitcom Toon, frame 0. The picture is hand-drawn 2D: boiling ink outlines,
+# flat fills, one glowing portal. It is painted 1:1 in web/stage.html (Canvas2D),
+# so this file declares only the room substrate the painted frame reads its scale
+# from. Sculta is Z-up: the floor is thin in z, the back wall is thin in y.
+floor = box(16, 9, 0.06) | align("z", "min", 0) | mat("toon_floor", color=(0.867, 0.635, 0.306), metallic=0.0, roughness=0.95)
+wall  = box(16, 0.16, 5.0) | align("z", "min", 0) | move(0, 4.42, 0) | mat("toon_wall", color=(0.114, 0.353, 0.369), metallic=0.0, roughness=0.95)
+rug   = box(5.6, 3.2, 0.02) | align("z", "min", 0.05) | move(-2.9, -1.0, 0) | mat("toon_rug", color=(0.557, 0.200, 0.141), metallic=0.0, roughness=0.95)
+couch = box(4.8, 1.25, 1.35) | align("z", "min", 0.06) | move(-4.0, -2.2, 0) | mat("toon_couch", color=(0.090, 0.290, 0.306), metallic=0.0, roughness=0.95)
+washer = box(3.0, 1.4, 2.9) | align("z", "min", 0.06) | move(5.0, -1.9, 0) | mat("toon_washer", color=(0.957, 0.863, 0.659), metallic=0.0, roughness=0.95)

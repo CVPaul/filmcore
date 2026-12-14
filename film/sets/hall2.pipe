@@ -1,0 +1,5 @@
+floor = box(60, 60, 0.3) | mat("stone", color=(0.34,0.33,0.31), metallic=0.0, roughness=0.85) | align("z","center",0)
+mono  = box(1.1, 1.1, 6.4) | mat("basalt", color=(0.16,0.15,0.14), metallic=0.15, roughness=0.35) | align("z","min",0.15) | align("x","center",0) | align("y","center",0)
+_col  = cyl(0.26, 5.2)     | mat("stone", color=(0.30,0.29,0.27), metallic=0.0, roughness=0.8)
+cols  = inst(_col, at=[(-4.2,-4.2,2.6),(4.2,-4.2,2.6),(-4.2,4.2,2.6),(4.2,4.2,2.6),(-4.2,0.0,2.6),(4.2,0.0,2.6)], name="colonnade")
+ring  = cyl(2.6, 0.22) | cut(cyl(2.15, 0.3)) | mat("brass", color=(0.62,0.45,0.2), metallic=0.95, roughness=0.22) | rot(1.5708, 0, 0) | align("z","center",4.6) | align("x","center",0) | align("y","center",0)

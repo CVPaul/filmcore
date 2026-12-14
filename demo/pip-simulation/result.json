@@ -1,0 +1,22 @@
+{
+  "style": "Blob Simulation",
+  "zh": "小人模拟实验",
+  "category": "数据地图 Data & Maps",
+  "taskId": "ae3e91aa",
+  "status": "ok",
+  "costUsd": 4.9846232,
+  "turns": 57,
+  "ms": 390899,
+  "violations": [],
+  "frames": [
+    {
+      "t": 0,
+      "pixels": {
+        "mean": 0.8323,
+        "clip": 0,
+        "dark": 0
+      }
+    }
+  ],
+  "report": "## 结果\n\n**做了什么**\n\n- 新建 `scripts/gen-pip-simulation.mjs`：跑了一次确定性个体模拟（seed 7，240 tick，180 个 Pip，食物/能量/死亡/繁殖），把最终位置写成 53 行的 `film/sets/demo-pip-simulation.pipe`（上限 60）。存活 99、进入统计柱 85、仍在走进来 13、翻倒的 spent 111（画面里放 18 个）。主角是能量最高的幸存者（rose 队）。\n- 场景：暖白纸板 + 1/5 单位印刷网格；五个队伍色的磨砂 \"mochi\" Pip（车削体 + 脚 + 卷毛，眼睛/高光为几何件）；右侧五条印刷 census 柱，每队幸存者按 3 列 × 多行站进去，柱长就是人数；薄荷食物粒；翻倒的灰色 spent Pip；近景一只 2.25× 的主角，带眉毛、腮红、弧形嘴。\n- `web/stage.html` 只对 `set.includes(\"pip-simulation\")` 生效：中性色调映射、曝光 0.94、暖主光 + 冷背光、RoomEnvironment 0.42、雾、柔影 + 径向接触影；census 标题、色阶、队名、页脚统计全部是躺平的 canvas 纹理平面；页脚数字从 pipe 里一个隐藏的 `meta_stats_*` 节点读出。其它 set 走原来的舞台（用 `demo-brick-toy` 渲了一张确认没坏）。\n- 渲了 `node engine/render.mjs /film/sets/demo-pip-simulation.glb 0`，帧在 `out/frames/t0.png`。\n\n**我在图里看到的**\n\n纸板是被暖光压住的米色，细网格在近处清楚、远处退掉；右边五列 Pip 真的读成柱状图——cobalt 6 行、violet 4 行、rose 6 行、tomato 6 行、butter 5 行，柱高有差异，每只都露出两只眼睛，像一排排数据点。左边的 spent Pip 是翻倒的灰色小团，薄荷食物粒是仅有的绿色。主角站在左下前景，粉身、圆腹、腮红、黑眼白高光，视线拉得住。没有任何过曝/死黑：`mean=0.8323 clip=0 dark=0`。构图是安静的实验台，不是信息图。\n\n**还不满意**\n\n1. **图表贴片有一层很淡的白膜和边界**。MultiplyBlending 的接触影在这台 headless SwiftShader 上直接渲成白毯，所以接触影改用了 alpha 径向渐变；图表平面在 transparent 下也留了一点白色底膜。试过 alphaTest 不透明方案，字会锯齿，最后选了字更平滑的透明版本。这是本帧最明显的妥协。\n2. **没有纤维法线贴图**。Sculta GLB 不带 UV，1024² 的纤维法线没法贴；绒面只靠 sheen + 高光压低近似，远看是哑光玩具，近看不像植绒。\n3. **没有真正的 2× 超采样、物理景深和 mux 胶片颗粒**，只有雾、很轻的暗角和一个 shader 里的小噪点。风格里要求的浅景深近景/全景差异没有实现。\n4. **统计柱很挤**，印刷轨道和行刻度偏淡；每队最多显示 18 只，超过的 13 只被放在中景\"还在走过来\"，所以柱长在 18 处封顶，不是完整分布。\n5. **只做了一帧**，表情切换/眨眼没有机会验证；除了主角，其它 Pip 只有眼睛，没有腮红和嘴。\n\n改动只在 `film/sets/demo-pip-simulation.pipe`、`scripts/gen-pip-simulation.mjs`、`web/stage.html`，没有动其它 demo 或 check.mjs。"
+}

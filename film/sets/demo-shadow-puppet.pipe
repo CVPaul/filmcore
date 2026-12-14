@@ -1,0 +1,6 @@
+# Shadow puppetry, frame 0. The whole image is transmitted light through cloth, so
+# the scene is drawn in web/stage.html as a 2D transmission canvas; this pipe only
+# supplies the cotton screen and its backing. Sculta is Z-up: the screen is thin in
+# y (x = width, y = thickness, z = height).
+screen  = box(12.8, 0.03, 7.2) | mat("cotton", color=(0.97, 0.95, 0.9), metallic=0, roughness=0.98)
+backing = box(12.94, 0.02, 7.34) | move(0, -0.035, 0) | mat("backing", color=(0.16, 0.11, 0.08), metallic=0, roughness=0.9)

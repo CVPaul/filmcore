@@ -1,0 +1,4 @@
+# Comic History Cartoon — the table under the page. Frame 0 is close on the page,
+# so the table only shows as a warm border; the page itself is printed in web/stage.html.
+# Sculta is Z-up: the tabletop is thin in z.
+table = box(40, 40, 0.6) | align("z","min",-0.6) | mat("table_warm_grey", color=(0.482, 0.416, 0.341), metallic=0.0, roughness=0.95)

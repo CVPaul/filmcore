@@ -1,0 +1,22 @@
+{
+  "style": "Broadcast News Package",
+  "zh": "电视新闻包装",
+  "category": "剪辑纪实 Edit & Documentary",
+  "taskId": "46eb398c",
+  "status": "ok",
+  "costUsd": 1.813176,
+  "turns": 23,
+  "ms": 165266,
+  "violations": [],
+  "frames": [
+    {
+      "t": 0,
+      "pixels": {
+        "mean": 0.1449,
+        "clip": 0,
+        "dark": 0.0387
+      }
+    }
+  ],
+  "report": "已完成并渲染、看过图。\n\n## 做了什么\n\n**frame 0 选的是“第一条新闻上屏”的公告帧**，不是 stinger 的起始帧——静帧无法表达 0–1.5s 的击打序列，选这一帧才能把整个包装系统一次说清：\n\n- **全屏图形**：机械翻牌板（split-flap）读出 `4102.85`，下方是同一条板面上的日内阈值折线，金色虚线 `4,000`，14:52 穿越点带 ring 和标签。\n- **包装系统**：右上角平行四边形台标（accent 渐变 + 金条/墨条 + `AI NEWS`）、左上角 `SCHEMATIC / 示意图` 角标、纸色下三分之一横条（accent `财经 MARKETS` 标签 + 50px 中文标题 + 英文行 + `01 STORY` 墨色端块）、右栏墨卡（accent 顶边、`+2.58%`、阈值 4,000、`CONFIRMED` 印章）、右对齐来源行、居中 mono 日期行。\n- **2D/3D 分工**：所有平面图形都画在 1920×1080 canvas 上，经正交相机贴满画面；唯一的真三维物体是翻牌板——7 块有厚度的瓷砖、七段笔画数字、真实投影和金色顶边。pipe 由 `scripts/gen-news-package.mjs` 生成，**55 行 / 51 个部件**，没有把手写部件堆进 pipe。\n\n## 验证\n\n- `sculta eval`：`OK [19.88ms] parts=51`，**51/51 WT=ok**\n- `node engine/render.mjs ... 0`：`mean=0.1449 clip=0 dark=0.0387`（无过曝、无死黑）\n- 已打开 `out/frames/t0.png` 看图。\n\n## 看图的感觉\n\n整体像一档财经新闻的收盘板：橙色 + 金色 + 纸白在近黑底上很稳，翻牌板的体量感和投影让它不只是“画出来的数字”，横条的粗中文标题压得住画面，右侧卡片把“破 4,000”这一件事说清楚。画面干净，没有 crawl 和字幕。\n\n## 还不满意\n\n1. **翻牌字形偏“电子钟”**：七段笔画读得清，但缺少真实翻牌那种圆角和字重变化；金顶边帮助了机械感，缝隙投影仍偏弱。\n2. **板面内折线被压得很扁**（122px 高），它更像读数板的注脚，不像风格基准里那种完整的 threshold chart；如果这帧要主打图表，应该把板缩成读数条、把图表放到主内容区。\n3. **字体是系统字体**（雅黑 / Arial Narrow / Consolas），不是广播包装的浓缩无衬线；没有字体素材可引入，只能到此为止。\n4. 静帧里没有 rundown 的“四个故事”结构，也没有节目顺序；这是单帧媒介的限制，已在上面说明选帧理由。\n\n改动仅：`web/stage.html`、`film/sets/demo-news-package.pipe`（及生成的 `.glb`）、`scripts/gen-news-package.mjs`。`hall.pipe`、其它 demo、`check.mjs` 均未动。"
+}

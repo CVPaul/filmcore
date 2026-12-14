@@ -1,0 +1,18 @@
+# Instruction Manual Art, frame 0. The picture is the printed page and is drawn 1:1
+# in web/stage.html as Canvas2D (true isometric 45/35.264, one ink weight, flat fills).
+# This set declares the same sheet and the step-3 assembly in real centimetres, Z-up,
+# so the Sculta description and the drawing agree part for part.
+paper = box(260, 146, 0.08) | align("z","min",-0.08) | mat("paper", color=(0.957, 0.945, 0.918), metallic=0.0, roughness=0.96)
+leg_a = box(4, 4, 42) | move(-19, -19, 21) | mat("fitted_top", color=(0.988, 0.984, 0.969), metallic=0.0, roughness=0.90)
+leg_b = box(4, 4, 42) | move(19, -19, 21) | mat("fitted_top", color=(0.988, 0.984, 0.969), metallic=0.0, roughness=0.90)
+leg_c = box(4, 4, 42) | move(-19, 19, 21) | mat("fitted_top", color=(0.988, 0.984, 0.969), metallic=0.0, roughness=0.90)
+leg_d = box(4, 4, 42) | move(19, 19, 21) | mat("fitted_top", color=(0.988, 0.984, 0.969), metallic=0.0, roughness=0.90)
+rail_n = box(34, 3, 4) | move(0, -19, 37) | mat("fitted_left", color=(0.925, 0.910, 0.875), metallic=0.0, roughness=0.90)
+rail_s = box(34, 3, 4) | move(0, 19, 37) | mat("fitted_left", color=(0.925, 0.910, 0.875), metallic=0.0, roughness=0.90)
+rail_w = box(3, 34, 4) | move(-19, 0, 37) | mat("fitted_right", color=(0.863, 0.843, 0.800), metallic=0.0, roughness=0.90)
+rail_e = box(3, 34, 4) | move(19, 0, 37) | mat("fitted_right", color=(0.863, 0.843, 0.800), metallic=0.0, roughness=0.90)
+seat = box(46, 46, 3) | move(0, 0, 57.5) | mat("new_part", color=(0.969, 0.827, 0.353), metallic=0.0, roughness=0.82)
+cap_a = cyl(1.2, 0.8) | move(-18, -18, 59.4) | mat("cap", color=(0.851, 0.843, 0.820), metallic=0.0, roughness=0.55)
+cap_b = cyl(1.2, 0.8) | move(18, -18, 59.4) | mat("cap", color=(0.851, 0.843, 0.820), metallic=0.0, roughness=0.55)
+cap_c = cyl(1.2, 0.8) | move(-18, 18, 59.4) | mat("cap", color=(0.851, 0.843, 0.820), metallic=0.0, roughness=0.55)
+cap_d = cyl(1.2, 0.8) | move(18, 18, 59.4) | mat("cap", color=(0.851, 0.843, 0.820), metallic=0.0, roughness=0.55)

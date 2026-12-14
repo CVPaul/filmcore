@@ -1,0 +1,7 @@
+# 1930s rubber-hose cartoon, frame 0. The film is flat: ink on a paper sheet, one
+# 4:3 gate, film damage over the top. web/stage.html paints the picture at 2x and
+# shows it 1:1 through an orthographic camera, so this file declares only the
+# substrate. Z-up: the paper's big face is x-y and it is thin in z.
+paper = box(16, 9, 0.08) | align("z", "center", 0) | mat("cartoon_paper", color=(0.862, 0.862, 0.862), metallic=0.0, roughness=0.96)
+floor = box(16, 9, 0.30) | align("z", "min", -0.30) | mat("ink_floor", color=(0.138, 0.138, 0.138), metallic=0.0, roughness=0.90)
+card  = box(6.2, 1.05, 0.04) | move(0, -2.65, 0.30) | mat("title_card", color=(0.082, 0.082, 0.082), metallic=0.0, roughness=0.88)

@@ -1,0 +1,22 @@
+{
+  "style": "Low-poly Isometric Island",
+  "zh": "低多边形等距",
+  "category": "立体微缩 3D & Miniature",
+  "taskId": "9432951d",
+  "status": "ok",
+  "costUsd": 1.5834503999999996,
+  "turns": 42,
+  "ms": 193718,
+  "violations": [],
+  "frames": [
+    {
+      "t": 0,
+      "pixels": {
+        "mean": 0.7294,
+        "clip": 0,
+        "dark": 0
+      }
+    }
+  ],
+  "report": "完成。第 0 秒静帧已渲染并查看过。\n\n## 做了什么\n\n**`film/sets/demo-lowpoly-island.pipe`（29 行，在 60 行限制内）** — 由 `scripts/gen-lowpoly-island.mjs` 生成：\n- 尖顶六棱柱瓦片，轴向坐标转世界坐标（`x = √3(q+r/2)`，`y = 1.5r`），共 43 块\n- 每块瓦片 = 深色侧柱 + 独立的薄顶盖；侧柱顶比盖底再沉 0.08，接缝靠凹槽投影，不 z-fight\n- 高度编码材质：外圈沙滩、内圈草地、一处岩石高地；侧壁按材质分土/砂岩/岩灰\n- 岛底改为六边锥形收窄，形成悬浮岩体的尖底\n- 两座珊瑚屋顶小屋（山墙用两块旋转薄板）、一座青绿锥顶瞭望塔、三棵松、两棵圆冠树、滩石\n- 两座小浮岛；一扇微自发光窗户作为画面里唯一的暖亮点\n\n**`web/stage.html`** — 正交等距相机（等 x/y/z，真等距 35.26°）；屏幕空间垂直渐变天空（无地平线）；平直着色 + 高粗糙度 PBR；RoomEnvironment 环境；GTAO（接缝/檐下）+ 微弱 bloom + Neutral tone mapping；1280×720。\n\n两处命令都跑过：\n```\nOK [33.28ms] parts=9 insts=103，9/9 部件 WT=ok\nt=0 mean=0.7294 clip=0 dark=0\n```\n\n## 看图是什么感觉\n\n粉色天空下的糖模型：奶油色沙滩崖壁、低饱和草绿、珊瑚和青绿的屋顶，六边形一块块垒起来，岛底收成尖锥浮在纯色虚空里，两座小岛在左右下方。等距正交让画面完全平面化，没有透视和地平线。整体是想要的 pastel / low-poly / 模型感。像素统计干净，没有过曝和死黑。\n\n## 还有什么不满意\n\n1. **投影阴影在这个 headless 环境里完全不出。** 我加了一个普通 `Mesh` 红立方体做对照，它也不投影，排除了 GLB/instancing 和场景的问题；PMREM、GTAO、bloom 逐项排除后仍无阴影，判断是 SwiftShader/ANGLE 的阴影贴图路径不工作。所以物体没有落地投影，画面靠平直着色和 GTAO 接缝撑明暗，比风格依据少一层“影子是唯一的暗部”的力量。如果在有真实 GPU 的机器上渲，应该会自己出现。\n2. 主岛上部偏平，沙滩崖壁的六棱锥现在很规则，缺少风格里“每块落下来自带小细节”的随机感；可以在顶部再撒一些碎石或小台阶。\n3. GTAO 的实际效果很淡（接缝本来就有物理凹槽），没有做到把瓦片缝画得很明显。\n4. 瞭望塔的发光窗在这个尺寸下几乎看不见；没有做 tilt-shift 边缘虚化，因为静帧上收益小于风险。\n5. 只用了 void 方案，没有做“多面体海面”；水面 shader 在 15 分钟约束下没把握做稳。\n\n只改了 `film/sets/demo-lowpoly-island.pipe`、`web/stage.html`、`scripts/gen-lowpoly-island.mjs`（以及生成的 `.glb`），没动其它 demo 和 check.mjs。"
+}

@@ -1,0 +1,5 @@
+# Sketchnote, frame 0. This style is a page: dot-grid paper, fineliner, grey
+# marker and one yellow, all drawn at 1280x720 in web/stage.html. Sculta is
+# Z-up, so the sheet lies flat in the XY plane and is thin on z; it exists only
+# so the set has a scene and nothing 3D is faked to fill it.
+sheet = box(12.8, 7.2, 0.02) | align("z", "center", 0) | mat("paper", color=(0.984, 0.980, 0.965), metallic=0.0, roughness=0.98)

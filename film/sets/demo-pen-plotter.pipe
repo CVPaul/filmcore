@@ -1,0 +1,31 @@
+# Pen plotter, frame 0. A flatbed plotter on a desk draws a contour survey.
+# Sculta is Z-up: the sheet lies in XY, thin in z; the gantry rides above it.
+# The ink itself is Canvas 2D on a plane placed by web/stage.html.
+# --- desk, body, bed ---
+desk   = box(46, 28, 0.8)  | align("z","max",-1.40) | mat("desk", color=(0.14,0.085,0.045), metallic=0.0, roughness=0.82)
+chassis= box(13.4, 10.0, 0.85) | align("z","max",-0.55) | mat("chassis", color=(0.225,0.22,0.215), metallic=0.1, roughness=0.55)
+bed    = box(12.0, 8.6, 0.45) | align("z","max",-0.02) | mat("bed", color=(0.145,0.15,0.17), metallic=0.2, roughness=0.38)
+paper  = box(10.06, 7.06, 0.03) | align("z","max",0.0) | mat("paper_edge", color=(0.945,0.925,0.875), metallic=0.0, roughness=0.95)
+# --- rails and gantry ---
+rail_l = box(13.8, 0.55, 0.40) | align("z","max",-0.90) | move(0,-5.15,0) | mat("rail", color=(0.58,0.60,0.62), metallic=0.9, roughness=0.28)
+rail_r = box(13.8, 0.55, 0.40) | align("z","max",-0.90) | move(0,5.15,0)  | mat("rail", color=(0.58,0.60,0.62), metallic=0.9, roughness=0.28)
+post_l = cyl(0.28, 3.10) | align("z","min",-0.90) | move(-1.60,-5.15,0) | mat("post", color=(0.20,0.205,0.22), metallic=0.6, roughness=0.26)
+beam   = box(0.62, 7.30, 0.62) | align("z","min",2.20) | move(-1.60,-2.05,0) | mat("beam", color=(0.26,0.265,0.28), metallic=0.7, roughness=0.22)
+beam_cap = box(0.92, 0.26, 0.92) | align("z","min",2.05) | move(-1.60,1.50,0) | mat("beam_cap", color=(0.30,0.30,0.31), metallic=0.55, roughness=0.28)
+counter = box(0.9, 1.1, 1.1) | align("z","min",2.82) | move(-1.60,-5.30,0) | mat("counter", color=(0.16,0.16,0.17), metallic=0.4, roughness=0.35)
+carriage = box(1.05, 1.05, 0.72) | align("z","max",2.20) | move(-1.60,-0.60,0) | mat("carriage", color=(0.16,0.165,0.18), metallic=0.2, roughness=0.38)
+holder = cyl(0.26, 0.62) | align("z","min",0.98) | move(-1.60,-0.60,0) | mat("holder", color=(0.30,0.31,0.33), metallic=0.85, roughness=0.25)
+pen_red = cyl(0.145, 1.10) | align("z","min",0.32) | move(-1.60,-0.60,0) | mat("pen_red", color=(0.80,0.13,0.10), metallic=0.0, roughness=0.22)
+nib = cyl(0.048, 0.33) | align("z","min",0.0) | move(-1.60,-0.60,0) | mat("nib", color=(0.72,0.73,0.75), metallic=0.95, roughness=0.2)
+# --- pen rack, front right: black, sepia, grey parked; the red stall is empty ---
+rack_base = box(1.75, 5.30, 0.30) | align("z","max",-1.10) | move(6.35,1.55,0) | mat("rack", color=(0.085,0.088,0.10), metallic=0.2, roughness=0.45)
+inst(cyl(0.34, 0.46) | align("z","min",-1.10) | mat("cup", color=(0.045,0.046,0.052), metallic=0.0, roughness=0.6), at=[(6.35,-0.20,0),(6.35,1.00,0),(6.35,2.20,0),(6.35,3.40,0)], name="cups")
+inst(cyl(0.155, 1.35) | align("z","min",-1.02) | mat("barrel_black", color=(0.085,0.085,0.095), metallic=0.0, roughness=0.2), at=[(6.35,-0.20,0)], name="pen_black")
+inst(cyl(0.155, 1.35) | align("z","min",-1.02) | mat("barrel_sepia", color=(0.46,0.235,0.10), metallic=0.0, roughness=0.22), at=[(6.35,1.00,0)], name="pen_sepia")
+inst(cyl(0.155, 1.35) | align("z","min",-1.02) | mat("barrel_grey", color=(0.42,0.42,0.40), metallic=0.0, roughness=0.22), at=[(6.35,2.20,0)], name="pen_grey")
+inst(cyl(0.19, 0.16) | align("z","min",0.33) | mat("cap", color=(0.055,0.056,0.06), metallic=0.0, roughness=0.28), at=[(6.35,-0.20,0),(6.35,1.00,0),(6.35,2.20,0)], name="caps")
+# --- a second, already-plotted sheet on the desk, half out of frame ---
+spare = box(8.4, 6.0, 0.028) | align("z","max",-1.39) | rot(0,0,-8) | move(-8.6,-5.2,0) | mat("spare", color=(0.42,0.40,0.36), metallic=0.0, roughness=0.95)
+# --- controls on the chassis front ---
+panel = box(2.6, 0.12, 0.55) | align("z","min",-1.25) | move(4.6,5.03,0) | mat("panel", color=(0.10,0.10,0.11), metallic=0.1, roughness=0.5)
+inst(cyl(0.055, 0.08, axis=y) | mat("led", color=(0.95,0.55,0.18), metallic=0.0, roughness=0.35, emissive=(0.95,0.45,0.1), emissive_strength=1.4), at=[(3.55,5.10,-1.02),(4.15,5.10,-1.02)], name="leds")

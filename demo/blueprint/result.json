@@ -1,0 +1,22 @@
+{
+  "style": "Blueprint",
+  "zh": "工程蓝图",
+  "category": "线稿图解 Line Diagrams",
+  "taskId": "769c2e02",
+  "status": "ok",
+  "costUsd": 3.322444,
+  "turns": 51,
+  "ms": 331946,
+  "violations": [],
+  "frames": [
+    {
+      "t": 0,
+      "pixels": {
+        "mean": 0.2804,
+        "clip": 0.0002,
+        "dark": 0.0191
+      }
+    }
+  ],
+  "report": "## 做了什么\n\n**`film/sets/demo-blueprint.pipe`**（9 行，由 `scripts/gen-blueprint.mjs` 生成）\n- 只放唯一一件真三维物体：编号 4 的棘轮，已从图纸上“离开”。它在 XZ 平面内、轴朝 Y，14 个齿 + 6 根辐条 + 轮毂/轴，全部 `WT=ok`。\n- 用了 9 行而不是手写几百个部件；齿和辐条由生成脚本算好位置再用 `inst` 实例化。\n\n**`web/stage.html`**\n- 图纸本身是二维的，所以主体用 canvas 2D 画：2560×1440 的 paper/ink 两层，正交相机铺满画面。\n- 程序化蓝晒：fbm 蓝色不均、涂布条纹、纸纤维、两道折痕、漂白纸边、斑点、两处显影药水晕（白线在晕内变软）。\n- 白线分四档粗细；中心线（长-短）、隐藏线（短虚线）、剖切线（长-短-短）齐全。剖面/配重/地基有 45° 细线阴影。\n- 图面内容：标题栏、GENERAL NOTES、PARTS SCHEDULE、REVISION HISTORY、FIG.1 立面、FIG.2 平面、FIG.3 A-A 剖面、尺寸、8 个零件气泡、NOTE / 1 字幕框。字幕同时也写进 GENERAL NOTES 第 8 条。\n- 唯一非蓝色：右下角红色 `PROVISIONAL / NOT FOR FABRICATION` 印章，只出现一次。\n- 三维只用于“那件真东西”：Sculta 棘轮悬在纸上，白色/浅蓝、软体积、微光、长阴影压过图线，并在原绘制位置留下淡得几乎没曝光的印记。相机仍是正交。\n\n**渲染**\n```\nnpx sculta eval --scene --out film/sets/demo-blueprint.glb film/sets/demo-blueprint.pipe\nnode engine/render.mjs /film/sets/demo-blueprint.glb 0\n```\n`OK [19.93ms] parts=4 insts=20`，全部 `WT=ok`。帧：`out/frames/t0.png`\n`mean=0.2804 clip=0.02% dark=1.91%` —— 无过曝、无死黑。\n\n## 看图是什么感觉\n\n第一眼是一张被反复使用过的蓝晒图纸：蓝得深浅不一，有两道折痕，边角发白，右下角被盖了章。画面重心是那枚白色棘轮——它是整张图里唯一有厚度、有高光、有影子落在纸上的东西；影子压过鼓轮和中心线，正是“零件离开了纸”的证据。左边机器画得密，右边 Notes/标题栏/零件表把空白压住，红色 PROVISIONAL 是唯一一口暖气。\n\n叙事也立住了：FIG.1 上只留下棘轮的淡印，零件表第 4 行写 `OFF SHEET`，Notes 第 5 条写 “PART 4 HAS LEFT THE SHEET. DO NOT REORDER.”，修订表 B 行写着同一件事。机器叫 “MACHINE FOR HOLDING A THOUGHT IN PLACE”，字幕是 “First the drawing. The machine is only its consequence.”\n\n## 还不满意的地方\n\n1. **字体不是 OFL 手写体。** 离线环境里没有 Architects Daughter / B612 / Allura，用了系统自带的 Ink Free、Segoe Print、Consolas、Segoe Script。字形接近，但标题的手写“建筑感”还是弱一点。\n2. **铃铛（7 号件）被棘轮的影子压得偏暗。** 影子证明了“离开纸”，但也吃掉了铃铛的一半轮廓。时间够的话我会把铃铛移到横梁左侧、重排 7 号气泡。\n3. **棘轮接近俯视。** 体积主要靠轮毂、倾斜、微光和影子读出来，缺少一个明确的侧向轮廓。再侧一点会更“真”，但会牺牲图纸的正交平面感。\n4. **二维遮挡没有完全按“先填纸再描边”做。** 图本身以线稿为主，只有气泡做了擦除式遮挡；标题栏和零件表没有各自填纸。视觉上没有串线，但不是风格依据里最严格的做法。\n5. **这一帧没有“镜头在读图”的感觉。** 静帧只能给一张正的图；那种缓慢移动的阅读感要靠后面的运动镜头。\n6. 标题栏字段在 720p 下很小，能读但不轻松。\n\n未改 `hall.pipe`、其它 demo、`check.mjs`。改动只有 `web/stage.html`、`film/sets/demo-blueprint.pipe`、生成脚本，以及生成出来的 `.glb`。"
+}

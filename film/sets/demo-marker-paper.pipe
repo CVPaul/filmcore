@@ -1,0 +1,5 @@
+# Marker on Paper, frame 0. The frame is the sheet. Everything on it is drawn
+# in Canvas 2D (web/stage.html) and carried by an orthographic camera; Sculta
+# only supplies the real paper substrate, thin in y under Z-up.
+sheet   = box(12.8, 0.03, 7.2) | mat("paper",   color=(0.980, 0.976, 0.961), metallic=0, roughness=0.99)
+backing = box(12.92, 0.02, 7.32) | move(0, -0.03, 0) | mat("backing", color=(0.93, 0.91, 0.86), metallic=0, roughness=0.99)

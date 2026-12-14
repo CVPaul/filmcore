@@ -1,0 +1,5 @@
+# Manga Panels, frame 0. The page is printed, not modelled: web/stage.html inks the
+# page on a canvas and the camera is orthographic over the sheet. Sculta supplies the
+# paper only. Z-up: the sheet is thin in y (depth after glTF's Y-up conversion), so
+# its big x-z face turns to the camera instead of standing edge-on.
+page = box(12.8, 0.03, 7.2) | mat("paper", color=(0.953, 0.941, 0.910), metallic=0, roughness=0.98)

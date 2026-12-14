@@ -1,0 +1,7 @@
+# Bauhaus Shapes, frame 0. Flat opaque ink on matte card: discs, squares,
+# triangles, arcs and a visible construction grid. None of that is three-
+# dimensional, so the picture is drawn with Canvas 2D in web/stage.html and
+# carried into the film by an orthographic camera. This pipe supplies the card
+# the drawing sits on. Sculta is Z-up: an upright sheet is thin in y
+# (x = width, y = thickness, z = height).
+card = box(12.8, 0.03, 7.2) | mat("card", color=(0.965, 0.957, 0.937), metallic=0.0, roughness=0.98)

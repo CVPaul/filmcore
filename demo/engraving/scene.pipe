@@ -1,0 +1,5 @@
+# Copperplate Engraving, frame 0. The plate is a drawing, not a model: paper, burin
+# line and wash are plotted in web/stage.html. Sculta supplies the real sheet and the
+# pressed plate area the print sits in. Z-up: the sheet is thin in z, big face in x-y.
+sheet = box(16, 9, 0.08) | align("z","center",0) | mat("rag_paper", color=(0.945, 0.910, 0.824), metallic=0, roughness=0.96)
+plate = box(15.2, 8.4, 0.02) | align("z","max",0.05) | mat("pressed_edge", color=(0.918, 0.867, 0.765), metallic=0, roughness=0.90)

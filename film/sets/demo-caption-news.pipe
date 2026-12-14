@@ -1,0 +1,11 @@
+# Caption News, frame 0. The document, the captions and every channel graphic are
+# 2D and live in web/stage.html. The only object with real depth is the highlighter
+# lying on the page it has just marked. Sculta is Z-up: the paper is the XZ plane,
+# the camera sits on -Y (exported +Z). -y is toward camera, +z is up the page.
+barrel   = cyl(0.135, 1.85, axis=x) | mat("hl_yellow", color=(0.98,0.72,0.05), metallic=0.0, roughness=0.36) | move(2.65, -0.29, 0.10)
+cap      = cyl(0.148, 0.78, axis=x) | mat("hl_ink",    color=(0.055,0.052,0.045), metallic=0.0, roughness=0.46) | move(3.96, -0.29, 0.10)
+band     = cyl(0.153, 0.07, axis=x) | mat("hl_yellow", color=(0.98,0.72,0.05), metallic=0.0, roughness=0.36) | move(3.60, -0.29, 0.10)
+plug     = cyl(0.132, 0.06, axis=x) | mat("hl_yellow", color=(0.98,0.72,0.05), metallic=0.0, roughness=0.36) | move(4.37, -0.29, 0.10)
+tip      = cone(0.035, 0.135, 0.60) | rot(0, 90, 0) | mat("hl_felt", color=(0.95,0.64,0.02), metallic=0.0, roughness=0.88) | move(1.43, -0.29, 0.10)
+nib      = box(0.10, 0.11, 0.13) | mat("hl_felt", color=(0.95,0.64,0.02), metallic=0.0, roughness=0.88) | move(1.10, -0.29, 0.10)
+clip     = box(0.46, 0.05, 0.10) | mat("hl_ink", color=(0.055,0.052,0.045), metallic=0.0, roughness=0.46) | move(3.98, -0.435, 0.10)

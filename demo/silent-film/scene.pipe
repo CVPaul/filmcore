@@ -1,0 +1,5 @@
+# Silent film, frame 0. The subject is a projected print: ink line, silver wash,
+# 4:3 aperture in a picture house. All of that is two-dimensional, so it is painted
+# on canvases in web/stage.html and shot with an orthographic camera. Sculta only
+# supplies the print stock itself. Z-up: an upright sheet is thin in y.
+stock = box(16.0, 0.04, 9.0) | mat("silver_stock", color=(0.72, 0.70, 0.65), metallic=0.0, roughness=0.92)

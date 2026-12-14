@@ -1,0 +1,22 @@
+{
+  "style": "Oscilloscope Math",
+  "zh": "示波器数学",
+  "category": "发光线条 Light & Lines",
+  "taskId": "24730279",
+  "status": "ok",
+  "costUsd": 1.6376664000000003,
+  "turns": 34,
+  "ms": 194351,
+  "violations": [],
+  "frames": [
+    {
+      "t": 0,
+      "pixels": {
+        "mean": 0.1033,
+        "clip": 0,
+        "dark": 0
+      }
+    }
+  ],
+  "report": "做完了，渲出并看过图。\n\n## 做了什么\n\n**`film/sets/demo-oscilloscope-math.pipe`（10 行）**\n- 这个风格本质是二维矢量屏幕，所以 pipe 只描述物理基底：P31 玻璃片、四根边框、上沿玻璃边。Sculta 是 Z-up，玻璃宽在 x、高在 z、薄在 y。\n- 编译 `OK [12.51ms] parts=6`，6 个部件全部 `WT=ok`。\n\n**`web/stage.html`**\n- 整个画面按 2D 风格直接画在 2× 的 canvas 上，再用正交相机满屏铺开；不硬造三维。\n- **同一套数字驱动所有东西**：方形波傅里叶级数 `f(t) = (4/π)Σ sin(nωt)/n`，n = 1,3,5,7,9；ω = π rad/ms，f = 500 Hz。示波器刻度 1 div = 80 px = 1.00 ms / 1.00 V。波形、epicycle 链、公式、readout、光标全部由这一组数算出：\n  - 光束已画到 t = 9.350 ms，最新点 `f = −1.003 V`；\n  - 两条琥珀光标相隔一个周期：`ΔT = 2.000 ms`、`1/ΔT = 500.0 Hz`；\n  - 第一个光标波峰实测 `+1.063 V`，电压括号正好 1.063 div。\n- **光束分层**：beam / HUD / amber 三张图层，各自分别做高斯辉光叠加；轨迹最前端和关节是白热色，垂直跳变段约 55% 亮度，左侧旧轨迹略暗。\n- 点阵 graticule + 实线中心轴 + 0.2 div 刻度；8 个 afterglow 残影；vignette、玻璃反光、8-bit 抖动噪声。\n- 左下角中文衬线 + 英文斜体字幕，带细光柱和柔和暗色 scrim。\n\n## 我看到的\n\n`t=0 mean=0.1033 clip=0 dark=0`。画面是一块近黑的绿色磷光屏：左上角 TeX 风公式和 `n=1,3,5,7,9`，右上角 `TIME/DIV`、`V/DIV`、`f`、`ω`、`TRIG` 和 RUN；左侧一个大的 epicycle 圆与末端的小谐波结，向右拖出一条 5 项方波，平台上有真实的 Gibbs 纹波；琥珀光标把时间差和峰值电压量出来；右下角是最新点的实时读数和 `t = 9.350 ms`。整体读起来确实像一台示波器，而不是三维渲染。\n\n## 还不满意 / 差什么\n\n- **epicycle 链的辨识度**：数学上是对的，但第一项半径占绝对优势，视觉上容易读成“一个大圆 + 一个小结”，而不是一串逐级缩小的圆。时间够的话会把高级项标签直接贴在各自的圆上。\n- **没有标题**：风格里“beam 写出标题再变形”是标志性动作。这一帧为了不挤压公式和读数，只做了公式/字幕，没做 60–84 px 的标题。\n- **公式不是真 TeX**：用的是系统 Cambria Math 手排分数，不是 MathJax/LaTeX 路径；远看成立，近看字距不如真 TeX。\n- **afterglow 很弱**：残影和拖尾存在，但在这个相位下大多挤在小结附近，几乎看不出来。\n- **屏幕是画出来的，不是物理 CRT**：没有桶形曲率、玻璃厚度、电子束扫描物理；这是按硬性约束第 2 条做的取舍。\n- 只做了一帧静帧，风格里的推拉、knob 变档、graticule 细化、文字变几何都没有落点。\n\n改动只有 `film/sets/demo-oscilloscope-math.pipe` 和 `web/stage.html`；另生成 `film/sets/demo-oscilloscope-math.glb` 与 `out/frames/t0.png`。`npm test` 12 项全过。"
+}

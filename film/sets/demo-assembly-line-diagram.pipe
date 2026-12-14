@@ -1,0 +1,5 @@
+# Assembly-Line Diagram, frame 0. The picture itself is 2D: Canvas 2D ink on
+# paper, carried by an orthographic camera in web/stage.html. Sculta supplies the
+# printed sheet and its backing undersheet - thin in z, per Z-up.
+sheet   = box(12.8, 7.2, 0.03)  | mat("stock",   color=(0.9490, 0.9255, 0.8784), metallic=0.0, roughness=1.0)
+backing = box(12.92, 7.32, 0.02) | move(0, 0, -0.05) | mat("backing", color=(0.8706, 0.8392, 0.7765), metallic=0.0, roughness=1.0)

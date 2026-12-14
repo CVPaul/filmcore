@@ -1,0 +1,22 @@
+{
+  "style": "Swiss Motion Graphics",
+  "zh": "瑞士动态排版",
+  "category": "平面排版 Graphic & Type",
+  "taskId": "c6b596a0",
+  "status": "ok",
+  "costUsd": 1.9540855999999995,
+  "turns": 37,
+  "ms": 187894,
+  "violations": [],
+  "frames": [
+    {
+      "t": 0,
+      "pixels": {
+        "mean": 0.7709,
+        "clip": 0,
+        "dark": 0
+      }
+    }
+  ],
+  "report": "已完成，并且按规定渲图看过。最终帧在 `out/frames/t0.png`。\n\n## 做了什么\n\n**`film/sets/demo-swiss-motion.pipe`（6 行）**\n- 这个风格本质是二维的（文字、横线、色块），所以 pipe 只声明物理基底：一块 Z-up、薄在 z 的纸面 `box(16, 9, 0.06)`，编译结果 `OK [12.06ms] parts=1`，`WT=ok`，水密。\n- 没有需要成百上千重复部件的几何，因此没写生成脚本。\n\n**`web/stage.html`**\n- 保留原来的透视舞台原样（diff 是 158 行纯新增、0 行删除，只是把原分支包进 `else`），只在 `set` 含 `swiss-motion` 时走新的二维分支。\n- 二维分支用 1280×720 canvas 直接画，`OrthographicCamera` 铺满画面，`NoToneMapping` + 1:1 `NearestFilter` 贴图，保证 hex 不被色调映射改写。\n- 版面：左页「节目单」（巨型 04、说明文、技术注记），右页「图版」（TAKT、黑块、灰块、红色信号块）。12 栏网格、24px 基线、96px 外边距；栏线和左边距刻度可见但很淡。\n- 12 栏里唯一破坏网格的是红色块：相对网格 **+9px / +9px**，并越出右侧版心 9px。它同时是画面唯一的信号色和「唯一不精确的东西」，底部注记写明 `9 PX AUSSER RASTER`。\n- 字体用 **Archivo**（OFL，variable，latin 子集）以 base64 内嵌进 `stage.html`，不依赖网络，也没有使用 Helvetica/Akzidenz 文件。未新增字体文件。\n\n**命令与结果**\n```bash\nMSYS_NO_PATHCONV=1 npx sculta eval --scene --out film/sets/demo-swiss-motion.glb film/sets/demo-swiss-motion.pipe\n# OK [12.06ms] parts=1, paper WT=ok\n\nMSYS_NO_PATHCONV=1 node engine/render.mjs /film/sets/demo-swiss-motion.glb 0\n# t=0 67831 bytes 1628 ms mean=0.7709 clip=0 dark=0\n```\n连渲两次字节数一致（67831），确定性没问题。另渲了 `demo-bauhaus-shapes` 做回归，原透视分支正常（mean=0.4019），未受影响。\n\n## 看图是什么感觉\n\n第一眼是一张瑞士印刷品跨页：左边一个压得住场的黑色 04，右边一个几乎顶满版心的 TAKT，红色方块把右下角钉住。灰页面/白纸面的分页让「节目单 / 图版」的关系不用解释就读得出来。字号对比够狠，留白够大，细横线和边距刻度让它像被排版系统算出来的，而不是摆出来的。红色块越出版心 9px 这件事，配上底部那行技术注记，确实让它从「色块」变成了「角色」——但这是整张画里最微妙的一处，需要看第二眼。\n\n## 还有什么不满意\n\n1. **它更像一张海报跨页，而不是一段运动影像的第 0 帧。** 静态帧只能暗示「下一拍会吸附到网格」，无法证明「每个动作都落在拍子上」的语法。红色块的越界是唯一的时间性暗示。\n2. **9px 的偏差是有风险的。** 没有底部注记时，它可能被读成印刷误差而不是设计意图；有了注记，又有一点「把笑话解释出来」的感觉。\n3. **右页 TAKT 右边缘距版心还差约 6px。** 左对齐、右边参差是风格允许的，但如果你要求字块两端都精确压线，这里还差一点。\n4. **左页的「灰色第二声部」偏少。** 目前只有右页一条灰块；左页除了注记几乎全是黑与白，层次可以再厚一点。\n5. **pipe 里没有画面内容。** 这是遵循环节 2 的刻意选择（二维就画在 stage 里），但如果有人期待 GLB 本身能还原这张图，它只有纸面。\n\n改动仅限 `web/stage.html` 与 `film/sets/demo-swiss-motion.pipe`（外加编译产物 `.glb` 和渲染帧），没有动 `hall.pipe`、其它 demo 或 `check.mjs`。"
+}

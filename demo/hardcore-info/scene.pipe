@@ -1,0 +1,23 @@
+# Line-Art Cutaway, frame 0: a 30 W GaN wall charger, 31 x 31 x 32 mm, cut open.
+# Real dimensions in metres. Z-up: the +Y face and the roof are removed so the
+# interior reads; the -Y back wall carries the folding prongs. Sculta exports Y-up,
+# so in three.js the open +Y face is -Z (the camera side).
+# --- shell, opened ---
+shell_bottom = box(0.031, 0.031, 0.0012) | align("z","min",0) | mat("shell_floor", color=(0.918,0.914,0.898))
+shell_back   = box(0.031, 0.0012, 0.032) | move(0, -0.0149, 0.016) | mat("shell_back", color=(0.957,0.953,0.937))
+shell_left   = box(0.0012, 0.031, 0.032) | move(-0.0149, 0, 0.016) | mat("shell_left", color=(0.957,0.953,0.937))
+shell_rim    = box(0.031, 0.010, 0.0012) | move(0, -0.0105, 0.0314) | mat("shell_rim", color=(0.863,0.859,0.843))
+shell_top_l  = box(0.0012, 0.031, 0.0012) | move(-0.0149, 0, 0.0314) | mat("shell_rim", color=(0.863,0.859,0.843))
+shell_cut    = box(0.0012, 0.0012, 0.032) | move(-0.0149, 0.0155, 0.016) | mat("shell_rim", color=(0.863,0.859,0.843))
+# --- board and components ---
+pcb          = box(0.026, 0.0016, 0.024) | move(0, -0.0055, 0.014) | mat("pcb", color=(0.725,0.722,0.702))
+transformer  = box(0.014, 0.0095, 0.012) | move(-0.001, 0.0005, 0.020) | mat("transformer", color=(0.843,0.839,0.82))
+cap          = cyl(0.0032, 0.010, axis=z) | move(0.0105, 0.006, 0.012) | mat("cap", color=(0.29,0.29,0.286))
+bridge       = box(0.005, 0.0032, 0.0035) | move(-0.0095, 0.0015, 0.009) | mat("bridge", color=(0.29,0.29,0.286))
+fuse         = cyl(0.0012, 0.007, axis=x) | move(-0.0095, -0.003, 0.023) | mat("fuse", color=(0.863,0.859,0.843))
+port_tail    = box(0.008, 0.0127, 0.0016) | move(0, 0.0011, 0.0055) | mat("pcb", color=(0.725,0.722,0.702))
+port         = box(0.0090, 0.0070, 0.0030) | move(0, 0.0115, 0.0055) | mat("port", color=(1.0,0.302,0.102))
+prong_l      = box(0.0060, 0.014, 0.0012) | move(-0.0060, -0.0225, 0.0245) | mat("prong", color=(0.737,0.733,0.714))
+prong_r      = box(0.0060, 0.014, 0.0012) | move(0.0060, -0.0225, 0.0245) | mat("prong", color=(0.737,0.733,0.714))
+wire_l       = tube([(-0.006,-0.0155,0.0245),(-0.006,-0.0105,0.0245),(-0.0075,-0.0065,0.023)], r=0.00055) | mat("wire", color=(0.353,0.349,0.333))
+wire_r       = tube([(0.006,-0.0155,0.0245),(0.006,-0.0105,0.0245),(0.0040,-0.0065,0.0215)], r=0.00055) | mat("wire", color=(0.353,0.349,0.333))

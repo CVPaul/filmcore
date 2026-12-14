@@ -1,0 +1,22 @@
+{
+  "style": "Glass Product Render",
+  "zh": "玻璃质感产品",
+  "category": "立体微缩 3D & Miniature",
+  "taskId": "a725ffd3",
+  "status": "ok",
+  "costUsd": 1.3017944,
+  "turns": 43,
+  "ms": 168594,
+  "violations": [],
+  "frames": [
+    {
+      "t": 0,
+      "pixels": {
+        "mean": 0.0648,
+        "clip": 0.0002,
+        "dark": 0.5796
+      }
+    }
+  ],
+  "report": "做完了。第 0 秒静帧已渲染并看过图。\n\n**做了什么**\n\n- `scripts/gen-glass-product.mjs` 生成 `film/sets/demo-glass-product.pipe`（25 行，没超 60）：一个虚构的玻璃容器——实心透明玻璃旋转体（有厚度才会折射）、磨砂玻璃环带里埋一圈冷白发光环、上下铬/缎面金属箍、内部不透明金属主轴/圆盘/六根细杆，以及一根导光棒上的冰蓝色彗星脉冲（t=0 定在 z≈1.8）。\n- 重写 `web/stage.html`：不用 HDRI，用自建发光平面棚（两侧条灯、远处水平条、顶部柔光箱、前补光、冰蓝 accent 卡、相机后侧扫光条）烘 PMREM；Neutral tone mapping、1.5× 超采样、克制 bloom（阈值 1.1）、黑色哑光地面 + 程序化 R/G/B 错位焦散环、背后一团极暗的径向灰。\n- 发现并修了一个几何层面的错误：pipe 里的 `floor_black` 和 stage 自己加的地板同时存在，GLB 那块抛光地板把条灯反射成画面左下一条硬白带。现在隐藏 GLB 地板，只留哑光地面。\n- 命令：`npx sculta eval --scene --out ...glb ...pipe` → `OK [44.64ms] parts=11 insts=23`，所有部件 `WT=ok`；`node engine/render.mjs /film/sets/demo-glass-product.glb 0` → `mean=0.0648 clip=0.0002 dark=0.5796`，输出 `out/frames/t0.png`（1920×1080，1280×720 的 1.5× 超采样）。\n\n**看图是什么感觉**\n\n黑场里一个悬浮的玻璃体，轮廓被侧后条灯切出一条细白线，厚玻璃边缘有真实的彩虹色散；内部金属杆和圆盘像展示柜里的机械标本，中间一团冰蓝到白的导光脉冲，地面只有几圈很淡的焦散。整体是暗场产品片的语气，不是白棚目录照。像素统计没有过曝（clip 0.02%）或死黑（dark 58%，未超 85%）。\n\n**还差什么 / 不满意**\n\n- **没有字**。风格里的超细宽字标题、kicker、字幕条都没做——这一轮只做了材质与光。若要加，得把 WebGL 画布合成到 2D canvas 上再取图，不能只叠 DOM。\n- **地面是哑光，不是“黑玻璃模糊镜像”**。真正的镜像反射要 Reflector/SSR 或镜像副本，时间不够；亮条灯在光滑地面上的反射很容易变成硬白带，我选择了更干净的哑光。\n- 轮廓还是有点偏“灯/花瓶”，离高端产品剪影还差一次造型迭代。\n- 彗星是几颗 emissive 球叠出来的胶囊感，不是 Gaussian 头 + 指数尾的 shader；静态帧能接受，动起来会露馅。\n- 焦散偏弱，accent 只用了一种冰蓝，没有做色相随能量漂移。静帧之外的运动、爆炸视图、卡点剪辑都不在本轮范围。"
+}

@@ -1,0 +1,10 @@
+# Mid-century cartoon, frame 0. The style is printed 2D: flat colour cels sitting
+# a few pixels off a broken ink line, so the whole picture is painted 1:1 with
+# Canvas2D in web/stage.html and carried by an orthographic screen camera. This
+# pipe supplies the paper the cels are registered on: a warm sheet, a colour cel
+# lowered slightly down-right of it (the off-register idea made physical), and
+# two registration pins. Sculta is Z-up: an upright sheet is thin in y.
+sheet = box(12.8, 0.03, 7.2) | mat("paper", color=(0.949, 0.906, 0.827), metallic=0, roughness=0.98)
+cel   = box(12.2, 0.01, 6.7) | move(0.055, -0.032, -0.055) | mat("cel", color=(0.886, 0.647, 0.412), metallic=0, roughness=0.96)
+pin_l = box(0.14, 0.02, 0.14) | move(-5.95, -0.05, 3.08) | mat("register", color=(0.173, 0.141, 0.110), metallic=0, roughness=0.9)
+pin_r = box(0.14, 0.02, 0.14) | move(5.95, -0.05, 3.08) | mat("register", color=(0.173, 0.141, 0.110), metallic=0, roughness=0.9)
