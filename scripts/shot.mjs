@@ -66,8 +66,10 @@ const args = [
   "-pix_fmt", "yuv420p", "-movflags", "+faststart",
   mp4,
 ];
+// windowsHide matters here: this runs for minutes, and a console window appearing over
+// whatever the person at the keyboard is doing is worse than the encode being slow.
 const code = await new Promise((resolve) => {
-  const p = spawn(ffmpeg, args, { stdio: ["ignore", "pipe", "pipe"] });
+  const p = spawn(ffmpeg, args, { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
   let err = "";
   p.stderr.on("data", (d) => (err += d));
   p.on("close", (c) => {
