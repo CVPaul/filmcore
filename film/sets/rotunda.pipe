@@ -1,0 +1,26 @@
+# 「圆厅」- a round hall with three brass hoops, built to be spun.
+#
+# This set is rotationally symmetric on purpose: the loop is the whole assembly turning
+# once about the vertical axis, so a viewer never catches an edge and never sees a seam.
+# Three hoops at right angles to each other, because any single hoop passes through
+# edge-on twice per turn and the loop would have two dead moments.
+
+ground = cyl(16.0, 0.5) | mat("basalt", color=(0.07, 0.07, 0.08), metallic=0.0, roughness=0.9) | align("z", "min", -0.5)
+dais   = cyl(11.0, 0.24) | mat("worn", color=(0.16, 0.15, 0.14), metallic=0.0, roughness=0.62) | align("z", "min", 0)
+
+# Fourteen columns on a circle of radius 9.2, centres at half their height.
+_col   = cyl(0.38, 7.0) | mat("pale", color=(0.44, 0.42, 0.38), metallic=0.0, roughness=0.5)
+_pat   = [(9.200, 0.000, 3.5), (8.288, 3.990, 3.5), (5.735, 7.193, 3.5), (2.049, 8.969, 3.5),
+          (-2.049, 8.969, 3.5), (-5.735, 7.193, 3.5), (-8.288, 3.990, 3.5), (-9.200, 0.000, 3.5),
+          (-8.288, -3.990, 3.5), (-5.735, -7.193, 3.5), (-2.049, -8.969, 3.5), (2.049, -8.969, 3.5),
+          (5.735, -7.193, 3.5), (8.288, -3.990, 3.5)]
+cols   = inst(_col, at=_pat, name="colonnade")
+
+# The armillary. rot(90,0,0) stands a hoop up facing along one axis; rot(90,0,90) stands
+# the next one across it; the third lies flat. Brass needs an environment or it goes black.
+hoopA  = torus(3.3, 0.17) | mat("brass", color=(0.80, 0.58, 0.26), metallic=0.94, roughness=0.22) | rot(90, 0, 0) | align("z", "center", 3.4) | align("x", "center", 0) | align("y", "center", 0)
+hoopB  = torus(3.3, 0.17) | mat("brass", color=(0.74, 0.52, 0.22), metallic=0.94, roughness=0.26) | rot(90, 0, 90) | align("z", "center", 3.4) | align("x", "center", 0) | align("y", "center", 0)
+hoopC  = torus(3.3, 0.17) | mat("brass", color=(0.68, 0.48, 0.20), metallic=0.94, roughness=0.30) | align("z", "center", 3.4) | align("x", "center", 0) | align("y", "center", 0)
+
+# A core so the centre is not a hole you can see through to nothing.
+core   = cyl(0.34, 2.2) | mat("ember", color=(0.85, 0.42, 0.14), metallic=0.0, roughness=0.6, emissive=(1.0, 0.52, 0.20), emissive_strength=1.1) | align("z", "min", 2.4) | align("x", "center", 0) | align("y", "center", 0)
