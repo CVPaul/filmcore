@@ -1,0 +1,16 @@
+# 「轿厢」- the climber. Everything else in this shot is either the planet or mathematics;
+# this is the only object that is actually furniture.
+#
+# Units are metres here and kilometres in the stage. That mismatch is deliberate: the car
+# is 46 m tall and the cable is 35 786 km long, and a single unit system would need 7
+# significant figures of precision in both directions to keep the car from tearing.
+
+body   = box(17, 17, 42) | mat("hull", color=(0.60, 0.63, 0.66), metallic=0.65, roughness=0.32) | align("z", "min", 0)
+collar = cyl(10.5, 2.2) | mat("trim", color=(0.30, 0.33, 0.36), metallic=0.80, roughness=0.28) | align("z", "min", 42) | align("x", "center", 0) | align("y", "center", 0)
+crown  = cyl(7.0, 1.4) | mat("trim", color=(0.24, 0.27, 0.30), metallic=0.85, roughness=0.25) | align("z", "min", 44.2) | align("x", "center", 0) | align("y", "center", 0)
+
+# The grip that holds the cable. Not decoration: a climber without a collar is a falling box.
+grip   = torus(4.2, 1.1) | mat("steel", color=(0.72, 0.74, 0.78), metallic=0.95, roughness=0.18) | align("z", "center", 46.2) | align("x", "center", 0) | align("y", "center", 0)
+
+# Windows, as a dark band, because a lit box at this distance reads as a box and nothing more.
+band   = box(17.6, 17.6, 3.4) | mat("glass", color=(0.05, 0.07, 0.10), metallic=0.3, roughness=0.12, emissive=(0.85, 0.72, 0.45), emissive_strength=0.55) | align("z", "min", 26) | align("x", "center", 0) | align("y", "center", 0)

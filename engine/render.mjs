@@ -24,8 +24,10 @@ function chrome(args) {
 }
 
 /** Render one frame at time t, returning WebP (or PNG) bytes. */
-export async function frame(port, t, set, size = [1280, 720], stage = "stage.html") {
-  const url = `http://127.0.0.1:${port}/web/${stage}?t=${t}&set=${encodeURIComponent(set)}`;
+export async function frame(port, t, set, size = [1280, 720], stage = "stage.html", extra = {}) {
+  const q = new URLSearchParams({ t: String(t), set });
+  for (const [k, v] of Object.entries(extra)) q.set(k, String(v));
+  const url = `http://127.0.0.1:${port}/web/${stage}?${q.toString()}`;
   const profile = join(process.env.TEMP || "/tmp", `dailies-${process.pid}-${Math.random().toString(36).slice(2, 8)}`);
   const { out } = await chrome([
     "--headless=new", "--no-first-run", "--disable-extensions", "--hide-scrollbars",

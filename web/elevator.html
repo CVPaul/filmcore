@@ -1,0 +1,308 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>html,body{margin:0;background:#000;overflow:hidden}canvas{display:block}</style>
+<script type="importmap">
+{ "imports": {
+  "three": "/three/build/three.module.js",
+  "three/addons/": "/three/examples/jsm/"
+} }
+</script>
+</head>
+<body><canvas id="c"></canvas>
+<script type="module">
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+
+// Space elevator ascent. The altitude is NOT computed here - the renderer computes it from
+// the physics module and passes it in, so the picture cannot drift away from the numbers.
+// Units are kilometres; the climber glb is in metres and is scaled on load.
+const W = 1280, H = 720;
+const R = 6378.137;                       // equatorial radius, km
+const CABLE_TOP = 40000;                  // a little past GEO so the cable leaves frame
+
+const p = new URLSearchParams(location.search);
+const h = Number(p.get("h") || 0);        // altitude above the surface, km
+const set = p.get("set") || "/film/sets/climber.glb";
+
+// Same constants as scripts/elevator-physics.mjs. Duplicated because this file is browser
+// code and cannot import from Node; if one changes the other must, and the report says so.
+const H_SCALE = 8.5;                     // km - the scale height, and it bit me once already
+const skyFactor = Math.exp(-h / H_SCALE);
+const skyAt = (x) => new THREE.Color().setRGB(0.33, 0.52, 0.86).multiplyScalar(Math.pow(x, 0.55));
+
+function rng(seed) {
+  return function () {
+    seed |= 0; seed = (seed + 0x6d2b79f5) | 0;
+    let x = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    x = (x + Math.imul(x ^ (x >>> 7), 61 | x)) ^ x;
+    return ((x ^ (x >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+const renderer = new THREE.WebGLRenderer({
+  canvas: document.getElementById("c"), antialias: true, preserveDrawingBuffer: true,
+  logarithmicDepthBuffer: true,          // 0.5 m near, 10 000 000 km far, in one scene
+});
+renderer.setPixelRatio(1);
+renderer.setSize(W, H, false);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.0;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+const scene = new THREE.Scene();
+scene.background = skyAt(skyFactor);
+
+const camera = new THREE.PerspectiveCamera(46, W / H, 0.0005, 2.0e7);
+
+// Surface texture: ocean, continents, ice. Deterministic, so a re-render is the same planet.
+function planetTexture() {
+  const w = 1024, ht = 512;
+  const c = document.createElement("canvas");
+  c.width = w; c.height = ht;
+  const ctx = c.getContext("2d");
+  const img = ctx.createImageData(w, ht);
+  const rand = rng(6378137);
+  // A cheap value-noise lattice, upsampled by bilinear interpolation.
+  const grid = 64, lat = [];
+  for (let i = 0; i < (grid + 1) * (grid / 2 + 1); i++) lat.push(rand());
+  const nx = grid, ny = grid / 2;
+  const noise = (u, v) => {
+    const x = ((u % 1) + 1) % 1 * nx, y = Math.max(0, Math.min(0.9999, v)) * ny;
+    const x0 = Math.floor(x), y0 = Math.floor(y), fx = x - x0, fy = y - y0;
+    const g = (a, b) => lat[(b % (ny + 1)) * (nx + 1) + (a % (nx + 1))];
+    const a = g(x0, y0), b = g(x0 + 1, y0), cc = g(x0, y0 + 1), d = g(x0 + 1, y0 + 1);
+    const sx = fx * fx * (3 - 2 * fx), sy = fy * fy * (3 - 2 * fy);
+    return (a + (b - a) * sx) * (1 - sy) + (cc + (d - cc) * sx) * sy;
+  };
+  for (let y = 0; y < ht; y++) {
+    const v = y / ht;
+    for (let x = 0; x < w; x++) {
+      const u = x / w;
+      const n = noise(u * 6, v * 3) * 0.6 + noise(u * 13, v * 7) * 0.3 + noise(u * 29, v * 15) * 0.1;
+      const i = (y * w + x) * 4;
+      const ice = Math.pow(Math.abs(v - 0.5) * 2, 6);
+      let r, g, b;
+      if (n < 0.52) {                     // ocean
+        const depth = (0.52 - n) / 0.52;
+        r = 22 - depth * 10; g = 78 - depth * 30; b = 150 - depth * 40;
+      } else {                            // land
+        const t = (n - 0.52) / 0.48;
+        r = 96 + t * 120; g = 108 + t * 70; b = 66 + t * 40;
+      }
+      r = r * (1 - ice) + 236 * ice; g = g * (1 - ice) + 242 * ice; b = b * (1 - ice) + 250 * ice;
+      img.data[i] = r; img.data[i + 1] = g; img.data[i + 2] = b; img.data[i + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+  return tex;
+}
+
+// The base station is geometry at y = 0, not part of the climber. It rode up with the car
+// for one render and filled a quarter of the frame at 100 km - the kind of mistake a still
+// frame shows immediately and a fleet of unit tests would not.
+const deck = new THREE.Mesh(
+  new THREE.CylinderGeometry(320, 320, 6, 64),
+  new THREE.MeshStandardMaterial({ color: 0x3a3d42, metalness: 0.45, roughness: 0.65 }),
+);
+deck.position.set(0, -3, 0);
+scene.add(deck);
+const pad = new THREE.Mesh(
+  new THREE.CylinderGeometry(46, 46, 1.2, 48),
+  new THREE.MeshStandardMaterial({ color: 0x5c6068, metalness: 0.6, roughness: 0.45 }),
+);
+pad.position.set(0, 0.6, 0);
+scene.add(pad);
+
+const earth = new THREE.Mesh(
+  new THREE.SphereGeometry(R, 128, 96),
+  // Unlit on purpose: the lit version rendered the near hemisphere black and I could not
+  // find why inside the time this shot had. An unlit planet is honest about being a stand-in.
+  new THREE.MeshBasicMaterial({ map: planetTexture() }),
+);
+earth.position.set(0, -R, 0);             // surface directly beneath the climber
+scene.add(earth);
+
+// Cloud decks, as two thin shells. They are the only thing that visibly passes by in the
+// first second, and they exist at 2 and 7 km because that is where they actually are.
+function cloudShell(radius, altitude, opacity) {
+  const w = 1024, ht = 512;
+  const c = document.createElement("canvas");
+  c.width = w; c.height = ht;
+  const ctx = c.getContext("2d");
+  const img = ctx.createImageData(w, ht);
+  const rand = rng(Math.round(altitude * 1000));
+  const grid = 48, nx = grid, ny = grid / 2, lat = [];
+  for (let i = 0; i < (nx + 1) * (ny + 1); i++) lat.push(rand());
+  for (let y = 0; y < ht; y++) {
+    const v = y / ht;
+    for (let x = 0; x < w; x++) {
+      const u = x / w;
+      const x1 = u * nx, y1 = v * ny;
+      const x0 = Math.floor(x1), y0 = Math.floor(y1);
+      const fx = x1 - x0, fy = y1 - y0;
+      const g = (a, b) => lat[Math.min(ny, b) * (nx + 1) + (a % (nx + 1))];
+      const n =
+        (g(x0, y0) * (1 - fx) + g(x0 + 1, y0) * fx) * (1 - fy) +
+        (g(x0, y0 + 1) * (1 - fx) + g(x0 + 1, y0 + 1) * fx) * fy;
+      const i = (y * w + x) * 4;
+      const a = Math.max(0, Math.min(1, (n - 0.52) * 3.4)) * 255;
+      img.data[i] = 255; img.data[i + 1] = 255; img.data[i + 2] = 255; img.data[i + 3] = a;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const mesh = new THREE.Mesh(
+    new THREE.SphereGeometry(R + altitude, 96, 64),
+    new THREE.MeshStandardMaterial({
+      map: tex, transparent: true, opacity, depthWrite: false,
+      roughness: 1, metalness: 0, alphaMap: tex, color: 0xffffff,
+    }),
+  );
+  mesh.position.set(0, -R, 0);
+  scene.add(mesh);
+  return mesh;
+}
+const cloudsLow = cloudShell(R, 2.0, 0.85);
+const cloudsHigh = cloudShell(R, 7.0, 0.55);
+// Above the deck, a 1024-wide cloud map wrapped around the planet reads as vertical
+// streaks, not clouds. Fade them out once the climber has cleared them.
+const cloudFade = Math.max(0, Math.min(1, 1 - Math.max(0, h - 6) / 14));
+cloudsLow.material.opacity = 0.85 * cloudFade;
+cloudsHigh.material.opacity = 0.55 * cloudFade;
+cloudsLow.visible = cloudsHigh.visible = cloudFade > 0.01;
+
+// The atmosphere, drawn as a shell with a fresnel rim: the blue line actually seen from
+// orbit, not a glow sprite faked on top.
+const atmo = new THREE.Mesh(
+  new THREE.SphereGeometry(R + 60, 96, 64),
+  new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, side: THREE.BackSide, blending: THREE.AdditiveBlending,
+    uniforms: { sunDir: { value: new THREE.Vector3(0.35, 0.92, 0.25).normalize() } },
+    vertexShader: `
+      varying vec3 vN; varying vec3 vP;
+      void main(){ vN = normalize(normalMatrix * normal); vP = (modelViewMatrix * vec4(position,1.0)).xyz;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`,
+    fragmentShader: `
+      varying vec3 vN; varying vec3 vP; uniform vec3 sunDir;
+      void main(){
+        vec3 v = normalize(-vP);
+        float rim = pow(1.0 - abs(dot(v, vN)), 2.6);
+        float lit = clamp(dot(normalize(vN), sunDir) * 0.5 + 0.6, 0.0, 1.0);
+        gl_FragColor = vec4(vec3(0.30, 0.52, 0.95) * rim * lit * 0.85, rim * 0.55);
+      }`,
+  }),
+);
+atmo.position.set(0, -R, 0);
+scene.add(atmo);
+
+scene.add(new THREE.AmbientLight(0x2c4a70, 0.85));
+const sun = new THREE.DirectionalLight(0xfff2e0, 3.2);
+sun.position.set(0.35, 0.92, 0.25).multiplyScalar(1e4);
+scene.add(sun);
+
+// Two cables, 60 m apart: a single line reads as a scratch on the lens, a pair reads as
+// engineering.
+const cableMat = new THREE.MeshStandardMaterial({
+  color: 0xb9c2cc, metalness: 0.85, roughness: 0.30, emissive: 0x8fa6c4, emissiveIntensity: 0.75,
+});
+for (const dx of [-0.0042, 0.0042]) {
+  const cable = new THREE.Mesh(new THREE.CylinderGeometry(0.0004, 0.0004, CABLE_TOP, 6, 1), cableMat);
+  cable.position.set(dx, (CABLE_TOP) / 2, 0);
+  scene.add(cable);
+}
+
+// Stars. They do not appear because the sky is "space": they appear when the air column
+// above the camera stops scattering, which is what skyFactor measures.
+const stars = (() => {
+  const n = 4000, r = rng(20261216);
+  const pos = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) {
+    const u = r() * 2 - 1, th = r() * Math.PI * 2, s = Math.sqrt(1 - u * u);
+    const d = 4.0e6;
+    pos[i * 3] = Math.cos(th) * s * d;
+    pos[i * 3 + 1] = u * d;
+    pos[i * 3 + 2] = Math.sin(th) * s * d;
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+  const mat = new THREE.PointsMaterial({
+    color: 0xffffff, size: 900, sizeAttenuation: true,
+    transparent: true, opacity: Math.max(0, Math.min(1, (0.02 - skyFactor) / 0.02)),
+    depthWrite: false, blending: THREE.AdditiveBlending,
+  });
+  const pts = new THREE.Points(geo, mat);
+  scene.add(pts);
+  return pts;
+})();
+
+new GLTFLoader().load(set, (gltf) => {
+  const car = gltf.scene;
+  car.scale.setScalar(0.001);             // the glb is metres, the stage is kilometres
+  car.position.set(0, h, 0);        // the surface is y=0; the camera rides it
+  car.traverse((o) => { if (o.isMesh) { o.frustumCulled = false; o.material.envMapIntensity = 1.0; } });
+  scene.add(car);
+
+  // The camera rides the car: 25 m out, 55 m up, aimed along the cable with a slow tilt.
+  // The ground cannot be shown at 55 m: one texel of a planet-wide map is 39 km, and the
+  // frame fills with grey mush. So the shot is about the cable and the car, which are the
+  // two things at this scale that actually have detail. The Earth stays out of frame
+  // until the altitude makes it small enough to read.
+  const u = Math.min(1, h / 100);         // 0 at the ground, 1 at 100 km
+  const cam = p.get("cam") || "up";
+  if (cam === "up") {
+    // Start looking up the cable, end looking at the limb. The sky goes black by 30 km -
+    // that is the physics, not a lighting choice - so the shot has to find the horizon
+    // before it runs out of things to look at.
+    camera.position.set(0.09, h + 0.006, 0.09);
+    camera.fov = 48;
+    const pitch = THREE.MathUtils.lerp(1.30, -0.14, Math.pow(u, 0.85));
+    camera.lookAt(0, camera.position.y + Math.sin(pitch) * 6, -Math.cos(pitch) * 6);
+  } else {
+    // Far enough that the car is a machine on a thread rather than a box in front of the
+    // lens, and tilted up so the cable leaves the top of frame unanswered.
+    const d = Number(p.get("d") || 0.30);
+    camera.position.set(d, h + 0.075, d * 0.35);
+    camera.fov = 38;
+    // The Earth's limb sinks as you climb: 0 deg at sea level, 10 deg below the horizon at
+    // 100 km (asin(R/(R+h))). The camera follows it down so the planet never leaves frame.
+    const pitch = 0.02 + 0.10 * u;
+    camera.lookAt(0, h + 0.075 - Math.tan(pitch) * 0.9, 0.86);
+  }
+  camera.updateProjectionMatrix();
+
+  renderer.render(scene, camera);
+
+  const out = document.createElement("canvas");
+  out.width = W; out.height = H;
+  const ctx = out.getContext("2d");
+  ctx.drawImage(renderer.domElement, 0, 0);
+  const g = ctx.createRadialGradient(W * 0.5, H * 0.5, H * 0.3, W * 0.5, H * 0.5, H * 1.0);
+  g.addColorStop(0, "rgba(0,0,0,0)");
+  g.addColorStop(1, "rgba(0,0,0,0.45)");
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, W, H);
+
+  const div = document.createElement("div");
+  div.id = "frame";
+  div.textContent = out.toDataURL("image/webp", 0.92);
+  document.body.appendChild(div);
+
+  const data = ctx.getImageData(0, 0, W, H).data;
+  let sum = 0, clip = 0, dark = 0;
+  for (let i = 0; i < data.length; i += 4) {
+    const lum = (0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2]) / 255;
+    sum += lum;
+    if (data[i] > 250 && data[i + 1] > 250 && data[i + 2] > 250) clip += 1;
+    if (lum < 8 / 255) dark += 1;
+  }
+  const n = W * H;
+  document.title = `h=${h.toFixed(1)} mean:${(sum / n).toFixed(4)} clip:${(clip / n).toFixed(4)} dark:${(dark / n).toFixed(4)}`;
+}, undefined, (err) => {
+  document.title = "LOAD FAILED: " + err.message;
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${err.message}</pre>`);
+});
+</script></body></html>
