@@ -37,9 +37,9 @@
       "stage": "elevator.html",
       "set": "/film/sets/climber.glb",
       "seconds": 3.4,
-      "from": { "h": 0.0 },
-      "to": { "h": 45.0 },
-      "note": "Climb 45 km. Tests extreme scale change mid-shot."
+      "from": { "h": 60.0 },
+      "to": { "h": 220.0 },
+      "note": "Climb 60 to 220 km. The low range is unusable: the planet texture is 19.6 km per texel, so below ~100 km the ground is a single colour."
     },
     {
       "id": "card-out",
