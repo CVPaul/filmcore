@@ -2,11 +2,11 @@
   {
     "shot": "ascent",
     "frames": 82,
-    "meanLum": 10,
-    "meanStdDev": 20.9,
-    "diffMedian": 1.26,
-    "diffMax": 3.56,
-    "spikeRatio": 2.8
+    "meanLum": 11.2,
+    "meanStdDev": 20.8,
+    "diffMedian": 1.16,
+    "diffMax": 3.48,
+    "spikeRatio": 3
   },
   {
     "shot": "card-in",

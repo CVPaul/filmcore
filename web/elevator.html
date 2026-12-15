@@ -60,7 +60,8 @@ const [earthMap, cloudMap] = await Promise.all([
 // Real NASA imagery (public domain) instead of one texel per 39 km. At 2048 wide a texel is
 // 19.6 km: still coarse from 5 km up, but a continent rather than a smear.
 const earthMat = earthMap
-  ? new THREE.MeshStandardMaterial({ map: earthMap, roughness: 0.98, metalness: 0.0, color: 0xffffff })
+  ? (p.get("unlit") ? new THREE.MeshBasicMaterial({ map: earthMap })
+                    : new THREE.MeshStandardMaterial({ map: earthMap, emissiveMap: earthMap, emissive: new THREE.Color(0x8899aa), emissiveIntensity: Number(p.get("glow") ?? 0.55), roughness: 0.98, metalness: 0.0, color: 0xffffff }))
   : new THREE.MeshBasicMaterial({ color: 0x1b3f6b });
 const earth = new THREE.Mesh(new THREE.SphereGeometry(R, 192, 128), earthMat);
 earth.position.set(0, -R, 0);
@@ -71,6 +72,7 @@ earth.position.set(0, -R, 0);
 earth.rotation.order = "YXZ";
 earth.rotation.x = Math.PI / 2;
 earth.rotation.y = Number(p.get("lon") || 0);
+if (p.get("redearth")) earthMat.color = new THREE.Color(1, 0, 0);
 scene.add(earth);
 
 // --- clouds -----------------------------------------------------------------------------
@@ -128,8 +130,15 @@ scene.add(atmo);
 // light it turned the whole planet into a cream void. Diffuse comes from ambient + sun only.
 scene.add(new THREE.AmbientLight(0x4a6a96, 0.28));
 const sun = new THREE.DirectionalLight(0xfff4e2, 2.7);
-sun.position.set(0.42, 0.78, 0.46).multiplyScalar(1e4);
+const sunDir = new THREE.Vector3(Number(p.get("sx") ?? 0.36), Number(p.get("sy") ?? 0.82), Number(p.get("sz") ?? 0.44)).normalize();
+sun.position.copy(sunDir).multiplyScalar(1e4);
 scene.add(sun);
+
+// A warm rim light behind the car. Without it the machine is a black cut-out against a black
+// planet, which is what the previous version looked like.
+const rim = new THREE.PointLight(0xffd9a8, 20000, 8000, 2);
+rim.position.set(-0.10, 0.02, -0.14);
+scene.add(rim);
 
 // --- cable and car ----------------------------------------------------------------------
 const cableMat = new THREE.MeshStandardMaterial({
@@ -177,7 +186,7 @@ new GLTFLoader().load(set, (gltf) => {
   // the subject is the machine and the air, and tilts down as altitude makes the surface
   // read at continental scale.
   const side = 0.24, out = 0.30, up = 0.02;
-  camera.position.set(side, h + up, out);
+  camera.position.set(side + 0.05 * Math.sin(u * Math.PI), h + up + 0.012 * u, out);
   // Keep the car in frame while the aim drifts toward the limb: the first version lerped the
   // look-at point all the way to the horizon and cropped the car in half at the left edge
   // by the middle of the shot.
