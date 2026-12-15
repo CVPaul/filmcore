@@ -17,7 +17,8 @@ import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 // A loop, not a shot. The camera does not move; the hall turns once. Every animated
 // quantity is a function of u = t / D, so frame 0 and frame N are the same picture and
 // the file can be played on repeat with no visible seam.
-const W = 1280, H = 720;
+const W = Number(new URLSearchParams(location.search).get("vw")) || 1280;
+const H = Number(new URLSearchParams(location.search).get("vh")) || 720;
 const D = 10.0;                                     // loop length in seconds
 const p = new URLSearchParams(location.search);
 const t = Number(p.get("t") || 0);

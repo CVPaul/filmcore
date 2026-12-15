@@ -16,7 +16,8 @@ import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 
 // A shot, not a test render. Everything below is a function of t, so the same t always
 // gives the same frame - a film needs that, otherwise a dropped frame is unrecoverable.
-const W = 1280, H = 720;
+const W = Number(new URLSearchParams(location.search).get("vw")) || 1280;
+const H = Number(new URLSearchParams(location.search).get("vh")) || 720;
 const DURATION = 8.0;
 const p = new URLSearchParams(location.search);
 const t = Number(p.get("t") || 0);

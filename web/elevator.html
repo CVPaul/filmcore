@@ -16,7 +16,8 @@ import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 // Space elevator ascent. The altitude is NOT computed here - the renderer computes it from
 // the physics module and passes it in, so the picture cannot drift away from the numbers.
 // Units are kilometres; the climber glb is in metres and is scaled on load.
-const W = 1280, H = 720;
+const W = Number(new URLSearchParams(location.search).get("vw")) || 1280;
+const H = Number(new URLSearchParams(location.search).get("vh")) || 720;
 const R = 6378.137;                       // equatorial radius, km
 const CABLE_TOP = 40000;                  // a little past GEO so the cable leaves frame
 

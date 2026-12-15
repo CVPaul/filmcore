@@ -27,6 +27,11 @@ function chrome(args) {
 export async function frame(port, t, set, size = [1280, 720], stage = "stage.html", extra = {}) {
   const q = new URLSearchParams({ t: String(t), set });
   for (const [k, v] of Object.entries(extra)) q.set(k, String(v));
+  // Size is applied last and under its own names: every stage already has a parameter
+  // called h - the elevator's is altitude in km - and a shared name silently made the
+  // canvas 0.545 px tall.
+  q.set("vw", String(size[0]));
+  q.set("vh", String(size[1]));
   const url = `http://127.0.0.1:${port}/web/${stage}?${q.toString()}`;
   const profile = join(process.env.TEMP || "/tmp", `dailies-${process.pid}-${Math.random().toString(36).slice(2, 8)}`);
   const { out } = await chrome([

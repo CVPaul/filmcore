@@ -1,0 +1,47 @@
+[
+  {
+    "shot": "ascent",
+    "frames": 82,
+    "meanLum": 87.2,
+    "meanStdDev": 13.7,
+    "diffMedian": 1.82,
+    "diffMax": 2.84,
+    "spikeRatio": 1.6
+  },
+  {
+    "shot": "card-in",
+    "frames": 48,
+    "meanLum": 2.2,
+    "meanStdDev": 6.6,
+    "diffMedian": 0.54,
+    "diffMax": 0.56,
+    "spikeRatio": 1
+  },
+  {
+    "shot": "card-out",
+    "frames": 43,
+    "meanLum": 1.9,
+    "meanStdDev": 5,
+    "diffMedian": 0.53,
+    "diffMax": 0.55,
+    "spikeRatio": 1
+  },
+  {
+    "shot": "corridor",
+    "frames": 86,
+    "meanLum": 35.8,
+    "meanStdDev": 42.2,
+    "diffMedian": 2.17,
+    "diffMax": 4.46,
+    "spikeRatio": 2.1
+  },
+  {
+    "shot": "rotunda",
+    "frames": 72,
+    "meanLum": 38.2,
+    "meanStdDev": 36.6,
+    "diffMedian": 8.83,
+    "diffMax": 10.36,
+    "spikeRatio": 1.2
+  }
+]

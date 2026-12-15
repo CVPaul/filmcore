@@ -14,7 +14,8 @@ import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 
-const W = 1280, H = 720;
+const W = Number(new URLSearchParams(location.search).get("vw")) || 1280;
+const H = Number(new URLSearchParams(location.search).get("vh")) || 720;
 const p = new URLSearchParams(location.search);
 const t = Number(p.get("t") || 0);        // seconds into the shot
 const set = p.get("set") || "/film/sets/hall.glb";

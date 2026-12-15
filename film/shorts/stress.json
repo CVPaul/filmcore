@@ -1,0 +1,60 @@
+{
+  "name": "stress",
+  "title": "THREE SOUNDINGS",
+  "fps": 24,
+  "size": [1920, 1080],
+  "shots": [
+    {
+      "id": "card-in",
+      "stage": "title.html",
+      "set": "/film/sets/dolly.glb",
+      "seconds": 2.0,
+      "from": { "a": 0.0 },
+      "to": { "a": 1.0 },
+      "static": { "line1": "THREE SOUNDINGS", "line2": "filmcore stress test  ·  1080p  ·  no assets" },
+      "note": "Fade-up card. Then it cuts to the first shot on the beat, without a dissolve."
+    },
+    {
+      "id": "corridor",
+      "stage": "shot.html",
+      "set": "/film/sets/dolly.glb",
+      "seconds": 3.6,
+      "from": { "t": 0.4 },
+      "to": { "t": 7.4 },
+      "note": "Dolly down the colonnade. Tests depth, moving camera, shadow cost."
+    },
+    {
+      "id": "rotunda",
+      "stage": "loop.html",
+      "set": "/film/sets/rotunda.glb",
+      "seconds": 3.0,
+      "from": { "t": 0.0 },
+      "to": { "t": 3.0 },
+      "note": "Fixed camera, the hall turning. Tests a rotating rigid assembly."
+    },
+    {
+      "id": "ascent",
+      "stage": "elevator.html",
+      "set": "/film/sets/climber.glb",
+      "seconds": 3.4,
+      "from": { "h": 0.0 },
+      "to": { "h": 45.0 },
+      "note": "Climb 45 km. Tests extreme scale change mid-shot."
+    },
+    {
+      "id": "card-out",
+      "stage": "title.html",
+      "set": "/film/sets/dolly.glb",
+      "seconds": 1.8,
+      "from": { "a": 1.0 },
+      "to": { "a": 0.0 },
+      "static": { "line1": "NO ASSETS", "line2": "every frame computed from a .pipe file" },
+      "note": "Fade-down card."
+    }
+  ],
+  "audio": {
+    "note": "filmcore has no sound stage. This bed is built by ffmpeg in scripts/film.mjs, which is the defect: sound lives outside the pipeline.",
+    "drone_hz": 48,
+    "noise_lowpass_hz": 240
+  }
+}
