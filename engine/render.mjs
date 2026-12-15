@@ -33,27 +33,43 @@ export async function frame(port, t, set, size = [1280, 720], stage = "stage.htm
   q.set("vw", String(size[0]));
   q.set("vh", String(size[1]));
   const url = `http://127.0.0.1:${port}/web/${stage}?${q.toString()}`;
+
+  // A heavy stage occasionally returns from --dump-dom before the page has appended its
+  // frame: the DOM is dumped against the virtual time budget, and one slow build of the
+  // scene loses the race. That killed a 388 frame render at frame 152. Retrying is the
+  // honest fix - the render is deterministic, so attempt two produces the same bytes.
+  let lastErr;
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    const out = await dump(url, size, attempt);
+    // WebP or PNG: the stage picks, this only has to not care.
+    const m = /<div id="frame">data:image\/(?:png|webp);base64,([A-Za-z0-9+/=]+)<\/div>/.exec(out);
+    const fail = /<title>LOAD FAILED: ([^<]*)<\/title>/.exec(out);
+    if (fail) throw new Error(`stage failed: ${fail[1]}`);
+    if (m) {
+      const title = (/<title>([^<]*)<\/title>/.exec(out) || [])[1] || "";
+      const pixels = {
+        mean: Number((/mean:([\d.]+)/.exec(title) || [])[1] ?? NaN),
+        clip: Number((/clip:([\d.]+)/.exec(title) || [])[1] ?? NaN),
+        dark: Number((/dark:([\d.]+)/.exec(title) || [])[1] ?? NaN),
+      };
+      return { png: Buffer.from(m[1], "base64"), pixels, title, attempts: attempt };
+    }
+    lastErr = new Error(`no frame in DOM (title: ${(/<title>([^<]*)<\/title>/.exec(out) || [])[1]}, attempt ${attempt})`);
+  }
+  throw lastErr;
+}
+
+async function dump(url, size, attempt) {
   const profile = join(process.env.TEMP || "/tmp", `dailies-${process.pid}-${Math.random().toString(36).slice(2, 8)}`);
   const { out } = await chrome([
     "--headless=new", "--no-first-run", "--disable-extensions", "--hide-scrollbars",
     "--use-angle=default", "--enable-unsafe-swiftshader",
     `--user-data-dir=${profile}`,
     `--window-size=${size[0]},${size[1]}`,
-    "--virtual-time-budget=20000",
+    `--virtual-time-budget=${20000 * attempt}`,
     "--dump-dom", url,
   ]);
-  // WebP or PNG: the stage picks, this only has to not care.
-  const m = /<div id="frame">data:image\/(?:png|webp);base64,([A-Za-z0-9+/=]+)<\/div>/.exec(out);
-  const fail = /<title>LOAD FAILED: ([^<]*)<\/title>/.exec(out);
-  const title = (/<title>([^<]*)<\/title>/.exec(out) || [])[1] || "";
-  if (fail) throw new Error(`stage failed: ${fail[1]}`);
-  if (!m) throw new Error(`no frame in DOM (title: ${(/<title>([^<]*)<\/title>/.exec(out) || [])[1]})`);
-  const pixels = {
-    mean: Number((/mean:([\d.]+)/.exec(title) || [])[1] ?? NaN),
-    clip: Number((/clip:([\d.]+)/.exec(title) || [])[1] ?? NaN),
-    dark: Number((/dark:([\d.]+)/.exec(title) || [])[1] ?? NaN),
-  };
-  return { png: Buffer.from(m[1], "base64"), pixels, title };
+  return out;
 }
 
 if (process.argv[1] && process.argv[1].endsWith("render.mjs")) {

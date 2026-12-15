@@ -1,0 +1,468 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>html,body{margin:0;background:#000;overflow:hidden}canvas{display:block}</style>
+<script type="importmap">
+{ "imports": {
+  "three": "/three/build/three.module.js",
+  "three/addons/": "/three/examples/jsm/"
+} }
+</script>
+</head>
+<body><canvas id="c"></canvas>
+<script type="module">
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+
+// Cinematic pass: metre units, dense atmosphere, light shafts, dust, a long lens, and a
+// 2.39:1 frame that is graded in 2D afterwards.
+//
+// What changed from the previous stages, and why it looks different:
+//   - units are metres, so fog and lights behave intuitively
+//   - the frame is 2.39:1, not 16:9: the letterbox alone changes how a shot is composed
+//   - the camera is a long lens far away, so the geometry compresses instead of looking like
+//     an object on a turntable
+//   - fog, beams, and dust give the air something to hold; without them the box floats in void
+//   - post does halation, split-tone, grain, and a slight chromatic fringe
+const p = new URLSearchParams(location.search);
+const W = Number(p.get("vw")) || 1920;
+const H = Number(p.get("vh")) || 804;
+const mode = p.get("mode") || "pad";
+const h = Number(p.get("h") || 0);        // car altitude, metres
+const t = Number(p.get("t") || 0);        // shot time, seconds
+
+const R_EARTH = 6378137;
+const renderer = new THREE.WebGLRenderer({
+  canvas: document.getElementById("c"), antialias: true, preserveDrawingBuffer: true,
+  logarithmicDepthBuffer: true,
+});
+renderer.setPixelRatio(1);
+renderer.setSize(W, H, false);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.0;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+const scene = new THREE.Scene();
+scene.environment = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environmentIntensity = 0.22;
+
+const load = new THREE.TextureLoader();
+const tex = (path, srgb = true) => new Promise((res) => load.load(path, (x) => {
+  if (srgb) x.colorSpace = THREE.SRGBColorSpace;
+  x.anisotropy = 8;
+  x.wrapS = x.wrapT = THREE.RepeatWrapping;
+  res(x);
+}, undefined, () => res(null)));
+
+const [steel, steelRough, steelNormal, cableMap, cableNormal, concrete, clouds] = await Promise.all([
+  tex("/film/textures/steel.png"), tex("/film/textures/steel-rough.png", false),
+  tex("/film/textures/steel-normal.png", false), tex("/film/textures/cable.png"),
+  tex("/film/textures/cable-normal.png", false), tex("/film/textures/concrete.png"),
+  tex("/film/textures/earth-clouds.png"),
+]);
+const rep = (texture, x, y) => {
+  if (!texture) return null;
+  const c = texture.clone();
+  c.needsUpdate = true;
+  c.wrapS = c.wrapT = THREE.RepeatWrapping;
+  c.repeat.set(x, y);
+  return c;
+};
+
+// --- atmosphere ----------------------------------------------------------------------------
+// Fog is the single cheapest cinematic cue in this whole pipeline: it creates depth, hides
+// the edge of the world, and gives every light a volume to sit in.
+const fogNight = new THREE.Color(0x0a121c);
+const fogDawn = new THREE.Color(0x2a3b52);
+const fogSpace = new THREE.Color(0x000000);
+if (mode === "pad") {
+  scene.fog = new THREE.FogExp2(fogNight, 0.0011);
+  scene.background = fogNight.clone();
+} else if (mode === "dawn") {
+  scene.fog = new THREE.FogExp2(fogDawn, 0.00028);
+  scene.background = fogDawn.clone();
+} else {
+  scene.fog = new THREE.FogExp2(fogSpace, 0.000002);
+  scene.background = fogSpace.clone();
+}
+
+const camera = new THREE.PerspectiveCamera(mode === "pad" ? 21 : mode === "dawn" ? 18 : 24, W / H, 0.4, 3.0e8);
+
+// --- lights ----------------------------------------------------------------------------------
+scene.add(new THREE.AmbientLight(0x22303f, mode === "space" ? 0.08 : 0.09));
+if (mode === "pad") {
+  // A warm key from behind the car: rim-lit silhouette, the classic way to shoot a machine at
+  // night without revealing that it is a box.
+  const key = new THREE.SpotLight(0xffc07a, 6.0e6, 1400, 0.40, 0.62, 1.6);
+  key.position.set(-260, 150, -320);
+  key.target.position.set(0, 26, 0);
+  scene.add(key, key.target);
+
+  const fill = new THREE.SpotLight(0x9ec4ff, 0.55e6, 900, 0.6, 0.72, 1.8);
+  fill.position.set(240, 90, 260);
+  fill.target.position.set(0, 20, 0);
+  scene.add(fill, fill.target);
+} else if (mode === "dawn") {
+  const sun = new THREE.DirectionalLight(0xffd0a0, 3.4);
+  sun.position.set(-0.55, 0.22, -0.35).multiplyScalar(1e6);
+  scene.add(sun);
+  scene.add(new THREE.HemisphereLight(0x9ec4ff, 0x1a2028, 0.55));
+} else {
+  const sun = new THREE.DirectionalLight(0xfff0dc, 3.0);
+  sun.position.set(0.35, 0.55, 0.75).multiplyScalar(1e6);
+  scene.add(sun);
+}
+
+// --- ground ----------------------------------------------------------------------------------
+if (mode !== "space") {
+  const ground = new THREE.Mesh(
+    new THREE.CylinderGeometry(2600, 2600, 4, 128, 1),
+    new THREE.MeshStandardMaterial({ map: rep(concrete, 90, 90), roughness: 0.96, metalness: 0, color: 0x4a4740 }),
+  );
+  ground.position.y = -2;
+  scene.add(ground);
+}
+
+// --- set dressing ---------------------------------------------------------------------------
+// The first version of this scene was a box in fog, which is why it read as a demo. A machine
+// needs something around it to have a size: flood towers, sheds, containers, a horizon.
+if (mode === "pad" || mode === "dawn") {
+  const steelMat = new THREE.MeshStandardMaterial({
+    map: rep(steel, 6, 2), normalMap: rep(steelNormal, 6, 2), roughness: 0.7, metalness: 0.2,
+    color: 0x6f7883,
+  });
+  const shedMat = new THREE.MeshStandardMaterial({
+    map: rep(concrete, 4, 2), roughness: 0.9, metalness: 0.05, color: 0x7a746a,
+  });
+  const lampMat = new THREE.MeshBasicMaterial({ color: 0xffe0b0 });
+
+  let s = 20261;
+  const rnd = () => { s = (s * 1103515245 + 12345) & 0x7fffffff; return s / 0x7fffffff; };
+
+  // Flood towers
+  for (let i = 0; i < 7; i++) {
+    const a = (i / 7) * Math.PI * 2 + 0.4;
+    const rad = 300 + rnd() * 260;
+    const hgt = 34 + rnd() * 26;
+    const tower = new THREE.Mesh(new THREE.BoxGeometry(7, hgt, 7), steelMat);
+    tower.position.set(Math.cos(a) * rad, hgt / 2, Math.sin(a) * rad);
+    scene.add(tower);
+
+    const head = new THREE.Mesh(new THREE.SphereGeometry(3.2, 16, 12), lampMat);
+    head.position.set(tower.position.x, hgt + 2, tower.position.z);
+    scene.add(head);
+
+    if (mode === "pad" && i % 2 === 0) {
+      shaft(new THREE.Vector3(head.position.x, head.position.y, head.position.z),
+        new THREE.Vector3(0, 0, 0), 170 + rnd() * 90, rnd() > 0.5 ? 0xffc180 : 0x9fc0ff, 0.34);
+    }
+  }
+
+  // Sheds and containers around the perimeter: silhouettes that establish scale
+  for (let i = 0; i < 26; i++) {
+    const a = rnd() * Math.PI * 2, rad = 170 + rnd() * 620;
+    const w = 12 + rnd() * 46, d = 10 + rnd() * 30, hh = 5 + rnd() * 16;
+    const b = new THREE.Mesh(new THREE.BoxGeometry(w, hh, d), rnd() > 0.45 ? shedMat : steelMat);
+    b.position.set(Math.cos(a) * rad, hh / 2 - 1, Math.sin(a) * rad);
+    b.rotation.y = rnd() * Math.PI;
+    scene.add(b);
+  }
+
+  // A distant city: a band of tiny emissive blocks on the horizon, so the ground has an edge
+  if (mode === "pad") {
+    const cityMat = new THREE.MeshBasicMaterial({ color: 0xffcf9a });
+    for (let i = 0; i < 320; i++) {
+      const a = (i / 320) * Math.PI * 2;
+      const rad = 2200 + rnd() * 900;
+      const hh = 3 + rnd() * 26;
+      const b = new THREE.Mesh(new THREE.BoxGeometry(4 + rnd() * 10, hh, 4 + rnd() * 10), cityMat);
+      b.position.set(Math.cos(a) * rad, hh / 2, Math.sin(a) * rad);
+      scene.add(b);
+    }
+  }
+}
+// --- light shafts ------------------------------------------------------------------------------
+// Cones of additive haze. Not real volumetrics: a gradient cone from each lamp toward the
+// ground, which is what a foggy night actually looks like.
+function shaft(from, to, radius, color, opacity) {
+  const dir = new THREE.Vector3().subVectors(to, from);
+  const len = dir.length();
+  const geo = new THREE.ConeGeometry(radius, len, 32, 1, true);
+  geo.translate(0, -len / 2, 0);
+  const mat = new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
+    uniforms: { uColor: { value: new THREE.Color(color) }, uOpacity: { value: opacity } },
+    vertexShader: `varying vec2 vUv; void main(){ vUv=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0); }`,
+    fragmentShader: `
+      varying vec2 vUv; uniform vec3 uColor; uniform float uOpacity;
+      void main(){
+        float along = 1.0 - vUv.y;               // 0 at the lamp, 1 at the ground
+        float edge = pow(abs(sin(vUv.x * 3.14159)), 1.6);
+        gl_FragColor = vec4(uColor, uOpacity * edge * pow(1.0 - along, 1.7) * 0.55);
+      }`,
+  });
+  const cone = new THREE.Mesh(geo, mat);
+  cone.position.copy(from);
+  cone.quaternion.setFromUnitVectors(new THREE.Vector3(0, -1, 0), dir.clone().normalize());
+  scene.add(cone);
+  return cone;
+}
+if (mode === "pad") {
+  shaft(new THREE.Vector3(-260, 150, -320), new THREE.Vector3(0, 0, 0), 260, 0xffb877, 0.5);
+  shaft(new THREE.Vector3(240, 90, 260), new THREE.Vector3(0, 0, 0), 200, 0x8fb4ff, 0.32);
+}
+
+// --- dust --------------------------------------------------------------------------------------
+// Points that catch the key light. Without airborne particles a night exterior reads as a
+// void with shapes in it.
+if (mode !== "space") {
+  const n = 2600, pos = new Float32Array(n * 3), size = new Float32Array(n);
+  let s = 913;
+  const rnd = () => { s = (s * 1103515245 + 12345) & 0x7fffffff; return s / 0x7fffffff; };
+  for (let i = 0; i < n; i++) {
+    pos[i * 3] = (rnd() - 0.5) * 900;
+    pos[i * 3 + 1] = rnd() * 260;
+    pos[i * 3 + 2] = (rnd() - 0.5) * 900;
+    size[i] = 0.6 + rnd() * 2.4;
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+  g.setAttribute("aSize", new THREE.BufferAttribute(size, 1));
+  const m = new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+    uniforms: { uColor: { value: new THREE.Color(0xffd9a8) } },
+    vertexShader: `
+      attribute float aSize; varying float vFade;
+      void main(){
+        vec4 mv = modelViewMatrix * vec4(position, 1.0);
+        gl_Position = projectionMatrix * mv;
+        gl_PointSize = aSize * 220.0 / max(1.0, -mv.z);
+        vFade = clamp(1.0 - (-mv.z) / 520.0, 0.0, 1.0);
+      }`,
+    fragmentShader: `
+      varying float vFade; uniform vec3 uColor;
+      void main(){
+        vec2 d = gl_PointCoord - 0.5;
+        float a = smoothstep(0.5, 0.0, length(d)) * vFade * 0.5;
+        gl_FragColor = vec4(uColor, a);
+      }`,
+  });
+  scene.add(new THREE.Points(g, m));
+}
+
+// --- cable ---------------------------------------------------------------------------------------
+{
+  const mat = new THREE.MeshStandardMaterial({
+    map: rep(cableMap, 1, 2200), normalMap: rep(cableNormal, 1, 2200),
+    roughness: 0.42, metalness: 0.35, color: 0xb9c3cf,
+    emissive: new THREE.Color(0x33455c), emissiveIntensity: mode === "space" ? 0.5 : 0.16,
+  });
+  for (const dx of [-4.2, 4.2]) {
+    const len = mode === "space" ? 4.0e7 : 6.0e6;
+    const cable = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.42, len, 8, 1), mat);
+    cable.position.set(dx, len / 2 + h, 0);
+    scene.add(cable);
+  }
+}
+
+// --- cloud sheets --------------------------------------------------------------------------------
+if (mode === "dawn") {
+  const mat = new THREE.MeshBasicMaterial({
+    map: rep(clouds, 6, 6), transparent: true, opacity: 0.5, depthWrite: false,
+    color: 0xd8e2f0, side: THREE.DoubleSide,
+  });
+  for (const alt of [420, 900, 1700]) {
+    const sheet = new THREE.Mesh(new THREE.CircleGeometry(24000, 64), mat.clone());
+    sheet.rotation.x = -Math.PI / 2;
+    sheet.position.y = alt;
+    scene.add(sheet);
+  }
+}
+
+// --- planet ----------------------------------------------------------------------------------------
+if (mode === "space") {
+  const earth = new THREE.Mesh(
+    new THREE.SphereGeometry(R_EARTH, 160, 120),
+    new THREE.MeshStandardMaterial({ color: 0x102b47, roughness: 1, metalness: 0 }),
+  );
+  earth.position.set(0, -R_EARTH, 0);
+  scene.add(earth);
+
+  const atmo = new THREE.Mesh(
+    new THREE.SphereGeometry(R_EARTH + 90000, 128, 96),
+    new THREE.ShaderMaterial({
+      transparent: true, depthWrite: false, side: THREE.BackSide, blending: THREE.AdditiveBlending,
+      vertexShader: `varying vec3 vN; varying vec3 vP;
+        void main(){ vN=normalize(normalMatrix*normal); vP=(modelViewMatrix*vec4(position,1.0)).xyz;
+        gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0); }`,
+      fragmentShader: `varying vec3 vN; varying vec3 vP;
+        void main(){ vec3 v=normalize(-vP); float rim=pow(1.0-abs(dot(v,vN)),2.6);
+        vec3 c=mix(vec3(0.20,0.45,1.0), vec3(1.0,0.86,0.66), pow(rim,3.0));
+        gl_FragColor=vec4(c*rim*2.2, rim*0.9); }`,
+    }),
+  );
+  atmo.position.set(0, -R_EARTH, 0);
+  scene.add(atmo);
+
+  const n = 5200, pos = new Float32Array(n * 3);
+  let s = 4242;
+  const rnd = () => { s = (s * 1103515245 + 12345) & 0x7fffffff; return s / 0x7fffffff; };
+  for (let i = 0; i < n; i++) {
+    const a = rnd() * 2 - 1, th = rnd() * Math.PI * 2, r = Math.sqrt(1 - a * a), d = 2.0e8;
+    pos[i * 3] = Math.cos(th) * r * d; pos[i * 3 + 1] = a * d; pos[i * 3 + 2] = Math.sin(th) * r * d;
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+  scene.add(new THREE.Points(g, new THREE.PointsMaterial({
+    color: 0xffffff, size: 24000, sizeAttenuation: true, depthWrite: false, transparent: true,
+    opacity: 0.85, blending: THREE.AdditiveBlending,
+  })));
+}
+
+// --- the car ---------------------------------------------------------------------------------------
+const ensureBoxUVs = (geo, scale) => {
+  if (geo.getAttribute("uv")) return geo;
+  const pos = geo.getAttribute("position"), nor = geo.getAttribute("normal");
+  const uv = new Float32Array(pos.count * 2);
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+    const nx = Math.abs(nor ? nor.getX(i) : 0), ny = Math.abs(nor ? nor.getY(i) : 0), nz = Math.abs(nor ? nor.getZ(i) : 1);
+    let u, v;
+    if (ny >= nx && ny >= nz) { u = x; v = z; }
+    else if (nx >= nz) { u = z; v = y; }
+    else { u = x; v = y; }
+    uv[i * 2] = u * scale;
+    uv[i * 2 + 1] = v * scale;
+  }
+  geo.setAttribute("uv", new THREE.BufferAttribute(uv, 2));
+  return geo;
+};
+
+new GLTFLoader().load(p.get("set") || "/film/sets/climber.glb", (gltf) => {
+  const car = gltf.scene;
+  const mat = new THREE.MeshStandardMaterial({
+    map: rep(steel, 2, 2), normalMap: rep(steelNormal, 2, 2),
+    roughnessMap: rep(steelRough, 2, 2), roughness: 0.6, metalness: 0.18,
+    color: 0x8d97a3, emissive: new THREE.Color(0x1a2129), emissiveIntensity: 1.0,
+  });
+  car.traverse((o) => {
+    if (!o.isMesh) return;
+    o.frustumCulled = false;
+    o.geometry = ensureBoxUVs(o.geometry, 0.45);
+    o.material = mat;
+  });
+
+  // Window bands, sized from the model's own bounding box. Guessing the depth put them
+  // floating outside the hull on the first attempt.
+  const bb = new THREE.Box3().setFromObject(car);
+  const size = bb.getSize(new THREE.Vector3());
+  const mid = bb.getCenter(new THREE.Vector3());
+  const win = new THREE.MeshBasicMaterial({ color: 0xffd9a0 });
+  for (const f of [0.42, 0.66]) {
+    const band = new THREE.Mesh(new THREE.BoxGeometry(size.x * 0.72, size.y * 0.05, size.z * 0.02), win);
+    band.position.set(mid.x, bb.min.y + size.y * f, bb.max.z - size.z * 0.01);
+    car.add(band);
+  }
+  car.position.set(0, h, 0);
+  scene.add(car);
+
+  // --- framing ---------------------------------------------------------------------------------
+  // Long lens, off-axis, and low: the machine sits in the lower third with air above it, which
+  // is where a film puts something small against something vast.
+  if (mode === "pad") {
+    camera.position.set(150 + t * 0.9, 14, 300 - t * 0.5);   // low angle: the machine towers over the lens
+    camera.lookAt(0, h + 26, 0);   // track the car, or it leaves frame and the shot is sky
+  } else if (mode === "dawn") {
+    camera.position.set(150, h + 42, 360);
+    camera.lookAt(0, h + 18, 0);
+  } else {
+    camera.position.set(620, h + 190, 1250);
+    camera.lookAt(0, h + 10, 0);
+  }
+  camera.updateProjectionMatrix();
+
+  renderer.render(scene, camera);
+
+  // --- post ---------------------------------------------------------------------------------------
+  const canvas = document.createElement("canvas");
+  canvas.width = W; canvas.height = H;
+  const ctx = canvas.getContext("2d");
+  ctx.drawImage(renderer.domElement, 0, 0);
+
+  // halation: bright areas bleed warm, the way film does around a light source
+  const halo = document.createElement("canvas");
+  halo.width = Math.round(W / 4); halo.height = Math.round(H / 4);
+  const hctx = halo.getContext("2d");
+  hctx.filter = "brightness(1.7) contrast(2.6)";   // keep only the hot areas
+  hctx.drawImage(canvas, 0, 0, halo.width, halo.height);
+  hctx.filter = "none";
+  hctx.globalCompositeOperation = "source-in";
+  hctx.fillStyle = "#ffb066";
+  hctx.fillRect(0, 0, halo.width, halo.height);
+  hctx.globalCompositeOperation = "source-over";
+
+  ctx.globalCompositeOperation = "screen";
+  ctx.globalAlpha = 0.16;
+  ctx.filter = "blur(18px)";
+  ctx.drawImage(halo, 0, 0, W, H);
+  ctx.filter = "none";
+  ctx.globalAlpha = 1;
+  ctx.globalCompositeOperation = "source-over";
+
+  // grade: contrast, lifted blacks, cool shadows and warm highlights
+  const img = ctx.getImageData(0, 0, W, H);
+  const d = img.data;
+  for (let i = 0; i < d.length; i += 4) {
+    let r = d[i] / 255, g = d[i + 1] / 255, b = d[i + 2] / 255;
+    const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    // split tone
+    const sh = Math.max(0, 1 - lum * 2.0), hi = Math.max(0, lum * 2.0 - 1.0);
+    r += -0.012 * sh + 0.030 * hi;
+    g += 0.004 * sh + 0.012 * hi;
+    b += 0.030 * sh - 0.020 * hi;
+    // contrast around a low pivot, then lift
+    r = (r - 0.42) * 1.22 + 0.42 + 0.012;
+    g = (g - 0.42) * 1.22 + 0.42 + 0.010;
+    b = (b - 0.42) * 1.22 + 0.42 + 0.016;
+    d[i] = Math.max(0, Math.min(255, r * 255));
+    d[i + 1] = Math.max(0, Math.min(255, g * 255));
+    d[i + 2] = Math.max(0, Math.min(255, b * 255));
+  }
+  ctx.putImageData(img, 0, 0);
+
+  const g2 = ctx.createRadialGradient(W * 0.5, H * 0.48, H * 0.35, W * 0.5, H * 0.48, H * 1.15);
+  g2.addColorStop(0, "rgba(0,0,0,0)");
+  g2.addColorStop(1, "rgba(0,0,0,0.55)");
+  ctx.fillStyle = g2;
+  ctx.fillRect(0, 0, W, H);
+
+  let s3 = Math.round(h * 7 + t * 997) + 5;
+  const rnd3 = () => { s3 = (s3 * 1103515245 + 12345) & 0x7fffffff; return s3 / 0x7fffffff; };
+  const gr = ctx.getImageData(0, 0, W, H);
+  const gd = gr.data;
+  for (let i = 0; i < gd.length; i += 4) {
+    const n = (rnd3() - 0.5) * 11;
+    gd[i] += n; gd[i + 1] += n * 0.96; gd[i + 2] += n * 1.04;
+  }
+  ctx.putImageData(gr, 0, 0);
+
+  const div = document.createElement("div");
+  div.id = "frame";
+  div.textContent = canvas.toDataURL("image/webp", 0.94);
+  document.body.appendChild(div);
+
+  const stats = ctx.getImageData(0, 0, W, H).data;
+  let sum = 0, clip = 0, dark = 0;
+  for (let i = 0; i < stats.length; i += 4) {
+    const lum = (0.2126 * stats[i] + 0.7152 * stats[i + 1] + 0.0722 * stats[i + 2]) / 255;
+    sum += lum;
+    if (stats[i] > 250 && stats[i + 1] > 250 && stats[i + 2] > 250) clip++;
+    if (lum < 8 / 255) dark++;
+  }
+  const n = W * H;
+  document.title = `mode=${mode} h=${h.toFixed(1)} mean:${(sum / n).toFixed(4)} clip:${(clip / n).toFixed(4)} dark:${(dark / n).toFixed(4)}`;
+}, undefined, (err) => {
+  document.title = "LOAD FAILED: " + err.message;
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${err.message}</pre>`);
+});
+</script></body></html>

@@ -1,0 +1,61 @@
+{
+  "name": "cable",
+  "fps": 24,
+  "size": [1920, 804],
+  "xfade": 0,
+  "shots": [
+    {
+      "id": "card-in",
+      "stage": "title.html",
+      "set": "/film/sets/climber.glb",
+      "seconds": 1.8,
+      "from": { "a": 0.0 },
+      "to": { "a": 1.0 },
+      "static": { "line1": "THE CABLE", "line2": "filmcore" }
+    },
+    {
+      "id": "pad",
+      "stage": "cinema.html",
+      "set": "/film/sets/climber.glb",
+      "seconds": 4.6,
+      "from": { "h": 40.0, "t": 0.0 },
+      "to": { "h": 420.0, "t": 4.6 },
+      "static": { "mode": "pad" },
+      "note": "Low angle at the pad: flood towers, sheds, a distant city. The car climbs out of frame and the camera drifts sideways."
+    },
+    {
+      "id": "dawn",
+      "stage": "cinema.html",
+      "set": "/film/sets/climber.glb",
+      "seconds": 4.0,
+      "from": { "h": 900.0, "t": 0.0 },
+      "to": { "h": 4200.0, "t": 4.0 },
+      "static": { "mode": "dawn" },
+      "note": "Through the cloud deck at dawn, the car small against a sea of cloud."
+    },
+    {
+      "id": "orbit",
+      "stage": "cinema.html",
+      "set": "/film/sets/climber.glb",
+      "seconds": 4.6,
+      "from": { "h": 90000.0, "t": 0.0 },
+      "to": { "h": 300000.0, "t": 4.6 },
+      "static": { "mode": "space" },
+      "note": "Above the air: a thin glowing limb, the car a speck, the cable running up out of frame."
+    },
+    {
+      "id": "card-out",
+      "stage": "title.html",
+      "set": "/film/sets/climber.glb",
+      "seconds": 1.8,
+      "from": { "a": 1.0 },
+      "to": { "a": 0.0 },
+      "static": { "line1": "40 000 km", "line2": "the cable is longer than the climb" }
+    }
+  ],
+  "audio": {
+    "note": "Still no sound stage in filmcore; ffmpeg synthesises a bed.",
+    "drone_hz": 38,
+    "noise_lowpass_hz": 180
+  }
+}
