@@ -1,0 +1,65 @@
+{
+  "name": "lift",
+  "title": "THE CABLE",
+  "fps": 24,
+  "size": [1920, 1080],
+  "xfade": 0,
+  "xfade_note": "hard cuts: the four beats happen in one place to one machine, so they cut, they do not dissolve",
+  "shots": [
+    {
+      "id": "card-in",
+      "stage": "title.html",
+      "set": "/film/sets/climber.glb",
+      "seconds": 2.0,
+      "from": { "a": 0.0 },
+      "to": { "a": 1.0 },
+      "static": { "line1": "THE CABLE", "line2": "a climber leaves the pad · filmcore stress test" },
+      "note": "Title. Then cut on the beat to the pad, so the first image answers the card."
+    },
+    {
+      "id": "depart",
+      "stage": "lift.html",
+      "set": "/film/sets/climber.glb",
+      "seconds": 3.4,
+      "from": { "h": 0.003, "t": 0.0 },
+      "to": { "h": 0.085, "t": 3.4 },
+      "static": { "mode": "base" },
+      "note": "Ground level at night. The car lifts off the pad and the camera tilts up after it: this is the shot that says 'elevator'."
+    },
+    {
+      "id": "cloud",
+      "stage": "lift.html",
+      "set": "/film/sets/climber.glb",
+      "seconds": 3.6,
+      "from": { "h": 1.5, "t": 0.0 },
+      "to": { "h": 4.8, "t": 3.6 },
+      "static": { "mode": "ride" },
+      "note": "Same climb, now beside the car: it punches through the cloud deck at 2.2 km and 3.4 km."
+    },
+    {
+      "id": "above",
+      "stage": "lift.html",
+      "set": "/film/sets/climber.glb",
+      "seconds": 4.0,
+      "from": { "h": 70.0, "t": 0.0 },
+      "to": { "h": 240.0, "t": 4.0 },
+      "static": { "mode": "above" },
+      "note": "Above the air: the planet's limb, the cable still going up. Payoff of the two shots before it."
+    },
+    {
+      "id": "card-out",
+      "stage": "title.html",
+      "set": "/film/sets/climber.glb",
+      "seconds": 1.8,
+      "from": { "a": 1.0 },
+      "to": { "a": 0.0 },
+      "static": { "line1": "40 000 km", "line2": "the cable is longer than the climb" },
+      "note": "End card."
+    }
+  ],
+  "audio": {
+    "note": "No sound stage in filmcore; the bed is synthesised by ffmpeg in scripts/film.mjs.",
+    "drone_hz": 42,
+    "noise_lowpass_hz": 210
+  }
+}

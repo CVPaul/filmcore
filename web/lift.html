@@ -1,0 +1,353 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>html,body{margin:0;background:#000;overflow:hidden}canvas{display:block}</style>
+<script type="importmap">
+{ "imports": {
+  "three": "/three/build/three.module.js",
+  "three/addons/": "/three/examples/jsm/"
+} }
+</script>
+</head>
+<body><canvas id="c"></canvas>
+<script type="module">
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+
+// The space elevator, as one continuous world with three camera positions.
+//
+// The previous version was three unrelated shots, so nothing read as an elevator. This is a
+// single scene - pad, cable, car, planet - and the shots differ only in where the camera is:
+//
+//   base   on the ground, looking up the cable into the night
+//   ride   level with the car, going up through the cloud deck
+//   above  above the atmosphere, car against the planet's limb
+//
+// Every surface is textured (steel panels, woven cable, weathered concrete) because the
+// geometry is crude and the texture is what carries it.
+const p = new URLSearchParams(location.search);
+const W = Number(p.get("vw")) || 1280;
+const H = Number(p.get("vh")) || 720;
+const mode = p.get("mode") || "base";
+const h = Number(p.get("h") || 0);        // car altitude above the pad, km
+const t = Number(p.get("t") || 0);        // shot-local time, seconds (drives flicker and drift)
+const set = p.get("set") || "/film/sets/climber.glb";
+
+const R = 6378.137, CABLE_TOP = 40000, H_SCALE = 8.5;
+const skyFactor = Math.exp(-h / H_SCALE);
+
+const renderer = new THREE.WebGLRenderer({
+  canvas: document.getElementById("c"), antialias: true, preserveDrawingBuffer: true,
+  logarithmicDepthBuffer: true,
+});
+renderer.setPixelRatio(1);
+renderer.setSize(W, H, false);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = mode === "base" ? 0.52 : 1.05;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+const scene = new THREE.Scene();
+// Metal without an environment map renders black: there is nothing for it to reflect. The
+// first pass had metalness 0.45 and no environment, which is why the car was a black box in
+// two of the three shots regardless of how the lights were aimed.
+scene.environment = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environmentIntensity = 0.55;
+const camera = new THREE.PerspectiveCamera(mode === "above" ? 38 : 45, W / H, 0.0006, 2.0e7);
+
+// Sky: night at the pad, daylight up top, black at altitude.
+const skyDay = new THREE.Color(0x4a7fc4), skyNight = new THREE.Color(0x070a14);
+scene.background = mode === "base"
+  ? new THREE.Color(0x0a1322)                       // the pad shot is at night on purpose
+  : skyNight.clone().lerp(skyDay, Math.pow(skyFactor, 0.7));
+
+const load = new THREE.TextureLoader();
+const tex = (path, srgb = true) => new Promise((res) => load.load(path, (x) => {
+  if (srgb) x.colorSpace = THREE.SRGBColorSpace;
+  x.anisotropy = 8;
+  x.wrapS = x.wrapT = THREE.RepeatWrapping;
+  res(x);
+}, undefined, () => res(null)));
+
+const [steel, steelRough, steelNormal, cableMap, cableNormal, concrete, clouds] = await Promise.all([
+  tex("/film/textures/steel.png"),
+  tex("/film/textures/steel-rough.png", false),
+  tex("/film/textures/steel-normal.png", false),
+  tex("/film/textures/cable.png"),
+  tex("/film/textures/cable-normal.png", false),
+  tex("/film/textures/concrete.png"),
+  tex("/film/textures/earth-clouds.png"),
+]);
+
+const rep = (texture, x, y) => {
+  if (!texture) return null;
+  const c = texture.clone();
+  c.needsUpdate = true;
+  c.wrapS = c.wrapT = THREE.RepeatWrapping;
+  c.repeat.set(x, y);
+  return c;
+};
+
+// --- lights ------------------------------------------------------------------------------
+// Night at the pad, sun higher up. The two floodlights are what make the first shot read as
+// an industrial site instead of a black frame.
+scene.add(new THREE.AmbientLight(0x35507a, mode === "base" ? 0.18 : 0.22));
+const sun = new THREE.DirectionalLight(0x9fb6d8, mode === "base" ? 0.10 : 2.6);
+sun.position.set(
+  Number(p.get("sx") ?? 0.45), Number(p.get("sy") ?? 0.85), Number(p.get("sz") ?? 0.42),
+).normalize().multiplyScalar(1e4);
+scene.add(sun);
+
+const flood = (x, z, intensity) => {
+  const l = new THREE.PointLight(0xffd9a0, intensity, 4000, 1.4);
+  l.position.set(x, 0.012, z);
+  scene.add(l);
+  return l;
+};
+if (mode === "base") {
+  flood(-0.05, 0.06, 0.9);
+  flood(0.07, -0.05, 0.7);
+  flood(0.0, 0.11, 0.55);
+}
+
+// --- ground pad and mast base -------------------------------------------------------------
+{
+  const padMat = new THREE.MeshStandardMaterial({
+    map: rep(concrete, 24, 24), roughness: 0.95, metalness: 0.0, color: 0x55514a,
+  });
+  const pad = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.38, 0.012, 96, 1), padMat);
+  pad.position.set(0, -0.006, 0);
+  scene.add(pad);
+
+  // a low retaining wall so the pad has an edge
+  const wallMat = new THREE.MeshStandardMaterial({
+    map: rep(concrete, 40, 1.4), roughness: 0.95, metalness: 0,
+  });
+  const wall = new THREE.Mesh(new THREE.CylinderGeometry(0.365, 0.365, 0.02, 96, 1, true), wallMat);
+  wall.position.set(0, 0.006, 0);
+  scene.add(wall);
+
+  // (two guide legs were removed: at night they read as glowing bars, not structure)
+
+}
+
+// --- cable ---------------------------------------------------------------------------------
+{
+  const mat = new THREE.MeshStandardMaterial({
+    map: rep(cableMap, 1, 900), normalMap: rep(cableNormal, 1, 900),
+    roughness: 0.38, metalness: 0.35, color: 0xd6dde6,
+    emissive: new THREE.Color(0x9fb4cc), emissiveIntensity: mode === "base" ? 0.12 : 0.45,
+  });
+  for (const dx of [-0.0042, 0.0042]) {
+    const cable = new THREE.Mesh(new THREE.CylinderGeometry(0.00042, 0.00042, CABLE_TOP, 8, 1), mat);
+    cable.position.set(dx, CABLE_TOP / 2, 0);
+    scene.add(cable);
+  }
+}
+
+// --- cloud deck --------------------------------------------------------------------------
+// Two horizontal sheets, not billboards. Billboards at this scale showed their rectangular
+// edges and read as stickers pasted on the sky; a sheet reads as a layer you climb through.
+const deckMats = [];
+{
+  const mat = new THREE.MeshBasicMaterial({
+    map: rep(clouds, 5, 5), transparent: true, opacity: 0.62,
+    depthWrite: false, color: 0xd7e0ee, side: THREE.DoubleSide,
+  });
+  for (const alt of [2.2, 3.4]) {
+    const m = mat.clone();
+    m.map = rep(clouds, 5, 5);
+    const sheet = new THREE.Mesh(new THREE.CircleGeometry(9, 64), m);
+    sheet.rotation.x = -Math.PI / 2;
+    sheet.position.set(0, alt, 0);
+    scene.add(sheet);
+    deckMats.push({ mesh: sheet, base: m.opacity });
+  }
+}
+const updateDeck = (alt) => {
+  for (const d of deckMats) {
+    // fade each sheet as the camera passes it
+    const dist = Math.abs(alt - d.mesh.position.y);
+    d.mesh.material.opacity = d.base * Math.max(0, Math.min(1, 1 - dist / 1.6));
+    d.mesh.visible = d.mesh.material.opacity > 0.01;
+  }
+};
+updateDeck(h);
+// --- planet ----------------------------------------------------------------------------------
+if (mode === "above") {
+  const earth = new THREE.Mesh(
+    new THREE.SphereGeometry(R, 128, 96),
+    new THREE.MeshStandardMaterial({ color: 0x14304f, roughness: 1, metalness: 0 }),
+  );
+  earth.position.set(0, -R, 0);
+  scene.add(earth);
+
+  const atmo = new THREE.Mesh(
+    new THREE.SphereGeometry(R + 60, 96, 72),
+    new THREE.ShaderMaterial({
+      transparent: true, depthWrite: false, side: THREE.BackSide, blending: THREE.AdditiveBlending,
+      vertexShader: `varying vec3 vN; varying vec3 vP;
+        void main(){ vN = normalize(normalMatrix*normal); vP=(modelViewMatrix*vec4(position,1.0)).xyz;
+        gl_Position = projectionMatrix*modelViewMatrix*vec4(position,1.0); }`,
+      fragmentShader: `varying vec3 vN; varying vec3 vP;
+        void main(){ vec3 v=normalize(-vP); float rim=pow(1.0-abs(dot(v,vN)),3.0);
+        vec3 c=mix(vec3(0.16,0.36,0.9), vec3(0.85,0.92,1.0), pow(1.0-abs(dot(v,vN)),2.0));
+        gl_FragColor=vec4(c*rim*1.5, rim*0.95); }`,
+    }),
+  );
+  atmo.position.set(0, -R, 0);
+  scene.add(atmo);
+}
+
+// --- stars -------------------------------------------------------------------------------------
+{
+  const n = 4000, pos = new Float32Array(n * 3);
+  let s = 20261215;
+  const rnd = () => { s = (s * 1103515245 + 12345) & 0x7fffffff; return s / 0x7fffffff; };
+  for (let i = 0; i < n; i++) {
+    const a = rnd() * 2 - 1, th = rnd() * Math.PI * 2, r = Math.sqrt(1 - a * a), d = 4e6;
+    pos[i * 3] = Math.cos(th) * r * d; pos[i * 3 + 1] = a * d; pos[i * 3 + 2] = Math.sin(th) * r * d;
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+  scene.add(new THREE.Points(g, new THREE.PointsMaterial({
+    color: 0xffffff, size: 900, sizeAttenuation: true, depthWrite: false,
+    transparent: true, opacity: Math.max(0, Math.min(1, (0.05 - skyFactor) / 0.05)),
+    blending: THREE.AdditiveBlending,
+  })));
+}
+
+new GLTFLoader().load(set, (gltf) => {
+  const car = gltf.scene;
+  car.scale.setScalar(0.001);                 // glb is metres, the stage is kilometres
+
+  // Replace whatever flat material the exporter wrote with textured steel. This is the whole
+  // fix for "the model is too crude": the box stays a box, but it now has seams, rivets,
+  // grime and specular break-up.
+  const carMat = new THREE.MeshStandardMaterial({
+    map: rep(steel, 2, 2), normalMap: rep(steelNormal, 2, 2),
+    roughnessMap: rep(steelRough, 2, 2), roughness: 0.62, metalness: 0.16,
+    color: 0x9aa4b0,
+    // Stand-in for a lighting rig the pipeline does not have: without any emissive the car
+    // renders as a black cut-out whenever the sun is on its far side.
+    emissive: new THREE.Color(0x1e242c), emissiveIntensity: 1.0,
+  });
+  const trimMat = new THREE.MeshStandardMaterial({
+    map: rep(steel, 1, 1), normalMap: rep(steelNormal, 1, 1),
+    roughness: 0.45, metalness: 0.30, color: 0x6f7a86,
+  });
+  // Sculta writes position and normal but no UVs, so a texture on this model samples one
+  // texel and the car renders as a flat cream box. Box-projected UVs fix that: project from
+  // the dominant normal axis, one texture tile every four metres, which puts a panel seam
+  // roughly every metre on the car.
+  const ensureBoxUVs = (geo, scale) => {
+    if (geo.getAttribute("uv")) return geo;
+    const pos = geo.getAttribute("position"), nor = geo.getAttribute("normal");
+    const uv = new Float32Array(pos.count * 2);
+    for (let i = 0; i < pos.count; i++) {
+      const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+      const nx = Math.abs(nor ? nor.getX(i) : 0), ny = Math.abs(nor ? nor.getY(i) : 0), nz = Math.abs(nor ? nor.getZ(i) : 1);
+      let u, v;
+      if (ny >= nx && ny >= nz) { u = x; v = z; }
+      else if (nx >= nz) { u = z; v = y; }
+      else { u = x; v = y; }
+      uv[i * 2] = u * scale;
+      uv[i * 2 + 1] = v * scale;
+    }
+    geo.setAttribute("uv", new THREE.BufferAttribute(uv, 2));
+    return geo;
+  };
+
+  car.traverse((o) => {
+    if (!o.isMesh) return;
+    o.frustumCulled = false;
+    o.geometry = ensureBoxUVs(o.geometry, 0.45);
+    if (p.get("flipnormals")) {
+      const nn = o.geometry.getAttribute("normal");
+      for (let i = 0; i < nn.count; i++) nn.setXYZ(i, -nn.getX(i), -nn.getY(i), -nn.getZ(i));
+      nn.needsUpdate = true;
+    }
+    o.material = /plinth|deck|trim/i.test(o.name) ? trimMat : carMat;
+  });
+
+  // A lit window band. The box needs something that says "people inside", and a self-lit
+  // strip does that from any distance.
+  const winMat = new THREE.MeshBasicMaterial({ color: 0xffe2b0 });
+  for (const [y, w, hh] of [[0.021, 0.028, 0.0035], [0.036, 0.028, 0.0028]]) {
+    const band = new THREE.Mesh(new THREE.BoxGeometry(w, hh, 0.0022), winMat);
+    band.position.set(0, y, 0.0058);
+    car.add(band);
+  }
+
+  car.visible = !p.get("nocar");
+  car.position.set(0, h, 0);
+  scene.add(car);
+
+  // --- camera per mode ---
+  if (mode === "base") {
+    // Ground level, slightly off axis, wide: cable leaves the top of frame, car sits at the
+    // foot of it, floodlight pools on the pad.
+    camera.position.set(0.072, 0.0038, 0.082);
+    camera.lookAt(0, 0.026 + h * 2.1, 0);   // tilt up as the car departs
+  } else if (mode === "ride") {
+    // Level with the car, a little below and to the side, so the cable reads as vertical
+    // travel rather than a static line.
+    camera.position.set(0.085, h + 0.006 + 0.004 * Math.sin(t * 0.9), 0.115);
+    camera.lookAt(0, h + 0.022, 0);
+  } else {
+    camera.position.set(0.42, h + 0.06, 0.62);
+    camera.lookAt(0, h + 0.01, 0);
+  }
+  camera.updateProjectionMatrix();
+
+  // A fill light that rides with the camera. The sun alone leaves the car unreadable in two
+  // of the three modes, and there is no lighting department to fix that later.
+  const fill = new THREE.DirectionalLight(0xc9d6e6, mode === "base" ? 0.6 : 1.35);
+  fill.position.copy(camera.position);
+  fill.target.position.set(0, h + 0.02, 0);
+  scene.add(fill, fill.target);
+
+  renderer.render(scene, camera);
+
+  const canvas = document.createElement("canvas");
+  canvas.width = W; canvas.height = H;
+  const ctx = canvas.getContext("2d");
+  ctx.drawImage(renderer.domElement, 0, 0);
+
+  // grade: gentle contrast, cool shadows, warm highlights
+  const img = ctx.getImageData(0, 0, W, H);
+  const d = img.data;
+  for (let i = 0; i < d.length; i += 4) {
+    for (let k = 0; k < 3; k++) {
+      let v = d[i + k] / 255;
+      v = (v - 0.5) * 1.12 + 0.5 + (k === 2 ? 0.008 : 0);
+      d[i + k] = Math.max(0, Math.min(255, v * 255));
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+
+  const g = ctx.createRadialGradient(W * 0.5, H * 0.5, H * 0.42, W * 0.5, H * 0.5, H * 1.02);
+  g.addColorStop(0, "rgba(0,0,0,0)");
+  g.addColorStop(1, "rgba(0,0,0,0.5)");
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, W, H);
+
+  const div = document.createElement("div");
+  div.id = "frame";
+  div.textContent = canvas.toDataURL("image/webp", 0.93);
+  document.body.appendChild(div);
+
+  const stats = ctx.getImageData(0, 0, W, H).data;
+  let sum = 0, clip = 0, dark = 0;
+  for (let i = 0; i < stats.length; i += 4) {
+    const lum = (0.2126 * stats[i] + 0.7152 * stats[i + 1] + 0.0722 * stats[i + 2]) / 255;
+    sum += lum;
+    if (stats[i] > 250 && stats[i + 1] > 250 && stats[i + 2] > 250) clip++;
+    if (lum < 8 / 255) dark++;
+  }
+  const n = W * H;
+  document.title = `mode=${mode} h=${h.toFixed(2)} mean:${(sum / n).toFixed(4)} clip:${(clip / n).toFixed(4)} dark:${(dark / n).toFixed(4)}`;
+}, undefined, (err) => {
+  document.title = "LOAD FAILED: " + err.message;
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${err.message}</pre>`);
+});
+</script></body></html>

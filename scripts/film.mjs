@@ -110,13 +110,19 @@ const inputs = segs.flatMap((s) => ["-i", s]);
 
 let filter = "";
 let label = "0:v";
-let offset = 0;
-for (let i = 1; i < segs.length; i++) {
-  offset += durs[i - 1] - XFADE;
-  filter += `[${label}][${i}:v]xfade=transition=fade:duration=${XFADE}:offset=${offset.toFixed(3)}[v${i}];`;
-  label = `v${i}`;
+if (XFADE > 0) {
+  let offset = 0;
+  for (let i = 1; i < segs.length; i++) {
+    offset += durs[i - 1] - XFADE;
+    filter += `[${label}][${i}:v]xfade=transition=fade:duration=${XFADE}:offset=${offset.toFixed(3)}[v${i}];`;
+    label = `v${i}`;
+  }
+  filter += `[${label}]format=yuv420p[vout]`;
+} else {
+  // Hard cuts. A dissolve between a title card and a night exterior ghosts the two images
+  // together and reads as a mistake, because nothing in the world links them.
+  filter = segs.map((_, i) => `[${i}:v]`).join("") + `concat=n=${segs.length}:v=1:a=0,format=yuv420p[vout]`;
 }
-filter += `[${label}]format=yuv420p[vout]`;
 
 const video = join(work, `${NAME}-video.mp4`);
 const joinRun = await run(ffmpeg, [
