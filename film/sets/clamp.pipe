@@ -1,0 +1,57 @@
+# Climber clamp: the machine grips a wide flat ribbon, it does not hang from a wire.
+# The ribbon passes through the slot along Y; the clamp straddles it in Y.
+# Units: metres, Z up. Body ~3.6 x 3.4 x 7.
+
+# --- main body with a ribbon slot cut through it --------------------------------------
+body = box(3.6, 2.8, 6.4)
+  | bevel(vertical, 0.30, 1)
+  | bevel(top_rim, 0.22, 1)
+  | bevel(bottom_rim, 0.18, 1)
+  | mat("body_steel", color=(0.22, 0.24, 0.28), metallic=0.55, roughness=0.45)
+
+slot = box(3.0, 0.52, 7.0) | move(0, 0, 0)
+body = body | cut(slot)
+
+# --- clamp jaws: two arms that wrap the ribbon on both faces ----------------------------
+jaw = box(2.8, 0.34, 5.2)
+  | bevel(vertical, 0.10, 1)
+  | mat("jaw_steel", color=(0.30, 0.32, 0.36), metallic=0.6, roughness=0.4)
+  | move(0, 0.44, 0)
+jaws = jaw | mirror(y)
+
+# --- rollers pressing the ribbon: four, above and below the jaw line -------------------
+roller = cyl(0.22, 2.4, 20, axis=x)
+  | mat("roller_steel", color=(0.55, 0.57, 0.60), metallic=0.85, roughness=0.18)
+  | move(0, 0.30, 2.1)
+rollers = roller | array(2, step=(0, 0, -4.2))
+
+# --- cockpit: a lit window on the -X flank --------------------------------------------
+cock = box(1.5, 1.1, 1.2)
+  | bevel(all, 0.10, 1)
+  | mat("cockpit", color=(1.0, 0.72, 0.42), emissive=(1.0, 0.62, 0.30), roughness=0.25)
+  | move(-2.1, 0, 1.4)
+
+# --- radiator fins on both flanks ------------------------------------------------------
+fin = box(0.10, 1.6, 2.4)
+  | mat("fin_steel", color=(0.34, 0.36, 0.40), metallic=0.5, roughness=0.5)
+  | move(1.95, 0, 0.9)
+fins = fin | array(4, step=(0, 0, 0.0)) | array(1, step=(0, 0, 0))
+fins_l = fin | array(4, step=(0.34, 0, 0))
+fins_r = fins_l | mirror(x)
+
+# --- motor bell underneath --------------------------------------------------------------
+bell = cone(1.15, 0.45, 1.6)
+  | mat("bell_steel", color=(0.26, 0.27, 0.30), metallic=0.7, roughness=0.35)
+  | move(0, 0, -3.9)
+
+# --- mast + beacon on top ---------------------------------------------------------------
+mast = cyl(0.12, 2.2, 10)
+  | mat("mast_steel", color=(0.5, 0.52, 0.56), metallic=0.7, roughness=0.3)
+  | move(0, 0, 4.2)
+_beacon = sphere(0.24) | mat("beacon", color=(1.0, 0.22, 0.18), emissive=(1.0, 0.18, 0.14)) | move(0, 0, 5.4)
+
+# --- greebles: junction boxes clipped to the body ---------------------------------------
+box_g = box(0.55, 0.30, 0.42)
+  | mat("greeble_steel", color=(0.20, 0.21, 0.24), metallic=0.4, roughness=0.65)
+  | move(-1.35, -1.55, 2.3)
+greebles = box_g | array(4, step=(0, 0, -1.15))

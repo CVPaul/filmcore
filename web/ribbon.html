@@ -1,0 +1,271 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>html,body{margin:0;background:#000;overflow:hidden}canvas{display:block}</style>
+<script type="importmap">
+{ "imports": { "three": "/three/build/three.module.js", "three/addons/": "/three/examples/jsm/" } }
+</script>
+</head>
+<body><canvas id="c"></canvas>
+<script type="module">
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
+import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
+import { BokehPass } from "three/addons/postprocessing/BokehPass.js";
+import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
+
+// Silhouette-first. The previous pad shots were mid-grey mush because every surface sat
+// between 30 and 45 percent and nothing was allowed to be black. This stage is built the way
+// a night exterior is actually shot: a near-black sky, one cold rim light that defines the
+// edge of the machine, one warm sodium source from below that shapes the underbelly, and the
+// ribbon - a two-metre-wide flat band - as the bright vertical that carries the frame.
+const p = new URLSearchParams(location.search);
+const W = Number(p.get("vw")) || 1920;
+const H = Number(p.get("vh")) || 804;
+const h = Number(p.get("h") || 60);        // clamp altitude, metres
+const t = Number(p.get("t") || 0);
+
+const renderer = new THREE.WebGLRenderer({
+  canvas: document.getElementById("c"), antialias: true, preserveDrawingBuffer: true,
+});
+renderer.setPixelRatio(1);
+renderer.setSize(W, H, false);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.42;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(30, W / H, 0.5, 4000);
+
+const load = new THREE.TextureLoader();
+const tex = (path, srgb = true) => new Promise((res) => load.load(path, (x) => {
+  if (srgb) x.colorSpace = THREE.SRGBColorSpace;
+  x.anisotropy = 8;
+  x.wrapS = x.wrapT = THREE.RepeatWrapping;
+  res(x);
+}, undefined, () => res(null)));
+
+const [steel, steelRough, steelNormal, cableMap, cableNormal] = await Promise.all([
+  tex("/film/textures/steel.png"), tex("/film/textures/steel-rough.png", false),
+  tex("/film/textures/steel-normal.png", false), tex("/film/textures/cable.png"),
+  tex("/film/textures/cable-normal.png", false),
+]);
+const rep = (texture, x, y) => {
+  if (!texture) return null;
+  const c = texture.clone();
+  c.needsUpdate = true;
+  c.wrapS = c.wrapT = THREE.RepeatWrapping;
+  c.repeat.set(x, y);
+  return c;
+};
+
+// --- sky: not black, but within a stop of it --------------------------------------------
+const skyTop = new THREE.Color(0x02040a), skyLow = new THREE.Color(0x0b1826);
+{
+  const g = new THREE.SphereGeometry(3000, 32, 24);
+  const m = new THREE.ShaderMaterial({
+    side: THREE.BackSide, depthWrite: false,
+    vertexShader: `varying vec3 vP; void main(){ vP = position; gl_Position = projectionMatrix*modelViewMatrix*vec4(position,1.0); }`,
+    fragmentShader: `
+      varying vec3 vP; uniform vec3 cTop; uniform vec3 cLow;
+      void main(){
+        float k = clamp(vP.y / 900.0, -1.0, 1.0);
+        vec3 c = mix(cLow, cTop, smoothstep(-0.25, 0.65, k));
+        gl_FragColor = vec4(c, 1.0);
+      }`,
+    uniforms: { cTop: { value: skyTop }, cLow: { value: skyLow } },
+  });
+  scene.add(new THREE.Mesh(g, m));
+}
+
+// --- stars -------------------------------------------------------------------------------
+{
+  const n = 1400, pos = new Float32Array(n * 3);
+  let s = 77;
+  const rnd = () => { s = (s * 1103515245 + 12345) & 0x7fffffff; return s / 0x7fffffff; };
+  for (let i = 0; i < n; i++) {
+    const a = rnd() * 2 - 1, th = rnd() * Math.PI * 2, r = Math.sqrt(1 - a * a), d = 2400;
+    pos[i * 3] = Math.cos(th) * r * d; pos[i * 3 + 1] = Math.abs(a) * d; pos[i * 3 + 2] = Math.sin(th) * r * d;
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+  scene.add(new THREE.Points(g, new THREE.PointsMaterial({
+    color: 0xbcd0ee, size: 1.6, sizeAttenuation: true, transparent: true, opacity: 0.55,
+    depthWrite: false,
+  })));
+}
+
+// --- lights: one cold rim, one warm sodium, no ambient mush -------------------------------
+scene.add(new THREE.AmbientLight(0x0a1420, 0.55));
+
+const rim = new THREE.DirectionalLight(0x9fc4ff, 5.5);
+rim.position.set(-6, 14, -9).multiplyScalar(10);
+scene.add(rim);
+
+const sodium = new THREE.PointLight(0xff8f47, 900, 260, 2.0);
+sodium.position.set(-7, h - 26, 9);
+scene.add(sodium);
+
+// a second, weaker rim from the other side so the silhouette does not dissolve into the sky
+// A grazing cold kicker on the camera side. Without it the clamp is a black shape with no
+// readable form: a backlight alone gives silhouette, not shape.
+const rim2 = new THREE.DirectionalLight(0x76a8e8, 7.5);
+rim2.position.set(19, 7, 3).multiplyScalar(10);
+scene.add(rim2);
+
+// --- the ribbon ------------------------------------------------------------------------------
+// The thing that makes this an elevator and not a crane: a flat band, two metres across,
+// running out of frame in both directions.
+const RIBBON_W = 2.4, RIBBON_T = 0.14;
+{
+  const mat = new THREE.MeshStandardMaterial({
+    map: rep(cableMap, 1, 240), normalMap: rep(cableNormal, 1, 240),
+    roughness: 0.34, metalness: 0.55, color: 0x9fb0c4,
+    // a faint self-light keeps the ribbon from vanishing into the sky at its far end
+    emissive: new THREE.Color(0x1b2a3c), emissiveIntensity: 1.0, side: THREE.DoubleSide,
+  });
+  const ribbon = new THREE.Mesh(new THREE.PlaneGeometry(RIBBON_W, 1800, 1, 1), mat);
+  ribbon.position.set(0, h, 0);
+  scene.add(ribbon);
+
+  // the ribbon's edges catch light: two thin boxes along its sides
+  const edgeMat = new THREE.MeshStandardMaterial({
+    color: 0xc9d8ea, metalness: 0.7, roughness: 0.25,
+    emissive: new THREE.Color(0x2a3d55), emissiveIntensity: 1.0,
+  });
+  for (const dx of [-RIBBON_W / 2, RIBBON_W / 2]) {
+    const edge = new THREE.Mesh(new THREE.BoxGeometry(RIBBON_T, 1800, RIBBON_T), edgeMat);
+    edge.position.set(dx, h, 0);
+    scene.add(edge);
+  }
+}
+
+// --- the clamp --------------------------------------------------------------------------------
+new GLTFLoader().load("/film/sets/clamp.glb", (gltf) => {
+  const clamp = gltf.scene;
+  clamp.traverse((o) => {
+    if (!o.isMesh) return;
+    o.frustumCulled = false;
+    const src = Array.isArray(o.material) ? o.material[0] : o.material;
+    const nm = (src && src.name) || "";
+    if (/cockpit|beacon/i.test(nm)) {
+      if (src.emissive) {
+        src.emissive = new THREE.Color(/beacon/i.test(nm) ? 0xff2a1e : 0xffb070);
+        src.emissiveIntensity = 3.2;
+      }
+      return;
+    }
+    const m = new THREE.MeshStandardMaterial({
+      map: rep(steel, 1.4, 1.4), normalMap: rep(steelNormal, 1.4, 1.4),
+      roughnessMap: rep(steelRough, 1.4, 1.4),
+      roughness: src.roughness ?? 0.45, metalness: src.metalness ?? 0.5,
+      color: src.color ? src.color.clone() : new THREE.Color(0x2a2f36),
+      emissive: new THREE.Color(0x05080c), emissiveIntensity: 1.0,
+    });
+    o.material = m;
+  });
+  clamp.position.set(0, h, 0);
+  scene.add(clamp);
+
+  // --- camera: low, three-quarter, ribbon running out of frame both ways ---
+  const camY = h + Number(p.get("camdy") ?? 2.0);
+  camera.position.set(
+    Number(p.get("camx") ?? 13.5), camY, Number(p.get("camz") ?? 18.5),
+  );
+  camera.lookAt(1.6, h + 0.6, 0);   // subject on the left third, ribbon off centre
+  camera.updateProjectionMatrix();
+
+  const composer = new EffectComposer(renderer);
+  composer.setSize(W, H);
+  composer.addPass(new RenderPass(scene, camera));
+  composer.addPass(new BokehPass(scene, camera, {
+    focus: camera.position.distanceTo(new THREE.Vector3(0, h + 3, 0)),
+    aperture: 0.02, maxblur: 0.006,
+  }));
+  composer.addPass(new OutputPass());
+  composer.render();
+
+  // --- post: crush the blacks, split the tone, halation on the sodium ---------------------
+  const canvas = document.createElement("canvas");
+  canvas.width = W; canvas.height = H;
+  const ctx = canvas.getContext("2d");
+  ctx.drawImage(renderer.domElement, 0, 0);
+
+  // halation, thresholded to the hot pixels only
+  const halo = document.createElement("canvas");
+  halo.width = Math.round(W / 4); halo.height = Math.round(H / 4);
+  const hc = halo.getContext("2d");
+  hc.filter = "brightness(1.6) contrast(3.2)";
+  hc.drawImage(canvas, 0, 0, halo.width, halo.height);
+  hc.filter = "none";
+  hc.globalCompositeOperation = "source-in";
+  hc.fillStyle = "#ff9a52";
+  hc.fillRect(0, 0, halo.width, halo.height);
+  hc.globalCompositeOperation = "source-over";
+  ctx.globalCompositeOperation = "screen";
+  ctx.globalAlpha = 0.26;
+  ctx.filter = "blur(22px)";
+  ctx.drawImage(halo, 0, 0, W, H);
+  ctx.filter = "none";
+  ctx.globalAlpha = 1;
+  ctx.globalCompositeOperation = "source-over";
+
+  const img = ctx.getImageData(0, 0, W, H);
+  const d = img.data;
+  for (let i = 0; i < d.length; i += 4) {
+    let r = d[i] / 255, g = d[i + 1] / 255, b = d[i + 2] / 255;
+    const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    // hard toe: anything under 6 percent goes to black. This is the line that was missing.
+    const toe = Math.max(0, (lum - 0.055) / (1 - 0.055)) / Math.max(1e-4, lum);
+    r *= toe; g *= toe; b *= toe;
+    // split tone: cold shadows, warm highlights
+    const sh = Math.max(0, 1 - lum * 2.4), hi = Math.max(0, lum * 2.4 - 1.0);
+    r += -0.020 * sh + 0.040 * hi;
+    g += -0.004 * sh + 0.016 * hi;
+    b += 0.034 * sh - 0.026 * hi;
+    // contrast around a low pivot
+    r = (r - 0.30) * 1.32 + 0.30;
+    g = (g - 0.30) * 1.32 + 0.30;
+    b = (b - 0.30) * 1.32 + 0.30;
+    d[i] = Math.max(0, Math.min(255, r * 255));
+    d[i + 1] = Math.max(0, Math.min(255, g * 255));
+    d[i + 2] = Math.max(0, Math.min(255, b * 255));
+  }
+  ctx.putImageData(img, 0, 0);
+
+  const vg = ctx.createRadialGradient(W * 0.5, H * 0.46, H * 0.28, W * 0.5, H * 0.46, H * 1.05);
+  vg.addColorStop(0, "rgba(0,0,0,0)");
+  vg.addColorStop(1, "rgba(0,0,0,0.45)");
+  ctx.fillStyle = vg;
+  ctx.fillRect(0, 0, W, H);
+
+  let sd = Math.round(h * 13 + t * 991) + 3;
+  const rnd2 = () => { sd = (sd * 1103515245 + 12345) & 0x7fffffff; return sd / 0x7fffffff; };
+  const gr = ctx.getImageData(0, 0, W, H);
+  const gd = gr.data;
+  for (let i = 0; i < gd.length; i += 4) {
+    const n = (rnd2() - 0.5) * 9;
+    gd[i] += n; gd[i + 1] += n * 0.95; gd[i + 2] += n * 1.05;
+  }
+  ctx.putImageData(gr, 0, 0);
+
+  const div = document.createElement("div");
+  div.id = "frame";
+  div.textContent = canvas.toDataURL("image/webp", 0.94);
+  document.body.appendChild(div);
+
+  const stats = ctx.getImageData(0, 0, W, H).data;
+  let sum = 0, dark = 0, hot = 0;
+  for (let i = 0; i < stats.length; i += 4) {
+    const lum = (0.2126 * stats[i] + 0.7152 * stats[i + 1] + 0.0722 * stats[i + 2]) / 255;
+    sum += lum;
+    if (lum < 10 / 255) dark++;
+    if (lum > 0.75) hot++;
+  }
+  const n = W * H;
+  document.title = `h=${h.toFixed(1)} mean:${(sum / n).toFixed(4)} dark:${(dark / n).toFixed(4)} hot:${(hot / n).toFixed(4)}`;
+}, undefined, (err) => {
+  document.title = "LOAD FAILED: " + err.message;
+  document.body.insertAdjacentHTML("beforeend", `<pre id="err">${err.message}</pre>`);
+});
+</script></body></html>
