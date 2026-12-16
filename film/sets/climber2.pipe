@@ -1,0 +1,68 @@
+# Climber: the machine that rides the cable. Units: metres, Z up.
+# 21 x 17 x 52 with crown mast.
+
+hull = box(17, 13, 42)
+  | bevel(vertical, 0.85, 1)
+  | bevel(top_rim, 0.6, 1)
+  | mat("hull_steel", color=(0.42, 0.47, 0.54), metallic=0.55, roughness=0.42)
+  | align(z, min, 2.6)
+
+# panel seams: shallow grooves on both wide faces
+_seam_a = box(17.4, 0.22, 0.18) | move(0, 0, 14.0)
+_seam_b = box(17.4, 0.22, 0.18) | move(0, 0, 26.0)
+_seam_c = box(17.4, 0.22, 0.18) | move(0, 0, 38.0)
+hull = hull | cut(_seam_a) | cut(_seam_b) | cut(_seam_c)
+
+# window bands on both long faces
+win_a = box(12.6, 14.0, 2.6) | move(0, 0, 19.0)
+win_b = box(12.6, 14.0, 2.0) | move(0, 0, 33.5)
+hull = hull | cut(win_a) | cut(win_b)
+
+glow_a = box(12.0, 13.6, 2.0) | move(0, 0, 19.0) | mat("window", color=(1.0, 0.87, 0.64), emissive=(1.0, 0.82, 0.52), roughness=0.3)
+glow_b = box(12.0, 13.6, 1.4) | move(0, 0, 33.5) | mat("window", color=(1.0, 0.87, 0.64), emissive=(1.0, 0.82, 0.52), roughness=0.3)
+
+plinth = box(21, 17, 2.6)
+  | bevel(all, 0.5, 1)
+  | mat("plinth_steel", color=(0.30, 0.33, 0.38), metallic=0.5, roughness=0.55)
+  | align(z, min, 0)
+
+rib = box(1.1, 1.6, 3.2)
+  | bevel(vertical, 0.25, 1)
+  | mat("rib_steel", color=(0.50, 0.55, 0.62), metallic=0.62, roughness=0.35)
+  | move(-8.9, 4.6, 7.0)
+ribs_l = rib | array(6, step=(0, 0, 6.4))
+ribs_r = ribs_l | mirror(x)
+
+# ladder on the -Y face
+_rung = box(0.5, 0.5, 0.5) | mat("ladder_steel", color=(0.55, 0.57, 0.60), metallic=0.6, roughness=0.4) | move(-2.5, -6.8, 4.0)
+ladder = _rung | array(16, step=(0, 0, 2.4))
+_rail_l = box(0.35, 0.35, 39.0) | mat("ladder_steel", color=(0.55, 0.57, 0.60), metallic=0.6, roughness=0.4) | move(-3.0, -6.8, 23.0)
+_rail_r = _rail_l | move(0, 0, 0) | array(1, step=(1.0, 0, 0))
+
+crown = box(13, 9, 2.2)
+  | bevel(all, 0.4, 1)
+  | mat("crown_steel", color=(0.34, 0.37, 0.42), metallic=0.6, roughness=0.45)
+  | align(z, min, 44.6)
+
+knuckle = cyl(2.9, 2.0, 32)
+  | mat("knuckle_steel", color=(0.52, 0.55, 0.60), metallic=0.7, roughness=0.3)
+  | move(0, 0, 47.2)
+
+roller = cyl(0.85, 3.6, 24, axis=x)
+  | mat("roller_steel", color=(0.64, 0.66, 0.70), metallic=0.8, roughness=0.22)
+  | move(0, 0, 48.6)
+
+mast = cyl(0.28, 6.0, 12)
+  | mat("mast_steel", color=(0.6, 0.62, 0.66), metallic=0.7, roughness=0.3)
+  | move(0, 0, 52.0)
+_beacon = sphere(0.55) | mat("beacon", color=(1.0, 0.3, 0.25), emissive=(1.0, 0.25, 0.2)) | move(0, 0, 55.2)
+
+vent = box(3.2, 0.7, 1.6)
+  | mat("vent_steel", color=(0.24, 0.26, 0.30), metallic=0.4, roughness=0.65)
+  | move(-4.5, -6.9, 12.0)
+vents = vent | array(4, step=(3.0, 0, 0))
+
+foot = cyl(1.5, 1.9, 16)
+  | mat("foot_steel", color=(0.28, 0.30, 0.34), metallic=0.45, roughness=0.6)
+  | move(-7.5, -5.5, 0.95)
+feet = foot | radial(4, r=9.4)

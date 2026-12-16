@@ -13,6 +13,11 @@
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
+import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
+import { BokehPass } from "three/addons/postprocessing/BokehPass.js";
+import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js";
+import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
 
 // Cinematic pass: metre units, dense atmosphere, light shafts, dust, a long lens, and a
 // 2.39:1 frame that is graded in 2D afterwards.
@@ -34,7 +39,10 @@ const t = Number(p.get("t") || 0);        // shot time, seconds
 const R_EARTH = 6378137;
 const renderer = new THREE.WebGLRenderer({
   canvas: document.getElementById("c"), antialias: true, preserveDrawingBuffer: true,
-  logarithmicDepthBuffer: true,
+  // Logarithmic depth is needed only for the orbital shot, whose near/far span is 3e8 m.
+  // It breaks BokehPass: the depth prepass writes log depth and the bokeh shader reads it as
+  // linear, so every pixel comes out fully blurred.
+  logarithmicDepthBuffer: mode === "space",
 });
 renderer.setPixelRatio(1);
 renderer.setSize(W, H, false);
@@ -86,7 +94,15 @@ if (mode === "pad") {
   scene.background = fogSpace.clone();
 }
 
-const camera = new THREE.PerspectiveCamera(mode === "pad" ? 21 : mode === "dawn" ? 18 : 24, W / H, 0.4, 3.0e8);
+// Near and far are per shot. A single 0.4 .. 3e8 range destroys depth precision: at 300 m the
+// buffer has no bits left, so depth-of-field blurs everything and z-fighting is invisible
+// until it is not.
+const CAM = {
+  pad:   { fov: 21, near: 1.0,     far: 6000 },
+  dawn:  { fov: 18, near: 5.0,     far: 60000 },
+  space: { fov: 24, near: 1000.0,  far: 3.0e8 },
+}[mode];
+const camera = new THREE.PerspectiveCamera(CAM.fov, W / H, CAM.near, CAM.far);
 
 // --- lights ----------------------------------------------------------------------------------
 scene.add(new THREE.AmbientLight(0x22303f, mode === "space" ? 0.08 : 0.09));
@@ -340,29 +356,30 @@ const ensureBoxUVs = (geo, scale) => {
 
 new GLTFLoader().load(p.get("set") || "/film/sets/climber.glb", (gltf) => {
   const car = gltf.scene;
-  const mat = new THREE.MeshStandardMaterial({
+  // Keep the emissive parts the model author asked for (windows, beacon); texture the rest.
+  // Blindly replacing every material threw away the one thing that says "occupied".
+  const plain = new THREE.MeshStandardMaterial({
     map: rep(steel, 2, 2), normalMap: rep(steelNormal, 2, 2),
-    roughnessMap: rep(steelRough, 2, 2), roughness: 0.6, metalness: 0.18,
-    color: 0x8d97a3, emissive: new THREE.Color(0x1a2129), emissiveIntensity: 1.0,
+    roughnessMap: rep(steelRough, 2, 2), roughness: 0.55, metalness: 0.42,
+    color: 0x8d97a3, emissive: new THREE.Color(0x12171d), emissiveIntensity: 1.0,
   });
   car.traverse((o) => {
     if (!o.isMesh) return;
     o.frustumCulled = false;
+    const src = Array.isArray(o.material) ? o.material[0] : o.material;
+    const nm = (src && src.name) || "";
+    if (/window|beacon|glow/i.test(nm)) {
+      if (src.emissive) {
+        src.emissiveIntensity = 1.35;
+      }
+      return;
+    }
     o.geometry = ensureBoxUVs(o.geometry, 0.45);
-    o.material = mat;
+    o.material = plain;
   });
 
-  // Window bands, sized from the model's own bounding box. Guessing the depth put them
-  // floating outside the hull on the first attempt.
-  const bb = new THREE.Box3().setFromObject(car);
-  const size = bb.getSize(new THREE.Vector3());
-  const mid = bb.getCenter(new THREE.Vector3());
-  const win = new THREE.MeshBasicMaterial({ color: 0xffd9a0 });
-  for (const f of [0.42, 0.66]) {
-    const band = new THREE.Mesh(new THREE.BoxGeometry(size.x * 0.72, size.y * 0.05, size.z * 0.02), win);
-    band.position.set(mid.x, bb.min.y + size.y * f, bb.max.z - size.z * 0.01);
-    car.add(band);
-  }
+  // window bands now come from the model itself
+
   car.position.set(0, h, 0);
   scene.add(car);
 
@@ -381,7 +398,36 @@ new GLTFLoader().load(p.get("set") || "/film/sets/climber.glb", (gltf) => {
   }
   camera.updateProjectionMatrix();
 
-  renderer.render(scene, camera);
+  if (p.get("post")) {
+    // three ships its own optics: BokehPass is real depth-of-field driven by the depth
+    // buffer, UnrealBloom is halation, OutputPass applies tone mapping and the sRGB encode.
+    // This is the half of "cinematic" that was missing and that I had wrongly attributed to
+    // switching renderers.
+    // UnrealBloomPass returns a black frame at 1920x804 (its mip chain goes to NaN at this
+    // size), and halation is already done in the 2D pass below, so bloom is not wired by
+    // default.
+    const which = p.get("passes") || "rb";
+    const composer = new EffectComposer(renderer);
+    composer.setSize(W, H);
+    composer.addPass(new RenderPass(scene, camera));
+    if (which.includes("b")) {
+      const focus = camera.position.distanceTo(new THREE.Vector3(0, h + 24, 0));
+      composer.addPass(new BokehPass(scene, camera, {
+        focus: Number(p.get("focus") ?? focus),
+        // aperture is a fraction of the focus distance, not an f-stop: 0.000085 left a
+        // razor-thin plane in focus and blurred the entire frame.
+        aperture: Number(p.get("aperture") ?? 0.02),
+        maxblur: Number(p.get("maxblur") ?? 0.008),
+      }));
+    }
+    if (which.includes("l")) {
+      composer.addPass(new UnrealBloomPass(new THREE.Vector2(W, H), 0.42, 0.55, 0.72));
+    }
+    composer.addPass(new OutputPass());
+    composer.render();
+  } else {
+    renderer.render(scene, camera);
+  }
 
   // --- post ---------------------------------------------------------------------------------------
   const canvas = document.createElement("canvas");
